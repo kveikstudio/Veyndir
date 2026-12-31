@@ -79,6 +79,13 @@ The 0.14.0 median back in Details was 5.57 MiB across three fresh processes in t
 
 The 0.14.0 cycle measurements are from the previous release test. The new run retained more memory after repeated switching, despite a lower median after a single cycle. These samples cannot establish the cause or rule out a longer-term leak.
 
+A back-to-back repeat on the same PC produced the following private memory readings after returning to Details. Median retained memory was 5.14 MiB for 0.14.0 and 5.11 MiB for 0.15.0. The larger gap above did not recur. Cycles in a single process are correlated.
+
+| Build | Cycle 1 | Cycle 2 | Cycle 3 | Cycle 4 | Cycle 5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [0.14.0](repeat-0.14.csv) | 4.35 | 5.14 | 5.95 | 5.59 | 4.69 |
+| [0.15.0](repeat-0.15.csv) | 4.18 | 5.11 | 5.11 | 5.15 | 5.19 |
+
 The image cache is allocated on demand. Up to 144 scaled images at 168 × 118 pixels and four bytes per pixel need at most 10.89 MiB of cached pixels. Leaving the gallery frees those buffers. Codecs, image lists, in-flight work and allocator overhead affect total memory, so the process can stay above its initial size. The worker exits after four idle seconds.
 
 [Three runs](gallery-0.15.csv) with 144 synthetic 960 × 640 JPEGs each. The [gallery script](../scripts/benchmark-gallery.ps1) switches views, scrolls in steps of nine files, measures at fixed intervals and verifies the active view. These samples are medians, not peak memory or image decode latency.
