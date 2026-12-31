@@ -112,47 +112,16 @@ static WCHAR *ofLegacy(const WCHAR *path)
     ofSay(&out, UI(322));
     return out.p;
 }
-static unsigned ofNumber(const WCHAR *path, const WCHAR *prefix)
-{
-    size_t n = wcslen(prefix);
-    if (_wcsnicmp(path, prefix, n))
-        return 0;
-    path += n;
-    unsigned k = 0;
-    while (*path >= '0' && *path <= '9')
-    {
-        if (k > 1000000)
-            return 0;
-        k = k * 10 + (*path++ - '0');
-    }
-    return !lstrcmpiW(path, L".xml") ? k : 0;
-}
+typedef struct { int text,value,stringItem,cell,formula; } OfficeState;
+extern int lx_office_part(int,const WCHAR *,size_t,int);
+extern int lx_office_tag(OfficeState *,int,int,const WCHAR *,size_t,int,int);
+extern int lx_office_text(OfficeState *,int,int,int,const WCHAR *,size_t,int);
 static OfPart *ofPart(OfDoc *d, const WCHAR *name)
 {
-    unsigned index = 0;
-    if (d->type == OF_WORD)
-    {
-        if (!lstrcmpiW(name, L"word/document.xml"))
-            index = 1;
-    }
-    else if (d->type == OF_XL)
-    {
-        if (!lstrcmpiW(name, L"xl/sharedStrings.xml"))
-            return &d->sst;
-        if (!lstrcmpiW(name, L"xl/workbook.xml"))
-            return &d->book;
-        if (!lstrcmpiW(name, L"xl/_rels/workbook.xml.rels"))
-            return &d->rels;
-        index = ofNumber(name, L"xl/worksheets/sheet");
-    }
-    else
-    {
-        if (!lstrcmpiW(name, L"ppt/presentation.xml"))
-            return &d->book;
-        if (!lstrcmpiW(name, L"ppt/_rels/presentation.xml.rels"))
-            return &d->rels;
-        index = ofNumber(name, L"ppt/slides/slide");
-    }
+    int index=lx_office_part(d->type,name,wcslen(name),0);
+    if(index==-1) return &d->sst;
+    if(index==-2) return &d->book;
+    if(index==-3) return &d->rels;
     if (!index)
         return NULL;
     if (d->count >= OF_PARTS)
@@ -239,9 +208,7 @@ static void ofMap(OfDoc *d, IXmlReader *r, const WCHAR *name, int rels)
             return;
         WCHAR file[256], target[48];
         ofAttr(r, L"Target", file, ARRAYSIZE(file), 0);
-        const WCHAR *p = wcsrchr(file, L'/');
-        p = p ? p + 1 : file;
-        unsigned n = ofNumber(p, d->type == OF_XL ? L"sheet" : L"slide");
+        unsigned n=lx_office_part(d->type,file,wcslen(file),1);
         if (!n)
             return;
         ofAttr(r, L"TargetMode", target, ARRAYSIZE(target), 0);
@@ -276,7 +243,7 @@ static void ofParse(OfDoc *d, OfPart *p)
     XmlNodeType node;
     OfText *out = &d->out;
     int shared = p == &d->sst, map = p == &d->book || p == &d->rels;
-    int inText = 0, inValue = 0, inString = 0, inCell = 0, inFormula = 0;
+    OfficeState state={0};
     WCHAR type[24] = {0}, address[24] = {0}, formula[256] = {0};
     size_t before = 0;
     HRESULT hr = S_OK;
@@ -295,125 +262,47 @@ static void ofParse(OfDoc *d, OfPart *p)
                 continue;
             }
             int empty = open && IXmlReader_IsEmptyElement(r);
-            if (!wcscmp(local, L"t"))
-                inText = open && !empty;
-            else if (shared && !wcscmp(local, L"si"))
-            {
-                if (open)
-                {
-                    if (d->sharedCount == OF_SST || d->strings.clipped)
-                    {
-                        d->partial = 1;
-                        break;
-                    }
-                    d->offset[d->sharedCount++] = (unsigned)d->strings.n;
-                    inString = 1;
-                }
-                if (!open || empty)
-                {
-                    ofWrite(&d->strings, L"", 1);
-                    inString = 0;
-                }
+            int op=lx_office_tag(&state,d->type,shared,local,wcslen(local),open,empty);
+            if(op==1 || op==3){
+                if(d->sharedCount==OF_SST || d->strings.clipped){d->partial=1;break;}
+                d->offset[d->sharedCount++]=(unsigned)d->strings.n;
             }
-            else if (d->type == OF_XL && !shared)
-            {
-                if (!wcscmp(local, L"c"))
-                {
-                    if (open && !empty)
-                    {
-                        ofAttr(r, L"t", type, ARRAYSIZE(type), 0);
-                        ofAttr(r, L"r", address, ARRAYSIZE(address), 0);
-                        if (*address)
-                        {
-                            ofSay(out, address);
-                            ofSay(out, L"   ");
-                        }
-                        before = out->n;
-                        *formula = 0;
-                        inCell = 1;
-                    }
-                    else if (!open && inCell)
-                    {
-                        if (before == out->n && *formula)
-                        {
-                            ofSay(out, L"=");
-                            ofSay(out, formula);
-                        }
-                        ofSay(out, L"     │     ");
-                        inCell = 0;
-                        inText = inValue = inFormula = 0;
-                    }
+            if(op==2 || op==3) ofWrite(&d->strings,L"",1);
+            else if(op==4){
+                ofAttr(r,L"t",type,ARRAYSIZE(type),0);
+                ofAttr(r,L"r",address,ARRAYSIZE(address),0);
+                if(*address){ofSay(out,address);ofSay(out,L"   ");}
+                before=out->n;
+                *formula=0;
+            }else if(op==5){
+                if(before==out->n && *formula){ofSay(out,L"=");ofSay(out,formula);}
+                ofSay(out,L"     │     ");
+            }else if(op==6){
+                const WCHAR *sep=L"     │     ";
+                size_t n=wcslen(sep);
+                if(out->n>=n && !wcscmp(out->p+out->n-n,sep)){
+                    out->n-=n;
+                    out->p[out->n]=0;
+                    ofSay(out,L"\r\n");
                 }
-                else if (!wcscmp(local, L"v"))
-                    inValue = open && !empty;
-                else if (!wcscmp(local, L"f"))
-                    inFormula = open && !empty;
-                else if (!wcscmp(local, L"row") && !open)
-                {
-                    const WCHAR *separator = L"     │     ";
-                    size_t n = wcslen(separator);
-                    if (out->n >= n && !wcscmp(out->p + out->n - n, separator))
-                    {
-                        out->n -= n;
-                        out->p[out->n] = 0;
-                        ofSay(out, L"\r\n");
-                    }
-                }
-            }
-            else if (!shared)
-            {
-                if (!open && !wcscmp(local, L"p"))
-                    ofSay(out, L"\r\n");
-                else if (open && !wcscmp(local, L"tab"))
-                    ofSay(out, L"\t");
-                else if (open && (!wcscmp(local, L"br") || !wcscmp(local, L"cr")))
-                    ofSay(out, L"\r\n");
-            }
+            }else if(op==7) ofSay(out,L"\r\n");
+            else if(op==8) ofSay(out,L"\t");
         }
-        else if ((node == XmlNodeType_Text || node == XmlNodeType_CDATA || node == XmlNodeType_Whitespace) &&
-                 (inText || inValue || inFormula))
-        {
-            const WCHAR *s = NULL;
-            UINT n = 0;
-            if (IXmlReader_GetValue(r, &s, &n) != S_OK || !s || !n)
-                continue;
-            if (shared)
-            {
-                if (inString && inText)
-                    ofWrite(&d->strings, s, n);
-                continue;
+        else if((node==XmlNodeType_Text || node==XmlNodeType_CDATA || node==XmlNodeType_Whitespace)
+                && (state.text || state.value || state.formula)){
+            const WCHAR *s=NULL;
+            UINT n=0;
+            if(IXmlReader_GetValue(r,&s,&n)!=S_OK || !s || !n) continue;
+            int op=lx_office_text(&state,d->type,shared,type[0]&&!type[1]?type[0]:0,s,n,d->sharedCount);
+            switch(op){
+            case -1:break;
+            case -2:ofWrite(&d->strings,s,n);break;
+            case -3:ofWrite(out,s,n);break;
+            case -4:StringCchCopyNW(formula,ARRAYSIZE(formula),s,n);break;
+            case -5:ofSay(out,L"[…]");break;
+            case -6:case -7:ofSay(out,op==-6?UI(360):UI(361));break;
+            default:if((unsigned)op<(unsigned)d->sharedCount) ofSay(out,d->strings.p+d->offset[op]);break;
             }
-            if (d->type != OF_XL)
-            {
-                if (inText)
-                    ofWrite(out, s, n);
-                continue;
-            }
-            if (!inCell)
-                continue;
-            if (inFormula)
-                StringCchCopyNW(formula, ARRAYSIZE(formula), s, n);
-            else if (inValue && !wcscmp(type, L"s"))
-            {
-                unsigned k = 0;
-                for (UINT i = 0; i < n; i++)
-                {
-                    if (s[i] < '0' || s[i] > '9' || k > OF_SST)
-                    {
-                        k = OF_SST;
-                        break;
-                    }
-                    k = k * 10 + s[i] - '0';
-                }
-                if (k < (unsigned)d->sharedCount)
-                    ofSay(out, d->strings.p + d->offset[k]);
-                else
-                    ofSay(out, L"[…]");
-            }
-            else if (inValue && !wcscmp(type, L"b"))
-                ofSay(out, s[0] == '1' ? UI(360) : UI(361));
-            else
-                ofWrite(out, s, n);
         }
     }
     if (FAILED(hr) || d->nodes >= 350000)
@@ -422,6 +311,21 @@ cleanup:
     if (r)
         IXmlReader_Release(r);
     IStream_Release(stm);
+}
+extern void lx_office_order(OfDoc *,int);
+int lx_office_number(OfDoc *d,int i){return d->pages[i].n?d->pages[i].number:0;}
+int lx_office_match(OfDoc *d,int pos,int i){return *d->ids[pos]&&!wcscmp(d->pages[i].id,d->ids[pos]);}
+int lx_office_render(OfDoc *d,int pos,int i,int matched)
+{
+    if(d->out.clipped || d->nodes>=350000)return 0;
+    WCHAR label[160];
+    fmt(label,L"%s %d%s%s\r\n\r\n",d->type==OF_XL?UI(364):UI(365),pos+1,
+        matched && *d->names[pos]?L"    ·    ":L"",matched?d->names[pos]:L"");
+    if(pos)ofSay(&d->out,L"\r\n");
+    ofSay(&d->out,label);
+    ofParse(d,&d->pages[i]);
+    d->pages[i].n=0;
+    return 1;
 }
 static WCHAR *officePreview(const WCHAR *path)
 {
@@ -459,35 +363,7 @@ static WCHAR *officePreview(const WCHAR *path)
             if (d->strings.p && d->offset)
                 ofParse(d, &d->sst);
         }
-        // Match actual document order via r:id, falling back to part numbers
-        // for producers that omit relationship metadata.
-        for (int i = 0; i < d->count && !d->out.clipped && d->nodes < 350000; i++)
-        {
-            int chosen = -1, matched = 0;
-            for (int j = 0; j < d->count; j++)
-            {
-                if (!d->pages[j].n)
-                    continue;
-                if (*d->ids[i] && !wcscmp(d->pages[j].id, d->ids[i]))
-                {
-                    chosen = j;
-                    matched = 1;
-                    break;
-                }
-                if (chosen < 0 || d->pages[j].number < d->pages[chosen].number)
-                    chosen = j;
-            }
-            if (chosen < 0)
-                break;
-            WCHAR label[160];
-            fmt(label, L"%s %d%s%s\r\n\r\n", type == OF_XL ? UI(364) : UI(365), i + 1,
-                matched && *d->names[i] ? L"    ·    " : L"", matched ? d->names[i] : L"");
-            if (i)
-                ofSay(&d->out, L"\r\n");
-            ofSay(&d->out, label);
-            ofParse(d, &d->pages[chosen]);
-            d->pages[chosen].n = 0;
-        }
+        lx_office_order(d,d->count);
     }
     if (d->out.n)
     {

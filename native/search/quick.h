@@ -219,42 +219,55 @@ static void qUpdate(void)
         InvalidateRect(qp,&r,FALSE);
     }
 }
-// One bounded stack buffer per search, no in-memory tree. Search only real
-// local directories. Do not follow junctions or traverse offline placeholders.
-static void qWalk(QTask *j, WCHAR *path, int depth)
+// The worker lends one path buffer and one cursor per active level.
+typedef struct { QTask *job; WCHAR path[N]; } QuickTree;
+typedef struct { HANDLE h; WIN32_FIND_DATAW data; int off,first; } QuickCursor;
+_Static_assert(sizeof(QuickCursor)<=82*sizeof(U),"Blood quick cursor storage");
+extern void lx_quick_tree(QuickTree *,DWORD);
+int lx_quick_active(QuickTree *t){return t->job->query.id==qVersion;}
+int lx_quick_accept(QuickTree *t){return qAccept(&t->job->query,t->path);}
+int lx_quick_covered(QuickTree *t){return !lstrcmpiW(t->job->base,t->path)||!lstrcmpiW(t->job->home,t->path);}
+int lx_quick_root(QuickTree *t,int source)
 {
-    size_t len = wcslen(path);
-    if (depth > 220 || len > N - 270 || j->query.id != qVersion)
-        return;
-    int off = (int)len;
-    if (path[len - 1] != L'\\')
-        path[off++] = L'\\';
-    path[off] = '*';
-    path[off + 1] = 0;
-    WIN32_FIND_DATAW d;
-    HANDLE h =
-        FindFirstFileExW(path, FindExInfoBasic, &d, FindExSearchLimitToDirectories, NULL, FIND_FIRST_EX_LARGE_FETCH);
-    path[len] = 0;
-    if (h == INVALID_HANDLE_VALUE)
-        return;
-    do
-    {
-        if (j->query.id != qVersion)
-            break;
-        if (!(d.dwFileAttributes & DIR) || dots(d.cFileName))
-            continue;
-        if (off > (int)len)
-            path[len] = L'\\';
-        wcscpy(path + off, d.cFileName);
-        if (!qAccept(&j->query, path))
-            break;
-        if (!(d.dwFileAttributes &
-              (LINK | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN)) &&
-            lstrcmpiW(j->base, path) && lstrcmpiW(j->home, path))
-            qWalk(j, path, depth + 1);
-    } while (FindNextFileW(h, &d));
-    FindClose(h);
-    path[len] = 0;
+    QTask *j=t->job;
+    if(source==0){
+        if(j->base[1]!=':' || !j->base[3] || GetDriveTypeW((WCHAR[]){j->base[0],':','\\',0})!=DRIVE_FIXED)return 0;
+        cp(t->path,j->base);
+    }else if(source==1){
+        if(!*j->home || !lstrcmpiW(j->home,j->base))return 0;
+        cp(t->path,j->home);
+    }else{
+        fmt(t->path,L"%c:\\",L'A'+source-2);
+        if(GetDriveTypeW(t->path)!=DRIVE_FIXED)return 0;
+    }
+    return (int)wcslen(t->path);
+}
+int lx_quick_open(QuickTree *t,int len,QuickCursor *c)
+{
+    c->off=len;
+    if(t->path[len-1]!=L'\\') t->path[c->off++]=L'\\';
+    wcscpy(t->path+c->off,L"*");
+    c->first=1;
+    c->h=FindFirstFileExW(t->path,FindExInfoBasic,&c->data,FindExSearchLimitToDirectories,NULL,FIND_FIRST_EX_LARGE_FETCH);
+    if(c->h!=INVALID_HANDLE_VALUE)return 1;
+    t->path[len]=0;
+    return 0;
+}
+int lx_quick_next(QuickTree *t,QuickCursor *c,DWORD *attr)
+{
+    do{
+        if(!c->first && !FindNextFileW(c->h,&c->data))return 0;
+        c->first=0;
+    }while(dots(c->data.cFileName));
+    *attr=c->data.dwFileAttributes;
+    if(!(*attr&DIR))return -1; // Avoid copying file names on providers ignoring the directory hint.
+    wcscpy(t->path+c->off,c->data.cFileName);
+    return c->off+(int)wcslen(c->data.cFileName);
+}
+void lx_quick_close(QuickTree *t,int len,QuickCursor *c)
+{
+    FindClose(c->h);
+    t->path[len]=0;
 }
 static DWORD WINAPI qWorker(void *data)
 {
@@ -273,28 +286,9 @@ static DWORD WINAPI qWorker(void *data)
     else
     {
         SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-        WCHAR path[N];
-        if (j->base[1] == ':' && j->base[3] && GetDriveTypeW((WCHAR[]){j->base[0], ':', '\\', 0}) == DRIVE_FIXED)
-        {
-            cp(path, j->base);
-            qWalk(j, path, 0);
-        }
-        if (*j->home && lstrcmpiW(j->home, j->base))
-        {
-            cp(path, j->home);
-            qWalk(j, path, 0);
-        }
-        DWORD mask = GetLogicalDrives();
-        for (int k = 0; k < 26 && j->query.id == qVersion; k++)
-            if (mask & (1u << k))
-            {
-                fmt(path, L"%c:\\", L'A' + k);
-                if (GetDriveTypeW(path) == DRIVE_FIXED)
-                {
-                    qAccept(&j->query, path);
-                    qWalk(j, path, 0);
-                }
-            }
+        QuickTree tree;
+        tree.job=j;
+        lx_quick_tree(&tree,GetLogicalDrives());
     }
     AcquireSRWLockExclusive(&qLock);
     if (j->query.id == qVersion)
@@ -335,6 +329,16 @@ static void qRun(int source)
     }
     qTimer(2,1);
 }
+typedef struct { QQuery query; WCHAR path[N]; } QuickSeed;
+extern void lx_quick_seeds(QuickSeed *,int,int,int,int,int,int);
+void lx_quick_seed(QuickSeed *s,int source,int i)
+{
+    s->query.source=source==34?33:source;
+    if(source==34){
+        if((rows[i]->attr&DIR) && SUCCEEDED(join(s->path,cwd,rows[i]->name)))
+            qAccept(&s->query,s->path);
+    }else qAccept(&s->query,source<32?qRecent[i]:places[i]);
+}
 static void qQuery(void)
 {
     KillTimer(qp, 1);
@@ -344,29 +348,11 @@ static void qQuery(void)
     qPlanPeek();
     GetWindowTextW(qe, qTerm, 512);
     StrTrimW(qTerm, L" \t");
-    // Immediate results need only the query, not the walker's long paths.
-    QQuery seed;
-    qInitQuery(&seed,0);
-    for (int i = 0; i < qRecentCount; i++)
-    {
-        seed.source = i + 3;
-        qAccept(&seed, qRecent[i]);
-    }
-    seed.source = 32;
-    for (int i = basePlaces; i < placeCount; i++)
-        qAccept(&seed, places[i]);
+    QuickSeed seed;
+    qInitQuery(&seed.query,0);
+    lx_quick_seeds(&seed,qRecentCount,basePlaces,placeCount,count,!!*qTerm,searchMode);
     if (*qTerm)
     {
-        seed.source = 33;
-        for (int i = 0; i < basePlaces; i++)
-            qAccept(&seed, places[i]);
-        if (!searchMode)
-        {
-            WCHAR full[N];
-            for (int i = 0; i < count; i++)
-                if ((rows[i]->attr & DIR) && SUCCEEDED(join(full, cwd, rows[i]->name)))
-                    qAccept(&seed, full);
-        }
         qTimer(1,1);
         qTimer(3,1);
     }

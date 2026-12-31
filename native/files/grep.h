@@ -10,6 +10,9 @@ typedef struct {
     WCHAR *rows[500];
     char incoming[36000];
 } Grep;
+extern int lx_grep_line(WCHAR *,size_t);
+extern int lx_grep_quote(const WCHAR *,size_t,WCHAR *,size_t);
+extern void lx_grep_search(Grep *,int);
 static void grepLine(Grep *g)
 {
     if(g->hits>=500 || !g->used) return;
@@ -17,18 +20,14 @@ static void grepLine(Grep *g)
     WCHAR *p=calloc(n+1,sizeof(WCHAR));
     if(!p) { InterlockedExchange(&g->stop,1); return; }
     MultiByteToWideChar(CP_UTF8,0,g->incoming,g->used,p,n);
-    WCHAR *a=n>3 && p[1]==':' ? wcschr(p+2,':'):NULL;
-    WCHAR *b=a?wcschr(a+1,':'):NULL;
-    if(!b || b==a+1 || b-a>12) { free(p); return; }
-    *a=0; *b=0;
-    if(n && p[n-1]=='\r') p[n-1]=0;
+    if(!lx_grep_line(p,n)){free(p);return;}
     g->rows[g->hits]=p;
     InterlockedIncrement(&g->hits);
 }
-static int grepDone(Grep *g) { return g->stop || g->hits>=500; }
-static void grepBatch(Grep *g)
+int lx_grep_done(Grep *g) { return g->stop || g->hits>=500; }
+void lx_grep_batch(Grep *g)
 {
-    if(grepDone(g)||g->pos==g->base)return;
+    if(lx_grep_done(g)||g->pos==g->base)return;
     cp(g->cmd,g->args);
     g->pos=g->base; g->args[g->pos]=0;
     SECURITY_ATTRIBUTES sa={sizeof sa,NULL,TRUE};
@@ -59,7 +58,7 @@ static void grepBatch(Grep *g)
     for(;;) {
         char buf[4096];
         DWORD avail=0,n=0;
-        if(grepDone(g)) { TerminateProcess(pi.hProcess,1); break; }
+        if(lx_grep_done(g)) { TerminateProcess(pi.hProcess,1); break; }
         if(!PeekNamedPipe(rd,NULL,0,NULL,&avail,NULL))break;
         if(!avail) { WaitForSingleObject(pi.hProcess,10); continue; }
         if(!ReadFile(rd,buf,sizeof buf,&n,NULL)||!n)break;
@@ -68,10 +67,10 @@ static void grepBatch(Grep *g)
             else if(g->used<sizeof g->incoming) g->incoming[g->used++]=buf[i];
         }
     }
-    if(!grepDone(g)) grepLine(g);
+    if(!lx_grep_done(g)) grepLine(g);
     CloseHandle(rd); rd=NULL;
     while(WaitForSingleObject(pi.hProcess,40)==WAIT_TIMEOUT)
-        if(grepDone(g))TerminateProcess(pi.hProcess,1);
+        if(lx_grep_done(g))TerminateProcess(pi.hProcess,1);
     GetExitCodeProcess(pi.hProcess,&result);
     CloseHandle(pi.hProcess);
 end:
@@ -83,31 +82,38 @@ end:
     if(result>1) InterlockedIncrement(&g->errors);
     if(!pi.hProcess) InterlockedExchange(&g->stop,1);
 }
-static void grepWalk(Grep *g,int depth)
+typedef struct { HANDLE h; WIN32_FIND_DATAW data; int len,first; } GrepCursor;
+_Static_assert(sizeof(GrepCursor)<=82*sizeof(U),"Blood cursor storage");
+int lx_grep_open(Grep *g,int len,GrepCursor *c)
 {
-    int len=(int)wcslen(g->path);
-    if(len>N-265 || depth>=128) {InterlockedIncrement(&g->skipped);return;}
     if(g->path[len-1]!='\\')g->path[len++]='\\';
     wcscpy(g->path+len,L"*");
-    WIN32_FIND_DATAW d;
-    HANDLE h=cloudFindFirst(g->path,&d,0);
-    if(h==INVALID_HANDLE_VALUE) {if(GetLastError()!=ERROR_FILE_NOT_FOUND)InterlockedIncrement(&g->errors);return;}
-    do {
-        if(grepDone(g)) break;
-        if(dots(d.cFileName)) continue;
-        int kind=cloudWalkKind(&d,0);
-        if(kind==3 || (kind==1 && bytes(&d)>64ULL*1024*1024)) {InterlockedIncrement(&g->skipped);continue;}
-        wcscpy(g->path+len,d.cFileName);
-        if(kind==2) {grepWalk(g,depth+1);continue;}
-        int n=(int)wcslen(g->path);
-        if(g->pos+n+4>=N) grepBatch(g);
-        if(grepDone(g))break;
-        if(g->pos+n+4>=N){InterlockedIncrement(&g->skipped);continue;}
-        StringCchPrintfW(g->args+g->pos,N-g->pos,L" \"%s\"",g->path);
-        g->pos+=n+3;
-        InterlockedIncrement(&g->files);
-    }while(FindNextFileW(h,&d));
-    FindClose(h);
+    c->len=len;
+    c->first=1;
+    c->h=cloudFindFirst(g->path,&c->data,0);
+    if(c->h!=INVALID_HANDLE_VALUE)return 1;
+    if(GetLastError()!=ERROR_FILE_NOT_FOUND)InterlockedIncrement(&g->errors);
+    return 0;
+}
+int lx_grep_next(Grep *g,GrepCursor *c,int *length,U *size)
+{
+    do{
+        if(!c->first && !FindNextFileW(c->h,&c->data))return 0;
+        c->first=0;
+    }while(dots(c->data.cFileName));
+    wcscpy(g->path+c->len,c->data.cFileName);
+    *length=c->len+(int)wcslen(c->data.cFileName);
+    *size=bytes(&c->data);
+    return cloudWalkKind(&c->data,0);
+}
+void lx_grep_close(GrepCursor *c){FindClose(c->h);}
+void lx_grep_skip(Grep *g){InterlockedIncrement(&g->skipped);}
+int lx_grep_position(Grep *g){return g->pos;}
+void lx_grep_add(Grep *g,int len)
+{
+    StringCchPrintfW(g->args+g->pos,N-g->pos,L" \"%s\"",g->path);
+    g->pos+=len+3;
+    InterlockedIncrement(&g->files);
 }
 static DWORD WINAPI grepWorker(void *arg)
 {
@@ -117,19 +123,12 @@ static DWORD WINAPI grepWorker(void *arg)
     // Escape the literal according to the Windows argv quoting rules.
     fmt(g->args,L"bgrep.exe --no-config -F -i -n -H --color never --no-heading -j 1 -m 100 --max-columns 320 --max-columns-preview -e \"");
     WCHAR *out=g->args+wcslen(g->args);
-    for(const WCHAR *s=g->line;;s++){
-        int sl=0;
-        while(*s=='\\'){sl++;s++;}
-        if(!*s || *s=='"') sl*=2;
-        while(sl--)*out++='\\';
-        if(!*s)break;
-        if(*s=='"')*out++='\\';
-        *out++=*s;
-    }
+    int n=lx_grep_quote(g->line,wcslen(g->line),out,N-wcslen(g->args)-5);
+    if(n<0){InterlockedIncrement(&g->errors);return 0;}
+    out+=n;
     wcscpy(out,L"\" --");
     g->pos=g->base=(int)wcslen(g->args);
-    grepWalk(g,0);
-    grepBatch(g);
+    lx_grep_search(g,(int)wcslen(g->path));
     return 0;
 }
 static void grepClear(Grep *g)

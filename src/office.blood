@@ -1,0 +1,162 @@
+namespace veyndir
+
+// Only numeric worksheet/slide suffixes, never a relationship path.
+fn office_number(path: [u16], prefix: [u8]) -> i32 {
+    let n = path.len()
+    if n <= prefix.len()+4 || !ar_eq_ascii(path[..prefix.len()],prefix) ||
+       !ar_eq_ascii(path[n-4..],b".xml") { return 0 }
+    let value = 0i32
+    for i in prefix.len()..n-4 {
+        if path[i] < 48 || path[i] > 57 || value > 1000000 { return 0 }
+        value = value*10 + (path[i]-48).to_i32()
+    }
+    value
+}
+
+// Positive denotes a numbered page, negative values select metadata streams.
+@export("lx_office_part")
+pub fn office_part(kind: i32, name: [u16], relation: i32) -> i32 {
+    if relation != 0 {
+        let start = name.len()
+        while start > 0 && name[start-1] != 47 { start -= 1 }
+        if kind == 2 { return office_number(name[start..],b"sheet") }
+        if kind == 3 { return office_number(name[start..],b"slide") }
+        return 0
+    }
+    if kind == 1 && ar_eq_ascii(name,b"word/document.xml") { return 1 }
+    if kind == 2 {
+        if ar_eq_ascii(name,b"xl/sharedstrings.xml") { return -1 }
+        if ar_eq_ascii(name,b"xl/workbook.xml") { return -2 }
+        if ar_eq_ascii(name,b"xl/_rels/workbook.xml.rels") { return -3 }
+        return office_number(name,b"xl/worksheets/sheet")
+    }
+    if kind == 3 {
+        if ar_eq_ascii(name,b"ppt/presentation.xml") { return -2 }
+        if ar_eq_ascii(name,b"ppt/_rels/presentation.xml.rels") { return -3 }
+        return office_number(name,b"ppt/slides/slide")
+    }
+    0
+}
+
+@repr(C)
+pub struct OfficeState {
+    text: i32 = 0
+    value: i32 = 0
+    string_item: i32 = 0
+    cell: i32 = 0
+    formula: i32 = 0
+}
+
+// XmlLite local names are case-sensitive, even on a Windows volume.
+fn xml_name(name: [u16], expected: [u8]) -> bool {
+    if name.len() != expected.len() { return false }
+    for i in 0..name.len() {
+        if name[i] != expected[i].to_u16() { return false }
+    }
+    true
+}
+
+// Return an output operation. No references to parser-owned text escape.
+@export("lx_office_tag")
+pub fn office_tag(mut state: OfficeState, kind: i32, shared: i32, name: [u16], opening: i32, empty: i32) -> i32 {
+    let active = if opening != 0 && empty == 0 { 1i32 } else { 0i32 }
+    if xml_name(name,b"t") { state.text = active; return 0 }
+    if shared != 0 {
+        if !xml_name(name,b"si") { return 0 }
+        state.string_item = active
+        if opening == 0 { return 2 }
+        return if empty != 0 { 3 } else { 1 }
+    }
+    if kind == 2 {
+        if xml_name(name,b"c") {
+            if active != 0 { state.cell = 1; return 4 }
+            if opening == 0 && state.cell != 0 {
+                state.cell = 0
+                state.value = 0
+                state.text = 0
+                state.formula = 0
+                return 5
+            }
+        } else if xml_name(name,b"v") { state.value = active }
+        else if xml_name(name,b"f") { state.formula = active }
+        else if opening == 0 && xml_name(name,b"row") { return 6 }
+    } else {
+        if opening == 0 && xml_name(name,b"p") { return 7 }
+        if opening != 0 && xml_name(name,b"tab") { return 8 }
+        if opening != 0 && (xml_name(name,b"br") || xml_name(name,b"cr")) { return 7 }
+    }
+    0
+}
+
+// Negative values identify literal, formula, boolean and invalid references.
+// Zero is a valid shared-string index.
+@export("lx_office_text")
+pub fn office_text(mut state: OfficeState, kind: i32, shared: i32, cell_type: i32, data: [u16], count: i32) -> i32 {
+    if data.len() == 0 { return -1 }
+    if shared != 0 {
+        return if state.string_item != 0 && state.text != 0 { -2 } else { -1 }
+    }
+    if kind != 2 { return if state.text != 0 { -3 } else { -1 } }
+    if state.cell == 0 { return -1 }
+    if state.formula != 0 { return -4 }
+    if state.value != 0 && cell_type == 115 {
+        let k = 0i32
+        for i in 0..data.len() {
+            if data[i] < 48 || data[i] > 57 { return -5 }
+            k = k*10 + (data[i]-48).to_i32()
+            if k >= count || k >= 16384 { return -5 }
+        }
+        return k
+    }
+    if state.value != 0 && cell_type == 98 { return if data[0] == 49 { -6 } else { -7 } }
+    if state.text != 0 || state.value != 0 { -3 } else { -1 }
+}
+
+// Match relationship IDs before falling back to numeric part order.
+// Do not consume a page twice, including malformed duplicate relationships.
+extern service OfficeParts {
+    fn number(ctx: u64, index: i32) -> i32 = "lx_office_number"
+    fn sameId(ctx: u64, pos: i32, index: i32) -> i32 = "lx_office_match"
+    fn render(ctx: u64, pos: i32, index: i32, matched: i32) -> i32 = "lx_office_render"
+}
+
+@export("lx_office_order")
+pub fn office_order(ctx: u64, count: i32) {
+    if count <= 0 || count > 128 { return }
+    provide { OfficeParts } {
+        for i in 0..count.to_u64() {
+            let chosen = -1i32
+            let best = 0i32
+            let matched = 0i32
+            for j in 0..count.to_u64() {
+                let part = OfficeParts.number(ctx,j.to_i32())
+                if part == 0 { continue }
+                if OfficeParts.sameId(ctx,i.to_i32(),j.to_i32()) != 0 {
+                    chosen = j.to_i32()
+                    matched = 1
+                    break
+                }
+                if chosen < 0 || part < best {
+                    chosen = j.to_i32()
+                    best = part
+                }
+            }
+            if chosen < 0 || OfficeParts.render(ctx,i.to_i32(),chosen,matched) == 0 { break }
+        }
+    }
+}
+
+test "office member allowlist and inline worksheet values" {
+    assert office_part(3,[47u16,115,108,105,100,101,49,46,120,109,108],1) == 1
+    assert office_part(3,[47u16,115,108,105,100,101,49,46,120,109,108],0) == 0
+    let state = OfficeState {}
+    assert office_tag(mut state,2,0,[99u16],1,0) == 4
+    assert office_tag(mut state,2,0,[118u16],1,0) == 0
+    assert office_text(mut state,2,0,115,[49u16,50],13) == 12
+    assert office_text(mut state,2,0,115,[49u16,50],12) == -5
+    assert office_text(mut state,2,0,98,[49u16],0) == -6
+    assert office_tag(mut state,2,0,[99u16],0,0) == 5
+    assert office_text(mut state,2,0,0,[65u16],0) == -1
+    assert office_tag(mut state,1,0,[112u16],0,0) == 7
+    assert office_tag(mut state,1,0,[80u16],0,0) == 0
+}

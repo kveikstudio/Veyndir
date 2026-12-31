@@ -45,7 +45,11 @@ function Send-ProbeMessage($h,$msg,$w){
 }
 function Confirm-Count($h,$id,$n){
     $view=[PortProbe]::GetDlgItem($h,$id)
-    $actual=[PortProbe]::SendMessageW($view,4100,0,0)
+    for($i=0;$i -lt 50;$i++){
+        $actual=[PortProbe]::SendMessageW($view,4100,0,0)
+        if($actual -eq $n){return}
+        Start-Sleep -Milliseconds 40
+    }
     if($actual -ne $n){throw "Expected $n items in $id, got $actual"}
 }
 $info=[Diagnostics.ProcessStartInfo]::new((Resolve-Path $Exe).Path)
@@ -98,7 +102,9 @@ try{
     Send-ProbeMessage $quick 16 0
     'PASS quick path'
     $null=[PortProbe]::SetWindowTextW($filter,'ext:txt')
+    Confirm-Count $main 14 2
     Send-ProbeMessage $filter 256 13
+    if([PortProbe]::SendMessageW($list,0x1032,0,0) -ne 1){throw 'Expected one selected file before staging'}
     Send-ProbeMessage $main 32769 71
     Send-ProbeMessage $main 32769 71
     Send-ProbeMessage $main 32769 72

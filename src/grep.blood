@@ -1,0 +1,97 @@
+namespace veyndir
+
+// bgrep emits absolute local paths, a decimal line number, then text.
+// Keep embedded colons in the text. Do not treat the drive colon as a field.
+@export("lx_grep_line")
+pub fn grep_line(mut row: [u16]) -> i32 {
+    if row.len() < 5 || row[1] != 58 { return 0 }
+    let a = 2u64
+    while a < row.len() && row[a] != 58 {
+        if row[a] == 0 { return 0 }
+        a += 1
+    }
+    let b = a+1
+    while b < row.len() && row[b] != 58 {
+        if row[b] < 48 || row[b] > 57 || b-a > 11 { return 0 }
+        b += 1
+    }
+    if b >= row.len() || b == a+1 { return 0 }
+    row[a] = 0
+    row[b] = 0
+    if row[row.len()-1] == 13 { row[row.len()-1] = 0 }
+    1
+}
+
+// Write the body of one quoted argument. Double only runs immediately
+// before a quote or the closing delimiter, then escape embedded quotes.
+@export("lx_grep_quote")
+pub fn grep_quote(text: [u16], mut out: [u16]) -> i32 {
+    if text.len() > 255 || out.len() < text.len()*2 { return -1 }
+    let n = 0u64
+    let slashes = 0u64
+    for i in 0..text.len() {
+        let c = text[i]
+        if c == 0 { return -1 }
+        if c == 34 {
+            for j in 0..slashes+1 { out[n] = 92; n += 1 }
+        }
+        out[n] = c
+        n += 1
+        if c == 92 { slashes += 1 } else { slashes = 0 }
+    }
+    for i in 0..slashes { out[n] = 92; n += 1 }
+    n.to_i32()
+}
+
+// Windows owns FIND_DATA and the process handles. Each open call yields
+// an opaque cursor closed on every exit path, including cancellation.
+extern service GrepIO {
+    fn open(ctx: u64, prefix: i32, @ptr mut storage: [u64]) -> i32 = "lx_grep_open"
+    fn next(ctx: u64, @ptr mut cursor: [u64], mut length: i32, mut size: u64) -> i32 = "lx_grep_next"
+    fn close(@ptr mut cursor: [u64]) = "lx_grep_close"
+    fn skip(ctx: u64) = "lx_grep_skip"
+    fn done(ctx: u64) -> i32 = "lx_grep_done"
+    fn batch(ctx: u64) = "lx_grep_batch"
+    fn position(ctx: u64) -> i32 = "lx_grep_position"
+    fn add(ctx: u64, length: i32) = "lx_grep_add"
+}
+
+fn grep_walk(ctx: u64, prefix: i32, depth: i32) needs { GrepIO } {
+    if prefix < 1 || prefix > 32768-265 || depth >= 128 { GrepIO.skip(ctx); return }
+    let storage = [0u64; 82]
+    let cursor = GrepIO.open(ctx,prefix,mut storage)
+    if cursor == 0 { return }
+    while GrepIO.done(ctx) == 0 {
+        let length = 0i32
+        let size = 0u64
+        let kind = GrepIO.next(ctx,mut storage,mut length,mut size)
+        if kind == 0 { break }
+        if kind == 3 || (kind == 1 && size > 67108864) { GrepIO.skip(ctx); continue }
+        if kind == 2 { grep_walk(ctx,length,depth+1); continue }
+        if GrepIO.position(ctx)+length+4 >= 32768 { GrepIO.batch(ctx) }
+        if GrepIO.done(ctx) != 0 { break }
+        if GrepIO.position(ctx)+length+4 >= 32768 { GrepIO.skip(ctx); continue }
+        GrepIO.add(ctx,length)
+    }
+    GrepIO.close(mut storage)
+}
+
+@export("lx_grep_search")
+pub fn grep_search(ctx: u64, length: i32) {
+    provide { GrepIO } {
+        grep_walk(ctx,length,0)
+        GrepIO.batch(ctx)
+    }
+}
+
+test "grep literal quoting, drive colon and matched text containing a colon" {
+    let dst = [0u16; 10]
+    assert grep_quote([92u16,34,65,92],mut dst) == 7
+    assert dst[0] == 92 && dst[1] == 92 && dst[2] == 92 && dst[3] == 34
+    assert dst[4] == 65 && dst[5] == 92 && dst[6] == 92
+    let line = [67u16,58,92,97,58,49,58,97,58,98,13]
+    assert grep_line(mut line) == 1
+    assert line[4] == 0 && line[6] == 0 && line[8] == 58 && line[10] == 0
+    let bad = [67u16,58,92,97,58,65,58]
+    assert grep_line(mut bad) == 0
+}
