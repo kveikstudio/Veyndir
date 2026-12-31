@@ -55,6 +55,12 @@ Language follows Windows automatically, with English as fallback. Choose **Deuts
 | ![Details in German](docs/screenshots/Details.png) | ![Gallery with sample landscapes](docs/screenshots/Galerie.png) |
 | ![Space preview](docs/screenshots/Vorschau.png) | ![ZIP inspection](docs/screenshots/Archiv.png) |
 
+## Side by side with other file managers
+
+In a rotating Windows test, Veyndir reached a responding window in **141 ms** with 100 files and **163 ms** with 2,000. VeinExplorer was the next quickest at 200 and 208 ms. An extra window in the existing Windows shell added the least private memory. Response timing stops before background work finishes.
+
+[See all five file managers, feature differences, Windows launch modes and raw results](metrics/comparison.md)
+
 ## Performance
 
 Local 0.8.0 build, Windows 11 build 26300, AMD Ryzen AI Max+ 395. The executable is **616 KiB**. Each row is the median of five warm launches after one warm-up, opening a flat folder of empty files. Background load varies. These numbers describe one machine.
@@ -99,4 +105,3 @@ Use Windows x64, PowerShell 7.2+, Visual Studio 2022 Build Tools with MSVC x64 a
 [Blood](https://github.com/anomalyco/blood) handles navigation, tabs, traversal, ranking and filtering in [src](src). [native.c](native.c) and the C headers implement the Windows interface, shell, previews and background I/O. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
 
 Third-party notices for Blood and bgrep ship under `licenses/Blood` and `tools` in the ZIP. No separate reuse license for Veyndir has been granted.
-
