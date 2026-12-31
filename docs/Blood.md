@@ -2,6 +2,18 @@
 
 Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
 
+## What moved in 0.15.0
+
+| Area | Blood | Remaining native work |
+| --- | --- | --- |
+| [Paths](../src/paths.blood) | UTF-16 joins, relative addresses, environment expansion, parent navigation and normalization | Supply the selected row, initial location and Windows controls |
+| [File operations](../src/file_state.blood) | Create folders with collision retries and [rename files](../src/rename.blood) through Win32 | Localize names and attach undo records |
+| [Commands](../src/commands.blood) | Route actions, including search restrictions, multi-selection and gallery switching | Invoke controls, dialogs and Shell actions |
+| [Selection](../src/selection.blood) | Read dropped files, choose copy or move, format clipboard paths, dispatch pane transfers and recycling | Own batch memory, handle shell conflicts and record actual destinations |
+| [Sessions](../src/session.blood) | Read, validate, write, close and replace session files through Win32 | Locate the opt-in file, detect explicit launches and open the stream |
+
+Blood now calls Windows DLLs directly using the symbols listed in [package.blood](../package.blood). File selections use per-command storage. Session paths are read into the tab buffers, and existing session files retain the same binary format.
+
 ## What moved in 0.14.0
 
 | Area | Blood | Remaining native work |
@@ -72,6 +84,7 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.12.0 | 1,888 | 12,039 | 13.6% |
 | 0.13.0 | 2,336 | 11,876 | 16.4% |
 | 0.14.0 | 2,818 | 11,686 | 19.4% |
+| 0.15.0 | 3,148 | 11,449 | 21.6% |
 
 Run [`./scripts/source-lines.ps1`](../scripts/source-lines.ps1) in a Git checkout to repeat the count.
 
@@ -84,6 +97,10 @@ Run `./scripts/build.ps1 -CompileOnly` on a configured Windows build host. It ch
 For a separate interactive check, use PowerShell 7.3 or later and run `./scripts/test-ports.ps1 -Exe ./Veyndir.exe`. The script starts a test window, checks file and folder filters, exercises Quick Path, adds a selection to the shelf twice, verifies deduplication, cancels a rename preview, checks numeric ordering and creates two folders with colliding default names. It uses synthetic files. Close other test windows before benchmarking.
 
 With an extracted release, run `./scripts/test-content.ps1 -Exe <path-to-Veyndir.exe>` in a fresh PowerShell process. It opens synthetic Word, PowerPoint and Excel files, checks a formula and a shared string, searches nested files with a quoted literal and trailing backslash, verifies the size filter after adding and removing a nested file, and checks that Quick Path ignores a matching filename. After the normal build, run `./scripts/test-storage.cmd` to test the favorites and treemap adapters in an isolated executable. It also checks ZIP creation, browsing, selective extraction and byte equality of a file under a Japanese folder name. The script creates its own directory under `.build` and leaves the fixtures there for inspection.
+
+The storage probe exercises renaming, pane copies, moves, cancellation, recycling and recovery on disposable files. It supplies confirmation replies in the test build and uses a private HDROP block to avoid replacing the user's clipboard. The address tests exercise quotes, environment variables, relative paths and parent navigation.
+
+Run `./scripts/test-storage.cmd session` to build an isolated window with its own session location. This checks 3 and 32 tabs, a truncated record, an excessive count, and an explicit destination. Valid sessions must retain their active tab and file hash.
 
 Development checks also compared 57,600 rename cases, 12,000 Quick Path cases, 4,050 layouts and 20,485 palettes with the previous C implementation. The regex comparison checked acceptance of 20,000 patterns and 58,056 match results. Isolated native tests exercised file conflicts, copy and move guards, Recycle Bin recovery, duplicate confirmation and a ZIP round trip. Some interactive prompts were simulated in the isolated tests.
 
