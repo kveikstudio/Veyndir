@@ -1,0 +1,40 @@
+# Which parts of Veyndir use Blood?
+
+Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
+
+## What moved in 0.11.0
+
+| Area | Blood | Remaining native work |
+| --- | --- | --- |
+| [Batch rename](../src/rename.blood) | Filename validity, search and replacement, numbered tokens, UTF-16 limits | Dialog, Windows comparisons, file moves |
+| [Compare folders](../src/compare.blood) | Recursive walk, merging sorted names, classifying differences and enforcing limits | Enumeration, sorting, cancellation and reporting |
+| [Folder sizes](../src/sizecache.blood) | Cache slots, eviction, expiry, refresh timing and worker budget | Notifications, actual cache storage, threads and scheduling visible entries |
+| [Duplicates](../src/duplicates.blood) | Group by size and digest, exclude hard links, require byte confirmation | File handles, Windows hashing, byte reads, sorting and results |
+| [Quick path](../src/quick.blood) and [filters](../src/filter.blood) | Abbreviations, scoring, query operators, navigation and result budgets | Windows index, traversal, Unicode comparison and rendering |
+| [Conflict planning](../src/conflict.blood) | Group targets, reserve names, resolve skip and cancellation rules | Filesystem queries and prompts |
+| [Undo](../src/undo.blood) | Bounded history, file identity and change checks, partial results and retry decisions | Windows shell operations and Recycle Bin |
+| [Shelf](../src/shelf.blood) | Selection, transfer checks, partial success and keeping unresolved entries | Native paths, menu and file operations |
+| [Regular expressions](../src/regex.blood) | Parser, compiler and bounded Thompson matcher | Allocation and Unicode character services |
+| [Archives](../src/archive.blood) | Type detection, path validation, normalization, subtree selection and browser paths | Archive codecs, extraction, passwords and windows |
+| [Thumbnails](../src/gallery.blood) | Format choice, cache admission, recency and pending queue | Image buffers, synchronization, visible rectangles, Windows cache and decoders |
+| [Commands](../src/commands.blood) | Key combinations, modifier precedence, toolbar mapping and search restrictions | Events, focus, selection, individual window shortcuts and command execution |
+| [Layout and themes](../src/layout.blood) | Frame geometry, scaling and palette calculations | Controls, drawing, settings and Windows theme APIs |
+
+## Source size
+
+| Release | Blood lines | C lines including headers | Blood share |
+| --- | ---: | ---: | ---: |
+| 0.10.1 | 233 | 12,663 | 1.8% |
+| 0.11.0 | 1,789 | 12,071 | 12.9% |
+
+These are physical lines with code under `src` and `native`. The count excludes blank lines, comments, generated files, `shots.h`, separate test files and trailing Blood test blocks. It includes declarations, braces, C preprocessor directives and native adapters. Formatting and adapter code affect the totals. Line counts cannot measure execution time or the proportion of features implemented in each language.
+
+## Verification
+
+Run `./scripts/build.ps1 -CompileOnly` on a configured Windows build host. It checks locale keys, compiles the program, runs the Blood VM tests, tests shortcut and login behavior, and builds a native regex test program against the same Blood source. The build does not depend on the local differential test fixtures used during development.
+
+For a separate interactive check, use PowerShell 7.3 or later and run `./scripts/test-ports.ps1 -Exe ./Veyndir.exe`. The script starts a test window, checks file and folder filters, exercises Quick Path, adds a selection to the shelf twice, verifies deduplication and cancels a rename preview. It uses synthetic files. Close other test windows before benchmarking.
+
+Development checks also compared 57,600 rename cases, 12,000 Quick Path cases, 4,050 layouts and 20,485 palettes with the previous C implementation. The regex comparison checked acceptance of 20,000 patterns and 58,056 match results. Isolated native tests exercised file conflicts, copy and move guards, Recycle Bin recovery, duplicate confirmation and a ZIP round trip. Some interactive prompts were simulated in the isolated tests.
+
+See [timings, memory and reproduction commands](../metrics/comparison.md) for experiments using the release binaries.

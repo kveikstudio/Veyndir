@@ -1,4 +1,4 @@
-# Veyndir 0.10.1 für Windows 11 x64
+# Veyndir 0.11.0 für Windows 11 x64
 
 Ein portabler Dateimanager. Die EXE benötigt keine zusätzlich laufende Runtime, keinen Suchdienst und keinen Autostart. Sie ist unsigniert. Das Windows-Standardprogramm für Ordner bleibt unverändert.
 
@@ -138,5 +138,7 @@ Die Schaltfläche ZIP erstellt aus der Auswahl ein neues ZIP im aktuellen Ordner
 Strg+Z verwendet einen Verlauf von bis zu 32 Aktionen pro Sitzung. Unterstützt sind Umbenennen mit F2, Anlegen leerer Ordner, reguläres Kopieren und Verschieben per Einfügen sowie Papierkorb-Vorgänge mit von Windows gelieferter Wiederherstellungsreferenz. Bei Konflikten kann Veyndir die Rücknahme ablehnen. Beim Rückgängigmachen von Ordnerkopien können auch inzwischen hinzugefügte Inhalte mit der Kopie in den Papierkorb gelangen. Den Bestätigungsdialog beachten. Drag-and-drop, Archivaktionen, externe Shell-Erweiterungen und Änderungen anderer Anwendungen werden nicht protokolliert. Der Verlauf endet beim Schließen der App.
 
 ## Tests und Grenzen
+
+Seit 0.11.0 übernimmt Blood unter anderem die Regeln für Dateiaktionen, reguläre Ausdrücke, Miniaturbilder und das Fensterlayout. Die gewohnten Tastenkürzel und Einstellungen bleiben bestehen. [Details zum Umbau](Blood.md) und [Messwerte für 20.000 Dateien](../metrics/comparison.md#large-folder-and-regex-filtering) sind auf Englisch verfügbar.
 
 Die Erprobung verwendete lokale Beispieldaten. Geprüft wurden Tabs mit Ansichtswechsel und Wiederöffnen, Galerie, Vorschau, Größen, ZIP-Erstellung, ZIP-/RAR-/RAR5-Entpacken sowie das Zurücknehmen von Umbenennungen und Verschiebungen und Schutzprüfungen für geänderte Ziele. Netzwerkpfade, sehr lange Pfade und Shell-Erweiterungen können sich anders verhalten als im Explorer.

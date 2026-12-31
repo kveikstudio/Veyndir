@@ -15,8 +15,8 @@ A small, keyboard-friendly Windows 11 x64 file manager by Kveik Studio. Jump str
 3. Try the three-step tour. Type a few letters, press Enter, then try **Ctrl+Space** on the sample file. Pick an appearance and finish, or skip the tour. Reopen it from **… → Getting started**.
 
 ```powershell
-Get-FileHash .\Veyndir-0.10.1-windows-x64-unsigned.zip -Algorithm SHA256
-Get-Content .\Veyndir-0.10.1-windows-x64-unsigned.zip.sha256
+Get-FileHash .\Veyndir-0.11.0-windows-x64-unsigned.zip -Algorithm SHA256
+Get-Content .\Veyndir-0.11.0-windows-x64-unsigned.zip.sha256
 ```
 
 | Find a folder | Try the shelf | Choose a theme |
@@ -68,16 +68,16 @@ Open **… → Settings → Thumbnails** to enable [small photos in Details](doc
 
 ## Startup and memory
 
-[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.10.1.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
+[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.11.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
 
-Ten alternating warm launches per folder on one Windows 11 PC gave these medians. The 0.10.1 EXE is 730 KiB.
+Ten alternating warm launches per folder on one Windows 11 PC gave these medians. The 0.11.0 EXE is 750 KiB.
 
-| Files | Visible, 0.10.0 → 0.10.1 | Responding, 0.10.0 → 0.10.1 | Private MiB, 0.10.0 → 0.10.1 |
+| Files | Visible, 0.10.1 → 0.11.0 | Responding, 0.10.1 → 0.11.0 | Private MiB, 0.10.1 → 0.11.0 |
 | ---: | ---: | ---: | ---: |
-| 100 | 58.75 → 71.60 ms | 90.05 → 125.05 ms | 3.640 → 3.695 |
-| 2,000 | 65.75 → 64.10 ms | 109.15 → 101.25 ms | 3.880 → 3.850 |
+| 100 | 111.40 → 105.65 ms | 171.10 → 169.40 ms | 3.715 → 3.720 |
+| 2,000 | 82.25 → 113.20 ms | 156.20 → 183.75 ms | 3.880 → 3.890 |
 
-In the 25-round startup test, median time to first response fell by 19.0 ms with 100 files and 6.5 ms with 2,000. The window appeared earlier in 47 of 50 matched pairs. The ten-round run was mixed. At 100 files the response was 35.0 ms slower and median private memory 0.055 MiB higher. At 2,000 files response improved by 7.9 ms and private memory fell by 0.030 MiB. Comparing each launch with its same-round counterpart gave median private memory differences of −0.025 and −0.020 MiB, respectively. The data show no consistent memory increase. [Startup phases and the 25-round follow-up](metrics/comparison.md#where-the-startup-time-went)
+With 25 warm starts per folder, median first response improved by 13.4 ms at 100 files and 1.5 ms at 2,000. In the ten-round run, 0.11.0 answered 1.7 ms sooner at 100 files and 27.55 ms later at 2,000. Private memory medians were 0.005 and 0.010 MiB higher respectively. Startup timing varied across runs. For 20,000 sequentially named files, median time to a complete list fell from 301.57 to 259.42 ms. Clearing the filter took 13.73 ms versus 59.68 ms. [Large folder results and filtering](metrics/comparison.md#large-folder-and-regex-filtering)
 
 **Thumbnails.** Press Ctrl+G for the gallery and Ctrl+wheel to zoom. The gallery loads visible items in the background. Photos in Details are optional. The pixel cache is bounded at 10.89 MiB. A separate decoder can briefly use considerably more for a video or PDF. [Measured memory, formats and limits](metrics/comparison.md#thumbnail-memory)
 
@@ -100,9 +100,9 @@ The first three options share a per-user Startup shortcut, `Veyndir - Windows.ln
 
 ## Build from source
 
-Use Windows x64, PowerShell 7.2+, Visual Studio 2022 Build Tools with MSVC x64 and a Windows SDK, and Windows tar. From the repository root run `pwsh -File scripts/build.ps1`. The script downloads and checks Blood 0.0.28, LLVM-MinGW 20261215 and bgrep 0.1.9, generates language tables, compiles, runs shortcut, startup and regex tests and writes an unsigned ZIP and SHA-256 file under `dist`. Use a clean checkout for release builds. The [Windows workflow](.github/workflows/windows.yml) runs on main pushes, v-tags, pull requests and manual dispatch.
+Use Windows x64, PowerShell 7.2+, Visual Studio 2022 Build Tools with MSVC x64 and a Windows SDK, and Windows tar. From the repository root run `pwsh -File scripts/build.ps1`. The script downloads and checks Blood 0.0.28, LLVM-MinGW 20261215 and bgrep 0.1.9, generates language tables, compiles, runs Blood, shortcut, login and regex tests and writes an unsigned ZIP and SHA-256 file under `dist`. Use a clean checkout for release builds. The [Windows workflow](.github/workflows/windows.yml) runs on main pushes, v-tags, pull requests and manual dispatch.
 
-[Blood](https://github.com/anomalyco/blood) handles navigation, tabs, traversal, ranking and filtering in [src](src). [native/native.c](native/native.c) and the [native modules](native) implement the Windows interface, shell, previews and background I/O. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
+[Blood](https://github.com/anomalyco/blood) handles navigation, tabs, traversal, filtering and [the core rules of 13 more subsystems](docs/Blood.md) in [src](src). [native/native.c](native/native.c) and the [native modules](native) implement the Windows interface, shell, previews and background I/O. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
 
 | Directory | Contents |
 | --- | --- |
