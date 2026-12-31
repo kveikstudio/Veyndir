@@ -55,38 +55,27 @@ Language follows Windows automatically, with English as fallback. Choose **Deuts
 
 **Before undoing a folder copy**, check its current contents. Undo can send newly added files in that copy to the Recycle Bin too. Archive operations, drag-and-drop and changes from other programs are outside the undo log.
 
-| Light mode | Gallery |
+| Paper theme | Gallery |
 | --- | --- |
 | ![Paper with a berry accent](docs/screenshots/Paper.png) | ![Gallery with sample landscapes](docs/screenshots/Galerie.png) |
 | ![Space preview](docs/screenshots/Vorschau.png) | ![ZIP inspection](docs/screenshots/Archiv.png) |
 
-## Previous measurements for 0.8.0
+## Startup and memory
 
-In a rotating Windows test, Veyndir reached a responding window in **141 ms** with 100 files and **163 ms** with 2,000. VeinExplorer was the next quickest at 200 and 208 ms. An extra window in the existing Windows shell added the least private memory. Response timing stops before background work finishes.
+[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.9.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
 
-[See all five file managers, feature differences, Windows launch modes and raw results](metrics/comparison.md)
+On one Windows 11 PC, **0.9 used about 32% less private memory** than 0.8 in ten alternating warm launches per folder. The 0.9 EXE is 703.5 KiB.
 
-### Standalone measurements
+| Files | Visible, 0.8 → 0.9 | Responding, 0.8 → 0.9 | Private MiB, 0.8 → 0.9 |
+| ---: | ---: | ---: | ---: |
+| 100 | 113.05 → 84.20 ms | 145.10 → 154.85 ms | 5.245 → 3.570 |
+| 2,000 | 136.40 → 83.55 ms | 181.65 → 122.30 ms | 5.415 → 3.715 |
 
-Local 0.8.0 build, Windows 11 build 26300, AMD Ryzen AI Max+ 395. The executable is **616 KiB**. Each row is the median of five warm launches after one warm-up, opening a flat folder of empty files. Background load varies. These numbers describe one machine.
+The window was visible sooner in the direct test. Response time varied with workload. The mixed test with all five file managers gave a different timing order, including a slower 2,000-file result for 0.9. Response measures the first window message reply, before background jobs finish.
 
-| Files | Visible | Responding | Private bytes | Working set |
-| ---: | ---: | ---: | ---: | ---: |
-| 100 | 71.4 ms | 88.5 ms | 5.34 MiB | 24.59 MiB |
-| 2,000 | 115.3 ms | 142.7 ms | 5.49 MiB | 24.75 MiB |
+**Thumbnails.** Press Ctrl+G to browse image tiles. The gallery loads visible images on demand and releases its pixel cache on exit. With 144 JPEGs the median private process size went from 3.62 MiB in details to 7.27 MiB on the first screen, 16.35 MiB after scrolling and 5.48 MiB back in details. [Formats, limits and gallery measurements](metrics/comparison.md#thumbnail-memory)
 
-### Downloadable release
-
-The [v0.8.0 ZIP](https://github.com/kveikstudio/Veyndir/releases/tag/v0.8.0) from [GitHub Actions](https://github.com/kveikstudio/Veyndir/actions/runs/52950909522) was measured separately on the same PC. Five warm runs per folder, same method. The executables have the same size and differ at the binary level. These runs happened at different times under varying load, so timing differences cannot be attributed to the compiler alone.
-
-| Files | Visible | Responding | Private bytes | Working set |
-| ---: | ---: | ---: | ---: | ---: |
-| 100 | 120.0 ms | 159.1 ms | 5.33 MiB | 24.52 MiB |
-| 2,000 | 185.3 ms | 229.0 ms | 5.47 MiB | 24.67 MiB |
-
-[Release runs](metrics/release-0.8.0.csv) · [Local runs](metrics/windows.csv) · [How to reproduce](metrics/README.md) · [Folder scan data](metrics/scan.csv)
-
-The folder size scanner uses up to two low-priority workers, prioritizes visible items and retires workers after five idle seconds. On a separate 20,000-file fixture, enabling it added about **47 ms of process CPU time** and **0.54 MiB of sampled peak private memory** through initial completion. Actual costs depend on directory depth, storage and filesystem filters. A per-window cache holds complete totals for up to six directories with 128 slots each for at most two minutes. In 0.9, subtree changes schedule a background refresh after the burst settles. Until then an earlier complete result can be displayed with ≈ for up to ten minutes. Estimates are excluded from totals, filters, sorting and storage analysis. Offline placeholders, links and inaccessible branches may be skipped. Hard links count per entry.
+The folder size scanner uses up to two low-priority workers, prioritizes visible items and retires workers after five idle seconds. In an [earlier 0.8 development test](metrics/README.md) with 20,000 files, enabling it added about **47 ms of process CPU time** and **0.54 MiB of sampled peak private memory** through initial completion. Actual costs depend on directory depth, storage and filesystem filters. A per-window cache holds complete totals for up to six directories with 128 slots each for at most two minutes. In 0.9, subtree changes schedule a background refresh after the burst settles. Until then an earlier complete result can be displayed with ≈ for up to ten minutes. Estimates are excluded from totals, filters, sorting and storage analysis. Offline placeholders, links and inaccessible branches may be skipped. Hard links count per entry.
 
 ## Optional Windows integration
 

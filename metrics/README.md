@@ -1,5 +1,9 @@
 # Measurement notes
 
+[Current 0.9 comparison with 0.8, Windows and other Blood file managers](comparison.md) · [Thumbnail measurements](comparison.md#thumbnail-memory)
+
+## Historical 0.8 probes
+
 Use PowerShell 7.3 or later on an interactive Windows desktop. Build first with `./scripts/build.ps1 -CompileOnly`. Keep other activity low and leave the test windows alone.
 
 - `./scripts/benchmark.ps1 -Rounds 5 -Out runs.csv` creates two temporary flat directories. It starts a fresh process for each run, suppresses the first-run tour, times a visible top-level window and the first WM_NULL response, samples memory 1.2 seconds later, and closes that process. The probe polls roughly every 3 ms. Response time excludes waiting for all background tasks. Private bytes measure committed private memory. Working set includes shared resident pages. The checked-in CSV uses decimal commas inside quoted fields.
