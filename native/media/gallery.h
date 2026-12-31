@@ -5,6 +5,7 @@
 
 #define GAL_READY (WM_APP + 42)
 #define GAL_CAP 144
+_Static_assert(GAL_CAP <= 255, "Blood gallery slot IDs must fit in a byte");
 static int gallery;
 static HIMAGELIST galImages;
 #include "thumbshell.h"
@@ -18,26 +19,34 @@ static int galZoom = 100;
 static int galScale(int value) { return MulDiv(value, galZoom, 100); }
 static _Thread_local unsigned workerOptions;
 enum { PHOTO, MOVIE, DOCUMENT, COVER };
-static LONG galToken;
-static U galClock;
+// Blood maintains 1-based slot ordering. The UI owns recent and items.
+// Only pending and galJobs are shared, always under galLock.
+extern int lx_gallery_probe(BYTE *,size_t,const int *,size_t,int);
+extern void lx_gallery_push(BYTE *,size_t,BYTE *,size_t,int *,size_t,int,int);
+extern int lx_gallery_pop(BYTE *,size_t);
+extern int lx_gallery_kind(const WCHAR *,size_t,U,int,unsigned);
+static BYTE galRecent[GAL_CAP], galPending[GAL_CAP];
+static int galItems[GAL_CAP];
+static U galTokens[GAL_CAP], galToken;
+
 typedef struct
 {
-    int item, w, h;
-    LONG token;
-    U stamp, seconds;
     BYTE *data;
+    UINT seconds;
+    WORD w,h;
 } GalTile;
-typedef struct GalRequest
+typedef struct
 {
-    struct GalRequest *next;
     HWND recipient;
     unsigned options;
-    int type, compactRow;
-    GalTile tile;
+    int type, compactRow, slot;
+    U token, seconds;
+    int w,h;
+    BYTE *data;
     WCHAR name[1];
 } GalRequest;
 static GalTile galCache[GAL_CAP];
-static GalRequest *galHead;
+static GalRequest *galJobs[GAL_CAP];
 static SRWLOCK galLock = SRWLOCK_INIT;
 static CONDITION_VARIABLE galWork = CONDITION_VARIABLE_INIT;
 static int galRunning;
@@ -122,21 +131,20 @@ cleanup:
 
 static void galDecode(IWICImagingFactory *f, GalRequest *q)
 {
-    GalTile *t = &q->tile;
     const WCHAR *path = q->name;
     workerOptions = q->options;
     int mw = q->compactRow ? 32 : 168, mh = q->compactRow ? 32 : 118;
     if (q->type == PHOTO)
-        t->data = thumbImage(f,path,mw,mh,&t->w,&t->h);
+        q->data = thumbImage(f,path,mw,mh,&q->w,&q->h);
     else if (q->type == COVER)
-        t->data = thumbFolder(f,path,mw,mh,&t->w,&t->h);
-    else if ((workerOptions & 16) && (t->data = thumbCached(path,mw,mh,&t->w,&t->h)))
+        q->data = thumbFolder(f,path,mw,mh,&q->w,&q->h);
+    else if ((workerOptions & 16) && (q->data = thumbCached(path,mw,mh,&q->w,&q->h)))
     {
         if (q->type == MOVIE)
-            t->seconds = thumbVideoDuration(path);
+            q->seconds = thumbVideoDuration(path);
     }
     else
-        t->data = thumbIsolated(path,q->type == MOVIE,&t->w,&t->h,&t->seconds);
+        q->data = thumbIsolated(path,q->type == MOVIE,&q->w,&q->h,&q->seconds);
 }
 static DWORD WINAPI galWorker(void *unused)
 {
@@ -148,9 +156,9 @@ static DWORD WINAPI galWorker(void *unused)
     for (;;)
     {
         AcquireSRWLockExclusive(&galLock);
-        while (!galHead)
+        while (!galPending[0])
         {
-            if (!SleepConditionVariableSRW(&galWork, &galLock, 4000, 0) && !galHead)
+            if (!SleepConditionVariableSRW(&galWork, &galLock, 4000, 0) && !galPending[0])
             {
                 galRunning = 0;
                 ReleaseSRWLockExclusive(&galLock);
@@ -162,53 +170,54 @@ static DWORD WINAPI galWorker(void *unused)
                 return 0;
             }
         }
-        GalRequest *q = galHead;
-        galHead = q->next;
+        int slot = lx_gallery_pop(galPending,GAL_CAP) - 1;
+        GalRequest *q = galJobs[slot];
+        galJobs[slot] = NULL;
         ReleaseSRWLockExclusive(&galLock);
         galDecode(factory, q);
         if (!PostMessageW(q->recipient, GAL_READY, 0, (LPARAM)q))
         {
-            free(q->tile.data);
+            free(q->data);
             free(q);
         }
     }
 }
 static void galleryReset(void)
 {
+    if (!galRecent[0]) return;
     AcquireSRWLockExclusive(&galLock);
-    while (galHead)
+    for (int i=0;i<GAL_CAP && galPending[i];i++)
     {
-        GalRequest *q = galHead;
-        galHead = q->next;
-        free(q);
+        int k=galPending[i]-1;
+        free(galJobs[k]);
+        galJobs[k]=NULL;
+        galPending[i]=0;
     }
     ReleaseSRWLockExclusive(&galLock);
-    for (int i = 0; i < GAL_CAP; i++)
+    memset(galRecent,0,sizeof galRecent);
+    memset(galTokens,0,sizeof galTokens);
+    for (int i=0;i<GAL_CAP;i++)
     {
         free(galCache[i].data);
-        galCache[i] = (GalTile){0};
+        galCache[i]=(GalTile){0};
     }
 }
 static LRESULT galleryReady(void *ptr)
 {
     GalRequest *q = ptr;
-    if (!q)
-        return 0;
-    for (int i = 0; i < GAL_CAP; i++)
+    if (!q) return 0;
+    int k = q->slot;
+    // A reset or eviction can race an in-flight decode. The generation
+    // must still match before transferring ownership to the UI.
+    if (galTokens[k] == q->token)
     {
-        GalTile *g = &galCache[i];
-        if (g->token != q->tile.token)
-            continue;
-        g->data = q->tile.data;
-        g->seconds = q->tile.seconds;
-        g->w = q->tile.w;
-        g->h = q->tile.h;
-        q->tile.data = NULL;
-        if (g->data && g->item < visible)
-            ListView_RedrawItems(list, g->item, g->item);
-        break;
+        galCache[k]=(GalTile){q->data,(UINT)q->seconds,(WORD)q->w,(WORD)q->h};
+        q->data=NULL;
+        int item=galItems[k];
+        if (galCache[k].data && item<visible)
+            ListView_RedrawItems(list,item,item);
     }
-    free(q->tile.data);
+    free(q->data);
     free(q);
     return 0;
 }
@@ -217,54 +226,29 @@ static GalTile *galGet(int i)
     Row *r = view[i];
     if (r->attr & (GAL_SKIP & ~DIR))
         return NULL;
-    int type = PHOTO;
-    if (r->attr & DIR)
+    size_t nameLen=wcslen(r->name);
+    int type=lx_gallery_kind(r->name,nameLen,r->bytes,!!(r->attr & DIR),gallery ? thumbFlags : 0);
+    if (type<0) return NULL;
+    int probe=lx_gallery_probe(galRecent,GAL_CAP,galItems,GAL_CAP,i);
+    if (probe>0) return &galCache[probe-1];
+    if (!probe) return NULL;
+    int k = -probe - 1;
+    // If even the oldest tile is on screen, ask the list for an offscreen
+    // candidate in eviction order. Never repeatedly decode visible tiles.
+    if (galTokens[k])
     {
-        if (!gallery || !(thumbFlags & 8)) return NULL;
-        type = COVER;
-    }
-    else if (gallery && (thumbFlags & 2) && PathMatchSpecW(r->name,L"*.mp4;*.mov;*.avi;*.m4v;*.wmv;*.mkv;*.webm"))
-        type = MOVIE;
-    else if (gallery && (thumbFlags & 4) && PathMatchSpecW(r->name,L"*.pdf"))
-        type = DOCUMENT;
-    else if (r->bytes > 64 * 1024 * 1024 ||
-        !PathMatchSpecW(r->name,L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff;*.tif;*.webp;*.heic;*.avif;*.ico;*.jpe;*.jfif"))
-        return NULL;
-    GalTile *slot = galCache;
-    for (int k = 0; k < GAL_CAP; k++)
-    {
-        GalTile *g = &galCache[k];
-        if (g->token && g->item == i)
+        RECT area,bounds;
+        GetClientRect(list,&area);
+        int n=GAL_CAP;
+        while (n)
         {
-            g->stamp = ++galClock;
-            return g;
-        }
-        if (g->stamp < slot->stamp)
-            slot = g;
-    }
-    // Do not repeatedly evict and decode thumbnails on wall-sized displays.
-    if (slot->token)
-    {
-        RECT area, bounds;
-        GetClientRect(list, &area);
-        if (ListView_GetItemRect(list, slot->item, &bounds, LVIR_BOUNDS) && IntersectRect(&bounds, &area, &bounds))
-        {
-            slot = NULL;
-            for (int k = 0; k < GAL_CAP; k++)
-            {
-                GalTile *g = &galCache[k];
-                if (!ListView_GetItemRect(list, g->item, &bounds, LVIR_BOUNDS) ||
-                    !IntersectRect(&bounds, &area, &bounds))
-                {
-                    slot = g;
-                    break;
-                }
-            }
-            if (!slot)
-                return NULL;
+            k=galRecent[--n]-1;
+            if (!ListView_GetItemRect(list,galItems[k],&bounds,LVIR_BOUNDS) ||
+                !IntersectRect(&bounds,&area,&bounds)) break;
+            if (!n) return NULL;
         }
     }
-    size_t len = wcslen(cwd) + wcslen(r->name) + 2;
+    size_t len = wcslen(cwd) + nameLen + 2;
     if (len >= N)
         return NULL;
     GalRequest *q = calloc(1, sizeof *q + len * sizeof(WCHAR));
@@ -275,37 +259,30 @@ static GalTile *galGet(int i)
     q->options = thumbFlags;
     q->type = type;
     q->compactRow = !gallery;
-    LONG oldToken = slot->token;
-    free(slot->data);
-    *slot = (GalTile){.token = InterlockedIncrement(&galToken), .item = i, .stamp = ++galClock};
-    q->tile = *slot;
+    q->slot=k;
     AcquireSRWLockExclusive(&galLock);
-    GalRequest **pp = &galHead;
-    while (*pp)
-    {
-        if ((*pp)->tile.token == oldToken)
-        {
-            GalRequest *drop = *pp;
-            *pp = drop->next;
-            free(drop);
-        }
-        else
-            pp = &(*pp)->next;
-    }
-    q->next = galHead;
-    galHead = q;
     if (!galRunning)
     {
-        HANDLE thread = CreateThread(NULL, 0, galWorker, NULL, 0, NULL);
-        if (thread)
+        HANDLE thread = CreateThread(NULL,0,galWorker,NULL,0,NULL);
+        if (!thread)
         {
-            galRunning = 1;
-            CloseHandle(thread);
+            ReleaseSRWLockExclusive(&galLock);
+            free(q);
+            return NULL;
         }
+        galRunning=1;
+        CloseHandle(thread);
     }
+    if (!++galToken) ++galToken;
+    galTokens[k] = q->token = galToken;
+    free(galCache[k].data);
+    galCache[k]=(GalTile){0};
+    free(galJobs[k]);
+    galJobs[k]=q;
+    lx_gallery_push(galRecent,GAL_CAP,galPending,GAL_CAP,galItems,GAL_CAP,k+1,i);
     WakeConditionVariable(&galWork);
     ReleaseSRWLockExclusive(&galLock);
-    return slot;
+    return &galCache[k];
 }
 static int galleryImage(int row)
 {

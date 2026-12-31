@@ -1,0 +1,191 @@
+namespace veyndir
+
+// UndoKind in native/files/undo.h. Steps are opaque shell-owned handles.
+// The UI thread lends its fixed 32-slot array. No allocation on startup.
+const undo_rename: i32 = 0i32
+const undo_mkdir: i32 = 1i32
+const undo_copy: i32 = 2i32
+const undo_move: i32 = 3i32
+const undo_bin: i32 = 4i32
+
+@export("lx_undo_push")
+pub fn undo_push(mut slots: [u64], mut count: u64, batch: u64) -> u64 {
+    if batch == 0 || slots.len() == 0 || count > slots.len() { return batch }
+    let retired = 0u64
+    if count == slots.len() {
+        retired = slots[0]
+        for i in 1..count { slots[i - 1] = slots[i] }
+        count -= 1
+    }
+    slots[count] = batch
+    count += 1
+    retired
+}
+
+// BY_HANDLE_FILE_INFORMATION contains thirteen DWORDs. Keep both halves
+// of every identity, size and time field. Last access is intentionally ignored.
+@repr(C)
+pub struct UndoStamp {
+    attrs: u32 = 0
+    created_low: u32 = 0
+    created_high: u32 = 0
+    accessed_low: u32 = 0
+    accessed_high: u32 = 0
+    written_low: u32 = 0
+    written_high: u32 = 0
+    volume: u32 = 0
+    size_high: u32 = 0
+    size_low: u32 = 0
+    links: u32 = 0
+    file_high: u32 = 0
+    file_low: u32 = 0
+}
+
+@export("lx_undo_unchanged")
+pub fn undo_unchanged(kind: i32, a: UndoStamp, b: UndoStamp) -> i32 {
+    if a.volume != b.volume || a.file_high != b.file_high || a.file_low != b.file_low ||
+       a.created_low != b.created_low || a.created_high != b.created_high ||
+       ((a.attrs ^ b.attrs) & 1040) != 0 { return 0 }
+    // Recycling a copy is destructive. Refuse even a size-preserving edit.
+    if kind == undo_copy && (a.written_low != b.written_low || a.written_high != b.written_high ||
+        a.size_high != b.size_high || a.size_low != b.size_low) { return 0 }
+    1
+}
+
+extern service UndoShell {
+    fn plan(job: u64) -> i32 = "lx_undo_plan"
+    fn open(job: u64) -> i32 = "lx_undo_open"
+    fn collision(job: u64, i: u32) -> i32 = "lx_undo_collision"
+    fn queue(job: u64, i: u32) -> i32 = "lx_undo_queue"
+    fn perform(job: u64) -> i32 = "lx_undo_perform"
+    fn collect(job: u64, i: u32) -> i32 = "lx_undo_collect"
+    fn next(step: u64) -> u64 = "lx_undo_next"
+    fn folder(step: u64) -> i32 = "lx_undo_folder"
+    fn confirm(step: u64, count: u32, folders: u32) -> i32 = "lx_undo_confirm"
+    fn kind(step: u64) -> i32 = "lx_undo_kind"
+    fn unchanged(step: u64) -> i32 = "lx_undo_check"
+    fn restore(step: u64) -> i32 = "lx_undo_restore"
+    fn remove_empty(step: u64) -> i32 = "lx_undo_empty"
+    fn recycle(step: u64) -> i32 = "lx_undo_recycle"
+    fn move_back(step: u64) -> i32 = "lx_undo_move"
+    fn consume(step: u64) -> u64 = "lx_undo_consume"
+    fn discard() -> i32 = "lx_undo_discard"
+}
+
+fn undo_result(count: u32, done: u32, skipped: u32, missing: bool, success: bool) -> i32 {
+    if success && done == count && !missing { return 1 }
+    if done != 0 || (skipped != 0 && success) { return 2 }
+    0
+}
+
+// Decide the entire queue before committing. A cancelled operation can
+// still have successful results. Collect every sink before reporting it.
+fn undo_transfer(job: u64, kind: i32, count: u32) -> i32 needs { UndoShell } {
+    if count == 0 || (kind != undo_copy && kind != undo_move && kind != undo_bin) { return 0 }
+    let choice = if kind == undo_bin { 1 } else { UndoShell.plan(job) }
+    if choice < 1 { return choice }
+    if UndoShell.open(job) == 0 { return 0 }
+    let skipped = 0u32
+    for i in 0..count {
+        if choice == 2 && UndoShell.collision(job, i) != 0 {
+            skipped += 1
+            continue
+        }
+        if UndoShell.queue(job, i) == 0 { return 0 }
+    }
+    let success = skipped == count || UndoShell.perform(job) != 0
+    let done = 0u32
+    let missing = false
+    for i in 0..count {
+        let result = UndoShell.collect(job, i)
+        if result != 0 { done += 1 }
+        if result < 0 { missing = true }
+    }
+    undo_result(count, done, skipped, missing, success)
+}
+
+@export("lx_undo_transfer")
+pub fn undo_transfer_start(job: u64, kind: i32, count: u32) -> i32 {
+    provide { UndoShell } { undo_transfer(job, kind, count) }
+}
+
+fn undo_one(step: u64) -> bool needs { UndoShell } {
+    let kind = UndoShell.kind(step)
+    if kind == undo_bin { return UndoShell.restore(step) != 0 }
+    if UndoShell.unchanged(step) == 0 { return false }
+    if kind == undo_mkdir { return UndoShell.remove_empty(step) != 0 }
+    if kind == undo_copy { return UndoShell.recycle(step) != 0 }
+    if kind != undo_move && kind != undo_rename { return false }
+    let result = UndoShell.move_back(step)
+    if result == 1 { return true }
+    // Only a move across volumes can fall back to a shell restore.
+    result == -1 && kind == undo_move && UndoShell.restore(step) != 0
+}
+
+fn undo_apply(batch: u64, mut refresh: i32) -> u64 needs { UndoShell } {
+    let step = batch
+    let count = 0u32
+    let folders = 0u32
+    while step != 0 {
+        count += 1
+        if UndoShell.folder(step) != 0 { folders += 1 }
+        step = UndoShell.next(step)
+    }
+    if batch == 0 || UndoShell.confirm(batch, count, folders) == 0 { return batch }
+    refresh = 1
+    step = batch
+    while step != 0 {
+        if !undo_one(step) {
+            // Preserve the unprocessed suffix for retry unless the user
+            // explicitly discards its history. Never delete those files.
+            if UndoShell.discard() == 0 { return step }
+            while step != 0 { step = UndoShell.consume(step) }
+            return 0
+        }
+        step = UndoShell.consume(step)
+    }
+    0
+}
+
+@export("lx_undo_apply")
+pub fn undo_apply_start(batch: u64, mut refresh: i32) -> u64 {
+    provide { UndoShell } { undo_apply(batch, mut refresh) }
+}
+
+test "undo history evicts the oldest whole batch only" {
+    let slots = Vec.filled<u64>(2, 0)
+    let count = 0u64
+    assert undo_push(mut slots, mut count, 10) == 0
+    assert undo_push(mut slots, mut count, 11) == 0
+    assert undo_push(mut slots, mut count, 0) == 0
+    assert undo_push(mut slots, mut count, 12) == 10
+    assert count == 2 && slots[0] == 11 && slots[1] == 12
+}
+
+test "undo rejects replacement or retargeted files and changed copies" {
+    let a = UndoStamp { file_high: 1 }
+    let b = UndoStamp { file_high: 1 }
+    assert undo_unchanged(undo_copy, a, b) == 1
+    b.written_high = 7
+    assert undo_unchanged(undo_copy, a, b) == 0
+    assert undo_unchanged(undo_move, a, b) == 1
+    b.written_high = 0
+    b.size_low = 3
+    assert undo_unchanged(undo_copy, a, b) == 0
+    b.attrs = 1024
+    assert undo_unchanged(undo_move, a, b) == 0
+    b.attrs = 0
+    b.created_low = 1
+    assert undo_unchanged(undo_rename, a, b) == 0
+    b.created_low = 0
+    b.file_high = 2
+    assert undo_unchanged(undo_move, a, b) == 0
+}
+
+test "undo batch distinguishes skipped cancelled and partially tracked operations" {
+    assert undo_result(2, 2, 0, false, true) == 1
+    assert undo_result(2, 1, 0, false, false) == 2
+    assert undo_result(2, 2, 0, true, true) == 2
+    assert undo_result(2, 0, 2, false, true) == 2
+    assert undo_result(2, 0, 0, false, false) == 0
+}

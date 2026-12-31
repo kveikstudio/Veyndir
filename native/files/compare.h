@@ -87,46 +87,88 @@ static int compareEnumerate(CompareJob *c,CompareSide *s,WCHAR *path,size_t len)
     if(ok && s->count>1) qsort(s->items,s->count,sizeof *s->items,compareNames);
     return ok;
 }
-static void compareWalk(CompareJob *c,size_t la,size_t lb,int depth)
+// Blood drives the sorted merge, descent and metadata decisions. The worker
+// lends one bounded set of frames for the duration of lx_compare. No frame
+// is allocated on the heap and all names remain in their native UTF-16 buffers.
+typedef struct {
+    CompareSide left,right;
+    size_t la,lb,memory;
+} CompareLevel;
+typedef struct { CompareJob *job; CompareLevel levels[128]; } CompareStack;
+typedef struct {
+    int order;
+    UINT units;
+    DWORD leftAttr,rightAttr;
+    int leftKind,rightKind;
+    U leftTime,rightTime,leftSize,rightSize;
+} ComparePair;
+_Static_assert(sizeof(ComparePair)==56 && N==32768,"compare.blood ABI");
+extern void lx_compare(CompareStack *ctx,size_t a,size_t b);
+
+int lx_cmp_open(CompareStack *ctx,int level,size_t a,size_t b,int *nl,int *nr)
 {
-    CompareSide l={0},r={0};
-    size_t memory=c->scratch;
-    if(depth>=128 || la+2>N || lb+2>N ||
-       !compareEnumerate(c,&l,c->a,la) || !compareEnumerate(c,&r,c->b,lb)) {
-        if(!c->limited && !c->cancel) compareRecord(c,depth?c->a+c->prefix:L".",NULL,NULL,CMP_SKIP);
-        goto finish;
+    CompareJob *c=ctx->job;
+    CompareLevel *f=&ctx->levels[level];
+    *f=(CompareLevel){.la=a,.lb=b,.memory=c->scratch};
+    if(c->cancel || c->limited || !compareEnumerate(c,&f->left,c->a,a) ||
+       !compareEnumerate(c,&f->right,c->b,b)) return 0;
+    *nl=f->left.count;
+    *nr=f->right.count;
+    return 1;
+}
+void lx_cmp_close(CompareStack *ctx,int level)
+{
+    CompareJob *c=ctx->job;
+    CompareLevel *f=&ctx->levels[level];
+    compareDispose(&f->left);
+    compareDispose(&f->right);
+    c->scratch=f->memory;
+    c->a[f->la]=c->b[f->lb]=0;
+}
+void lx_cmp_skip(CompareStack *ctx,int level)
+{
+    CompareJob *c=ctx->job;
+    if(!c->limited && !c->cancel)
+        compareRecord(c,level?c->a+c->prefix:L".",NULL,NULL,CMP_SKIP);
+}
+static U compareTicks(FILETIME time)
+{
+    return ((U)time.dwHighDateTime<<32)|time.dwLowDateTime;
+}
+int lx_cmp_peek(CompareStack *ctx,int level,int i,int j,ComparePair *p)
+{
+    if(ctx->job->cancel || ctx->job->limited) return 0;
+    CompareLevel *f=&ctx->levels[level];
+    CompareItem *a=i<f->left.count?f->left.items[i]:NULL;
+    CompareItem *b=j<f->right.count?f->right.items[j]:NULL;
+    if(!a && !b) return 0;
+    p->order=!a?1:!b?-1:wcscmp(a->name,b->name);
+    p->units=(UINT)wcslen(p->order<=0?a->name:b->name);
+    if(!p->order) {
+        p->leftAttr=a->stamp.attr; p->rightAttr=b->stamp.attr;
+        p->leftKind=a->stamp.kind; p->rightKind=b->stamp.kind;
+        p->leftTime=compareTicks(a->stamp.time); p->rightTime=compareTicks(b->stamp.time);
+        p->leftSize=a->stamp.size; p->rightSize=b->stamp.size;
     }
-    int i=0,j=0;
-    while(!c->cancel && !c->limited && (i<l.count || j<r.count)) {
-        CompareItem *a=i<l.count?l.items[i]:NULL, *b=j<r.count?r.items[j]:NULL;
-        int cmp=!a?1:!b?-1:wcscmp(a->name,b->name);
-        if(cmp<=0) i++; else a=NULL;
-        if(cmp>=0) j++; else b=NULL;
-        const WCHAR *name=a?a->name:b->name;
+    return 1;
+}
+void lx_cmp_emit(CompareStack *ctx,int level,int i,int j,int reason)
+{
+    CompareJob *c=ctx->job;
+    if(reason==-2) { c->tooLong++; return; }
+    InterlockedIncrement(&c->checked);
+    if(!reason) return;
+    CompareLevel *f=&ctx->levels[level];
+    CompareItem *a=reason==CMP_RIGHT?NULL:f->left.items[i];
+    CompareItem *b=reason==CMP_LEFT?NULL:f->right.items[j];
+    const WCHAR *name=a?a->name:b->name;
+    wcscpy(c->a+f->la,name);
+    if(reason==-1) {
         size_t len=wcslen(name);
-        if(la+len+2>N || lb+len+2>N) { c->tooLong++; continue; }
-        wcscpy(c->a+la,name);
-        InterlockedIncrement(&c->checked);
-        int why=0;
-        if(!a) why=CMP_RIGHT;
-        else if(!b) why=CMP_LEFT;
-        else if((a->stamp.attr^b->stamp.attr)&DIR) why=CMP_TYPE;
-        else if(a->stamp.kind==3 || b->stamp.kind==3) why=CMP_SKIP;
-        else if(a->stamp.kind==2) {
-            wcscpy(c->b+lb,name);
-            wcscpy(c->a+la+len,L"\\");
-            wcscpy(c->b+lb+len,L"\\");
-            compareWalk(c,la+len+1,lb+len+1,depth+1);
-        } else {
-            LONG t=CompareFileTime(&a->stamp.time,&b->stamp.time);
-            why=t>0?CMP_NEW_LEFT:t<0?CMP_NEW_RIGHT:a->stamp.size!=b->stamp.size?CMP_SIZE:0;
-        }
-        if(why) compareRecord(c,c->a+c->prefix,a,b,why);
-        c->a[la]=c->b[lb]=0;
-    }
-finish:
-    compareDispose(&l); compareDispose(&r);
-    c->scratch=memory;
+        wcscpy(c->b+f->lb,name);
+        wcscpy(c->a+f->la+len,L"\\");
+        wcscpy(c->b+f->lb+len,L"\\");
+    } else compareRecord(c,c->a+c->prefix,a,b,reason);
 }
 static DWORD WINAPI compareWorker(void *arg)
 {
@@ -134,7 +176,9 @@ static DWORD WINAPI compareWorker(void *arg)
     exposeCloudMetadata();
     SetThreadPriority(GetCurrentThread(),THREAD_MODE_BACKGROUND_BEGIN);
     c->prefix=wcslen(c->a);
-    compareWalk(c,c->prefix,wcslen(c->b),0);
+    CompareStack ctx;
+    ctx.job=c;
+    lx_compare(&ctx,c->prefix,wcslen(c->b));
     InterlockedExchange(&c->ready,1);
     compareRelease(c);
     return 0;

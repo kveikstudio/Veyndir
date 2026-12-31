@@ -1,0 +1,141 @@
+namespace veyndir.rename
+
+// Compare only the ASCII tokens. Everything else stays as UTF-16 code units.
+fn starts(s: [u16], token: str, fold: bool) -> bool {
+    if s.len() < token.len() { return false }
+    for i in 0..token.len() {
+        let c = s[i]
+        if fold && c >= 65 && c <= 90 { c += 32 }
+        if c != token.byte(i).to_u16() { return false }
+    }
+    true
+}
+
+fn valid(name: [u16]) -> bool {
+    let n = name.len()
+    if n == 0 || n > 255 || name[n-1] == 46 || name[n-1] == 32 { return false }
+    let base = n
+    for i in 0..n {
+        let c = name[i]
+        // Control characters and " * / : < > ? \ |
+        if c < 32 || c == 34 || c == 42 || c == 47 || c == 58 ||
+           c == 60 || c == 62 || c == 63 || c == 92 || c == 124 { return false }
+        if c == 46 && base == n { base = i }
+    }
+    // Device names are still reserved with spaces before an extension.
+    while base > 0 && name[base-1] == 32 { base -= 1 }
+    if base == 3 {
+        return !(starts(name,"con",true) || starts(name,"prn",true) ||
+                 starts(name,"aux",true) || starts(name,"nul",true))
+    }
+    if base == 4 && (starts(name,"com",true) || starts(name,"lpt",true)) {
+        let d = name[3]
+        return !((d >= 48 && d <= 57) || d == 185 || d == 178 || d == 179)
+    }
+    if base == 6 && starts(name,"conin$$",true) { return false }
+    if base == 7 && starts(name,"conout$$",true) { return false }
+    true
+}
+
+@export("lx_rename_valid")
+pub fn valid_leaf(name: [u16]) -> i32 { if valid(name) { 1 } else { 0 } }
+
+fn append(mut buf: [u16], mut n: u64, part: [u16]) -> bool {
+    if n + part.len() >= buf.len() { return false }
+    for c in part {
+        buf[n] = c
+        n += 1
+    }
+    buf[n] = 0
+    true
+}
+
+fn matches(s: [u16], find: [u16]) -> bool {
+    if find.len() == 0 || s.len() < find.len() { return false }
+    for i in 0..find.len() {
+        if s[i] != find[i] { return false }
+    }
+    true
+}
+
+// Prepare the rewritten stem once. Repeating {name} must not reapply find.
+fn expand(leaf: [u16], folder: bool, number: u32, pattern: [u16],
+          find: [u16], replacement: [u16], mut target: [u16]) -> bool {
+    if target.len() != 256 { return false }
+    target[0] = 0
+    let end = leaf.len()
+    if !folder {
+        for i in 1..leaf.len() {
+            if leaf[i] == 46 { end = i }
+        }
+    }
+    let stem = [0u16; 256]
+    let used = 0u64
+    let pos = 0u64
+    while pos < end {
+        if matches(leaf[pos..end],find) {
+            if !append(mut stem,mut used,replacement) { return false }
+            pos += find.len()
+        } else {
+            if !append(mut stem,mut used,leaf[pos..pos+1]) { return false }
+            pos += 1
+        }
+    }
+    let written = 0u64
+    pos = 0
+    while pos < pattern.len() {
+        let rest = pattern[pos..pattern.len()]
+        if starts(rest,"{name}",false) {
+            if !append(mut target,mut written,stem[0..used]) { return false }
+            pos += 6
+        } else if starts(rest,"{n}",false) || starts(rest,"{n:03}",false) {
+            let padded = rest[2] == 58
+            let digits = [0u16; 10]
+            let i = 10u64
+            let value = number
+            while i == 10 || value > 0 || (padded && i > 7) {
+                i -= 1
+                digits[i] = 48 + (value % 10).to_u16()
+                value /= 10
+            }
+            if !append(mut target,mut written,digits[i..10]) { return false }
+            pos += if padded { 6 } else { 3 }
+        } else {
+            if !append(mut target,mut written,rest[0..1]) { return false }
+            pos += 1
+        }
+    }
+    if written == 0 || !append(mut target,mut written,leaf[end..leaf.len()]) { return false }
+    valid(target[0..written])
+}
+
+@export("lx_rename_make")
+pub fn make(leaf: [u16], folder: i32, number: u32, pattern: [u16],
+            find: [u16], replacement: [u16], mut target: [u16]) -> i32 {
+    if expand(leaf,folder != 0,number,pattern,find,replacement,mut target) { 1 } else { 0 }
+}
+
+test "rename rejects invalid or reserved leaves" {
+    assert !valid([67u16,111,78,32,46,116])
+    assert !valid([108u16,80,84,178])
+    assert !valid([67u16,79,78,73,78,36])
+    assert !valid([97u16,47,98])
+    assert !valid([97u16,46])
+    assert valid([46u16,97])
+    assert valid([67u16,79,77,49,48])
+    assert valid([97u16; 255])
+    assert !valid([97u16; 256])
+}
+
+test "rename tokens preserve UTF-16, extension and terminator" {
+    let out = [33u16; 256]
+    let pattern = [123u16,110,97,109,101,125,123,110,58,48,51,125]
+    assert expand([97u16,46,97],false,7,pattern,[97u16],[55357u16,56832],mut out)
+    assert out[0] == 55357 && out[1] == 56832
+    assert out[2] == 48 && out[3] == 48 && out[4] == 55
+    assert out[5] == 46 && out[6] == 97 && out[7] == 0
+    assert expand([97u16,46,97],true,1234,pattern,[97u16],[98u16],mut out)
+    assert out[0] == 98 && out[1] == 46 && out[2] == 98
+    assert out[3] == 49 && out[6] == 52 && out[7] == 0
+    assert !expand([97u16; 255],false,1,pattern,[98u16],[99u16],mut out)
+}

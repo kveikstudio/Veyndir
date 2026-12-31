@@ -1,6 +1,11 @@
 #pragma once
 #include "index.h"
-extern int lx_path_rank(int offset, unsigned nameLen, unsigned queryLen);
+extern int lx_quick_abbreviate(const WCHAR *,size_t,int);
+extern int lx_quick_rank(const WCHAR *,size_t,const WCHAR *,size_t,int,size_t,int,int);
+extern int lx_quick_room(int,size_t,size_t);
+extern int lx_quick_delay(int,int);
+extern int lx_quick_anchor(int,int,int);
+extern int lx_quick_step(unsigned,int,int);
 typedef struct QHit
 {
     struct QHit *next, *added;
@@ -10,8 +15,14 @@ typedef struct QHit
 typedef struct
 {
     LONG id;
-    int source;
-    WCHAR term[512], base[N], home[MAX_PATH];
+    int source, abbreviate;
+    size_t termLen;
+    WCHAR term[512];
+} QQuery;
+typedef struct
+{
+    QQuery query;
+    WCHAR base[N], home[MAX_PATH];
 } QTask;
 static HWND qp, qe, ql;
 static LONG volatile qVersion;
@@ -37,6 +48,12 @@ static void qRemember(const WCHAR *path)
     cp(qRecent[0], path);
 }
 static void qPlanPeek(void);
+static void qTimer(int timer,int active)
+{
+    int delay = lx_quick_delay(timer,active);
+    if (delay) SetTimer(qp,timer,delay,NULL);
+    else KillTimer(qp,timer);
+}
 static void qClear(void)
 {
     InterlockedIncrement(&qVersion);
@@ -63,31 +80,34 @@ static void qClear(void)
 }
 static int qAccept(void *ptr, const WCHAR *path)
 {
-    QTask *job = ptr;
+    QQuery *job = ptr;
     if (job->id != qVersion)
         return 0;
     if (!path || !*path)
         return 1;
-    int fuzzy = 0;
-    if (*job->term && !StrStrIW(path, job->term)) {
-        fuzzy = qAbbrevRank(path, job->term);
-        if (fuzzy < 0) return 1;
-    }
+    int offset = -2;
+    size_t nameLen = 0;
+    if (job->termLen && StrStrIW(path, job->term)) {
+        const WCHAR *leaf = wcsrchr(path, L'\\');
+        const WCHAR *name = leaf && leaf[1] ? leaf + 1 : path;
+        const WCHAR *hit = StrStrIW(name,job->term);
+        offset = hit ? (int)(hit-name) : -1;
+        nameLen = wcslen(name);
+    } else if (job->termLen && !job->abbreviate)
+        return 1;
     size_t n = wcslen(path);
     if (n >= N)
         return 1;
-    if (job->source == 0)
+    int rank = lx_quick_rank(path,n,job->term,job->termLen,offset,nameLen,job->source,job->abbreviate);
+    if (rank < 0)
+        return 1;
+    int fuzzy = job->termLen && offset == -2;
+    if (job->source == 0 || job->source == 1)
     {
         DWORD attr = GetFileAttributesW(path);
         if (attr == INVALID_FILE_ATTRIBUTES || !(attr & DIR))
             return 1;
     }
-    WCHAR *leaf = wcsrchr(path, L'\\');
-    const WCHAR *name = leaf && leaf[1] ? leaf + 1 : path;
-    const WCHAR *hit = fuzzy ? NULL : StrStrIW(name, job->term);
-    int rank = fuzzy ? fuzzy : *job->term
-                   ? lx_path_rank(hit ? (int)(hit - name) : -1, (unsigned)wcslen(name), (unsigned)wcslen(job->term))
-                   : job->source;
     unsigned hash = 0;
     for (size_t i = 0; i < n; ++i)
         hash = hash * 31 + (unsigned)towupper(path[i]);
@@ -107,7 +127,7 @@ static int qAccept(void *ptr, const WCHAR *path)
     // Abbreviations can expand far beyond the literal result set. Bound the
     // extra storage only, so literal paths remain discoverable even afterwards.
     size_t bytesNeeded = sizeof(QHit) + n * sizeof(WCHAR);
-    if (fuzzy && (qAbbrevCount >= 512 || qAbbrevBytes + bytesNeeded > 256 * 1024)) {
+    if (fuzzy && !lx_quick_room(qAbbrevCount,qAbbrevBytes,bytesNeeded)) {
         ReleaseSRWLockExclusive(&qLock);
         return 1;
     }
@@ -168,8 +188,7 @@ static void qUpdate(void)
         // Once the user navigates, keep the current order, including neighbours.
         int start = qManual ? old : 0;
         qsort(qItems + start, qCount - start, sizeof *qItems, qSort);
-        if (qManual && keep)
-            pos = prev;
+        pos = lx_quick_anchor(qManual,prev,old);
         SendMessageW(ql, WM_SETREDRAW, FALSE, 0);
         SendMessageW(ql, LB_SETCOUNT, qCount, 0);
         SendMessageW(ql, LB_SETCURSEL, pos, 0);
@@ -205,7 +224,7 @@ static void qUpdate(void)
 static void qWalk(QTask *j, WCHAR *path, int depth)
 {
     size_t len = wcslen(path);
-    if (depth > 220 || len > N - 270 || j->id != qVersion)
+    if (depth > 220 || len > N - 270 || j->query.id != qVersion)
         return;
     int off = (int)len;
     if (path[len - 1] != L'\\')
@@ -220,14 +239,14 @@ static void qWalk(QTask *j, WCHAR *path, int depth)
         return;
     do
     {
-        if (j->id != qVersion)
+        if (j->query.id != qVersion)
             break;
         if (!(d.dwFileAttributes & DIR) || dots(d.cFileName))
             continue;
         if (off > (int)len)
             path[len] = L'\\';
         wcscpy(path + off, d.cFileName);
-        if (!qAccept(j, path))
+        if (!qAccept(&j->query, path))
             break;
         if (!(d.dwFileAttributes &
               (LINK | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN)) &&
@@ -241,13 +260,13 @@ static DWORD WINAPI qWorker(void *data)
 {
     QTask *j = data;
     exposeCloudMetadata();
-    if (j->source == 1)
+    if (j->query.source == 1)
     {
         HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
         if (SUCCEEDED(hr))
         {
-            if (j->id == qVersion)
-                indexFolders(j->term, j, qAccept);
+            if (j->query.id == qVersion)
+                indexFolders(j->query.term, &j->query, qAccept);
             CoUninitialize();
         }
     }
@@ -266,32 +285,38 @@ static DWORD WINAPI qWorker(void *data)
             qWalk(j, path, 0);
         }
         DWORD mask = GetLogicalDrives();
-        for (int k = 0; k < 26 && j->id == qVersion; k++)
+        for (int k = 0; k < 26 && j->query.id == qVersion; k++)
             if (mask & (1u << k))
             {
                 fmt(path, L"%c:\\", L'A' + k);
                 if (GetDriveTypeW(path) == DRIVE_FIXED)
                 {
-                    qAccept(j, path);
+                    qAccept(&j->query, path);
                     qWalk(j, path, 0);
                 }
             }
     }
     AcquireSRWLockExclusive(&qLock);
-    if (j->id == qVersion)
+    if (j->query.id == qVersion)
         qPending--;
     ReleaseSRWLockExclusive(&qLock);
     free(j);
     return 0;
+}
+static void qInitQuery(QQuery *query,int source)
+{
+    query->id = qVersion;
+    query->source = source;
+    cp(query->term,qTerm);
+    query->termLen = wcslen(query->term);
+    query->abbreviate = lx_quick_abbreviate(query->term,query->termLen,source);
 }
 static void qRun(int source)
 {
     QTask *job = calloc(1, sizeof *job);
     if (!job)
         return;
-    job->id = qVersion;
-    job->source = source;
-    cp(job->term, qTerm);
+    qInitQuery(&job->query,source);
     cp(job->base, cwd);
     cp(job->home, places[0]);
     AcquireSRWLockExclusive(&qLock);
@@ -308,7 +333,7 @@ static void qRun(int source)
         qFailed = 1;
         ReleaseSRWLockExclusive(&qLock);
     }
-    SetTimer(qp, 2, 60, NULL);
+    qTimer(2,1);
 }
 static void qQuery(void)
 {
@@ -319,34 +344,32 @@ static void qQuery(void)
     qPlanPeek();
     GetWindowTextW(qe, qTerm, 512);
     StrTrimW(qTerm, L" \t");
-    QTask *seed = calloc(1, sizeof *seed);
-    if (!seed) { qUpdate(); return; }
-    seed->id = qVersion;
-    cp(seed->term, qTerm);
+    // Immediate results need only the query, not the walker's long paths.
+    QQuery seed;
+    qInitQuery(&seed,0);
     for (int i = 0; i < qRecentCount; i++)
     {
-        seed->source = i + 3;
-        qAccept(seed, qRecent[i]);
+        seed.source = i + 3;
+        qAccept(&seed, qRecent[i]);
     }
-    seed->source = 32;
+    seed.source = 32;
     for (int i = basePlaces; i < placeCount; i++)
-        qAccept(seed, places[i]);
+        qAccept(&seed, places[i]);
     if (*qTerm)
     {
-        seed->source = 33;
+        seed.source = 33;
         for (int i = 0; i < basePlaces; i++)
-            qAccept(seed, places[i]);
+            qAccept(&seed, places[i]);
         if (!searchMode)
         {
             WCHAR full[N];
             for (int i = 0; i < count; i++)
                 if ((rows[i]->attr & DIR) && SUCCEEDED(join(full, cwd, rows[i]->name)))
-                    qAccept(seed, full);
+                    qAccept(&seed, full);
         }
-        SetTimer(qp, 1, 70, NULL);
-        SetTimer(qp, 3, 480, NULL);
+        qTimer(1,1);
+        qTimer(3,1);
     }
-    free(seed);
     qUpdate();
 }
 
@@ -426,9 +449,7 @@ static void qPlanPeek(void)
     InterlockedIncrement(&qSerial);
     free(qContent);
     qContent = NULL;
-    KillTimer(qp, 4);
-    if (qCount)
-        SetTimer(qp, 4, 110, NULL);
+    qTimer(4,qCount);
     qRefreshPreview();
 }
 static void qPeekNow(void)
@@ -679,11 +700,9 @@ static int qKey(MSG *m)
         return 1;
     case VK_UP:
     case VK_DOWN:
-        qChoose(i + (m->wParam == VK_UP ? -1 : 1));
-        return 1;
     case VK_PRIOR:
     case VK_NEXT:
-        qChoose(i + (m->wParam == VK_PRIOR ? -6 : 6));
+        qChoose(lx_quick_step((unsigned)m->wParam,i,qCount));
         return 1;
     case 'A':
         if (GetKeyState(VK_CONTROL) < 0)

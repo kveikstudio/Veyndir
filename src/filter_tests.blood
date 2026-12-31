@@ -1,0 +1,12 @@
+namespace veyndir
+
+test "file query operators are case independent and require a full keyword" {
+    let folders: [u16; 8] = [58,70,111,108,100,101,114,115]
+    let files: [u16; 6] = [58,102,105,108,101,115]
+    let ext: [u16; 5] = [69,120,84,58,99]
+    assert filter_kind(folders) == 2
+    assert filter_kind(files) == 3
+    assert filter_kind(files[..5]) == 5
+    assert filter_kind(ext) == 1
+    assert filter_kind(ext[..0]) == 0
+}

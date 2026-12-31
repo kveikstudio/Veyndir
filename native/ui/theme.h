@@ -23,36 +23,6 @@ static BOOL saveNumber(const WCHAR *name,DWORD value)
 {
     return RegSetKeyValueW(HKEY_CURRENT_USER,prefsKey,name,REG_DWORD,&value,sizeof value)==ERROR_SUCCESS;
 }
-static COLORREF themeMix(COLORREF a,COLORREF b,int percent)
-{
-    int p=100-percent;
-    return RGB((GetRValue(a)*p+GetRValue(b)*percent)/100,
-               (GetGValue(a)*p+GetGValue(b)*percent)/100,
-               (GetBValue(a)*p+GetBValue(b)*percent)/100);
-}
-// Linear sRGB scaled to 10,000. Integer math avoids a floating point library.
-static int themeLuminance(COLORREF c)
-{
-    static const WORD linear[256]={
-        0,3,6,9,12,15,18,21,24,27,30,33,37,40,44,48,
-        52,56,60,65,70,75,80,86,91,97,103,110,116,123,130,137,
-        144,152,160,168,176,185,194,203,212,222,232,242,252,262,273,284,
-        296,307,319,331,343,356,369,382,395,409,423,437,452,467,482,497,
-        513,529,545,561,578,595,612,630,648,666,685,704,723,742,762,782,
-        802,823,844,865,887,908,931,953,976,999,1022,1046,1070,1095,1119,1144,
-        1170,1195,1221,1248,1274,1301,1329,1356,1384,1413,1441,1470,1500,1529,1559,1590,
-        1620,1651,1683,1714,1746,1779,1812,1845,1878,1912,1946,1981,2016,2051,2086,2122,
-        2159,2195,2232,2270,2307,2346,2384,2423,2462,2502,2542,2582,2623,2664,2705,2747,
-        2789,2831,2874,2918,2961,3005,3050,3095,3140,3185,3231,3278,3325,3372,3419,3467,
-        3515,3564,3613,3663,3712,3763,3813,3864,3916,3968,4020,4072,4125,4179,4233,4287,
-        4342,4397,4452,4508,4564,4621,4678,4735,4793,4851,4910,4969,5029,5089,5149,5210,
-        5271,5333,5395,5457,5520,5583,5647,5711,5776,5841,5906,5972,6038,6105,6172,6240,
-        6308,6376,6445,6514,6584,6654,6724,6795,6867,6939,7011,7084,7157,7231,7305,7379,
-        7454,7529,7605,7682,7758,7835,7913,7991,8070,8148,8228,8308,8388,8469,8550,8632,
-        8714,8796,8879,8963,9047,9131,9216,9301,9387,9473,9560,9647,9734,9823,9911,10000
-    };
-    return (2126*linear[GetRValue(c)]+7152*linear[GetGValue(c)]+722*linear[GetBValue(c)])/10000;
-}
 static COLORREF themeSeed(DWORD choice)
 {
     if(choice==1){
@@ -65,50 +35,24 @@ static COLORREF themeSeed(DWORD choice)
     if(choice & THEME_CUSTOM)return choice & 0xFFFFFFu;
     return themeSeeds[choice<ARRAYSIZE(themeSeeds)?choice:0];
 }
-static COLORREF themeReadable(COLORREF seed)
-{
-    int a=themeLuminance(surface),b=themeLuminance(panelColor);
-    int c=themeLuminance(highlight),d=themeLuminance(edge);
-    int background=(night?max(max(a,b),max(c,d)):min(min(a,b),min(c,d)))+500;
-    COLORREF towards=night?RGB(255,255,255):RGB(0,0,0);
-    for(int p=0;p<100;p+=5){
-        COLORREF candidate=themeMix(seed,towards,p);
-        int color=themeLuminance(candidate)+500;
-        if(night ? color*10>=background*46 : background*10>=color*46)return candidate;
-    }
-    return towards;
-}
+extern void lx_frame_palette(DWORD *colors, size_t count, DWORD mode, DWORD seed, int customized);
 static void palette(void)
 {
     DWORD light=1,size=sizeof light;
     if(!appearance) RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         L"AppsUseLightTheme",RRF_RT_REG_DWORD,NULL,&light,&size);
     DWORD mode=appearance?appearance:(light?1:2);
-    night=mode==2 || mode==THEME_MIDNIGHT || mode==THEME_BLACK;
-    ink=night?RGB(229,236,241):RGB(32,48,59);
-    muted=night?RGB(169,187,200):RGB(77,94,105);
-    surface=night?RGB(26,32,39):RGB(255,255,255);
-    panelColor=night?RGB(35,43,52):RGB(243,246,248);
-    edge=night?RGB(53,66,78):RGB(226,233,238);
-    if(mode==THEME_PAPER){
-        surface=RGB(253,249,239);panelColor=RGB(244,238,222);edge=RGB(231,223,204);
-        ink=RGB(52,42,29);muted=RGB(100,81,62);
-    }else if(mode==THEME_MIDNIGHT){
-        surface=RGB(14,22,44);panelColor=RGB(24,35,62);edge=RGB(42,56,86);
-        muted=RGB(167,186,217);
-    }else if(mode==THEME_BLACK){
-        surface=RGB(0,0,0);panelColor=RGB(18,18,18);edge=RGB(48,48,48);
-        ink=RGB(248,248,248);muted=RGB(183,183,183);
-    }
-    if(!themeAccent && mode<=2){
-        teal=night?RGB(103,223,194):RGB(0,104,88);
-        highlight=night?RGB(25,75,72):RGB(214,239,232);
-    }else{
-        COLORREF seed=themeSeed(themeAccent);
-        highlight=themeMix(surface,seed,night?18:13);
-        teal=themeReadable(seed);
-    }
-    themeHot=themeMix(teal,night?RGB(255,255,255):RGB(0,0,0),20);
+    DWORD colors[9];
+    lx_frame_palette(colors, ARRAYSIZE(colors), mode, themeSeed(themeAccent), !!themeAccent);
+    night=(BOOL)colors[0];
+    ink=colors[1];
+    muted=colors[2];
+    surface=colors[3];
+    panelColor=colors[4];
+    edge=colors[5];
+    teal=colors[6];
+    highlight=colors[7];
+    themeHot=colors[8];
     // Window classes may retain a background brush. Keep one stable pair per mode.
     HBRUSH *b=themeSurfaces[mode-1];
     if(!b[0]){

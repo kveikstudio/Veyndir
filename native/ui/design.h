@@ -7,7 +7,6 @@ static const WCHAR *labels(int i) {
     UI(117),    UI(118),    UI(119), UI(120)};
     return names[i];
 }
-static const int commands[] = {20, 21, 1, 2, 3, 4, 30, 51, 52, 53, 55, 58, 47, 46, 48, 50, 70, 72};
 static const WCHAR symbols[] = {0xe710, 0xe711, 0xe72b, 0xe72a, 0xe74a, 0xe72c, 0xe8f4, 0xe7b3, 0xe7a7,
                                 0xe756, 0xf012, 0xe712, 0xe721, 0xe718, 0xe897, 0xe80a, 0xe721, 0xe8c8};
 static void initDesign(void)
@@ -63,37 +62,16 @@ typedef struct {
     Bounds tabs,side,addr,pathBar,filter,list,status,vPick,buttons[18];
     int width;
 } FrameLayout;
+extern void lx_measure_frame(int *bounds, size_t count, int width, int height, int dpi, int picker);
 static void measureFrame(FrameLayout *frame)
 {
     RECT r;
     GetClientRect(win, &r);
-    int w = r.right, h = r.bottom, s = px(198), x = s + px(14);
-    frame->tabs = (Bounds){x, px(6), w - x - px(90), px(40)};
-    frame->buttons[0] = (Bounds){w - px(84), px(7), px(35), px(33)};
-    frame->buttons[1] = (Bounds){w - px(46), px(7), px(35), px(33)};
-    for (int i = 2; i < 6; i++)
-        frame->buttons[i] = (Bounds){x + (i - 2) * px(37), px(58), px(34), px(34)};
-    int aw = max(px(80), w - s - px(514));
-    frame->addr = (Bounds){s + px(177), px(65), aw, px(22)};
-    frame->pathBar = (Bounds){s + px(177), px(59), aw, px(32)};
-    frame->filter = (Bounds){w - px(282), px(65), px(135), px(22)};
-    frame->buttons[12] = (Bounds){w - px(129), px(57), px(112), px(36)};
-    frame->buttons[13] = (Bounds){s - px(44), px(49), px(32), px(32)};
-    frame->buttons[16] = (Bounds){px(10), px(8), s - px(20), px(36)};
-    frame->buttons[17] = (Bounds){px(10), h - px(53), s - px(20), px(42)};
-    frame->buttons[14] = (Bounds){w - px(48), h - px(35), px(32), px(30)};
-    int widths[] = {151, 119, 111, 108, 76, 45};
-    for (int i = 6; i < 12; i++)
-    {
-        frame->buttons[i] = (Bounds){x, px(101), px(widths[i - 6]), px(33)};
-        x += px(widths[i - 6] + 3);
-    }
-    frame->buttons[15] = (Bounds){w - px(127), px(101), px(110), px(33)};
-    frame->side = (Bounds){0, px(83), s, h - px(143)};
-    frame->list = (Bounds){s + px(16), px(149), w - s - px(32), h - px(192)};
-    frame->status = (Bounds){s + px(14), h - px(29), w - s - px(vDialog?254:70), px(23)};
-    frame->vPick = (Bounds){w-px(233),h-px(36),px(176),px(32)};
-    frame->width = w;
+    int bounds[26 * 4];
+    _Static_assert(offsetof(FrameLayout, width) == sizeof(bounds), "Blood frame ABI");
+    lx_measure_frame(bounds, ARRAYSIZE(bounds), r.right, r.bottom, dpi, !!vDialog);
+    memcpy(frame, bounds, sizeof(bounds));
+    frame->width = r.right;
 }
 static void positionChild(HWND control, Bounds b)
 {

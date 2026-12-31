@@ -1,0 +1,19 @@
+namespace veyndir
+
+test "compare sorted heads and absent entries" {
+    assert compare_reason(ComparePair { order: -1 }) == 1
+    assert compare_reason(ComparePair { order: 1 }) == 2
+    assert compare_reason(ComparePair { left_attr: 16, right_kind: 3 }) == 3
+    assert compare_reason(ComparePair { left_kind: 2, right_kind: 3 }) == 7
+    assert compare_reason(ComparePair { left_kind: 2, right_kind: 2 }) == -1
+}
+
+test "compare metadata precedence and path bounds" {
+    assert compare_reason(ComparePair { left_time: 4294967296, right_time: 4294967295, right_size: 1 }) == 4
+    assert compare_reason(ComparePair { right_time: 12, left_size: 1 }) == 5
+    assert compare_reason(ComparePair { right_size: 4294967296 }) == 6
+    assert compare_reason(ComparePair { left_time: 7, right_time: 7 }) == 0
+    assert compare_fits(1, 32765, 1)
+    assert !compare_fits(32766, 1, 1)
+    assert !compare_fits(1, 32766, 1)
+}

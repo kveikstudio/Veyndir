@@ -1,0 +1,100 @@
+#requires -Version 7.3
+param([Parameter(Mandatory)][string]$Exe)
+$ErrorActionPreference='Stop'
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class PortProbe {
+    delegate bool Callback(IntPtr window,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback,IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out int id);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr window,System.Text.StringBuilder text,int n);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h,int msg,int w,int l);
+    [DllImport("user32.dll")] public static extern int SendMessageW(IntPtr h,int msg,int w,int l);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h,int msg,IntPtr wp,string text,uint flags,uint timeout,out IntPtr result);
+    public static bool SetWindowTextW(IntPtr h,string text) {
+        return SendMessageTimeoutW(h,12,IntPtr.Zero,text,2,5000,out IntPtr result)!=IntPtr.Zero && result!=IntPtr.Zero;
+    }
+    public static IntPtr Find(int process,string name) {
+        IntPtr found=IntPtr.Zero;
+        EnumWindows((h,_)=>{
+            int id;GetWindowThreadProcessId(h,out id);
+            if(id!=process)return true;
+            var text=new System.Text.StringBuilder(100);
+            GetClassNameW(h,text,100);
+            if(text.ToString()!=name)return true;
+            found=h;return false;
+        },IntPtr.Zero);
+        return found;
+    }
+}
+'@
+function Wait-ProbeWindow($name){
+    for($i=0;$i -lt 100;$i++){
+        if($p.HasExited){throw "Process exited while waiting for $name"}
+        $h=[PortProbe]::Find($p.Id,$name)
+        if($h -ne 0){Start-Sleep -Milliseconds 250;return $h}
+        Start-Sleep -Milliseconds 60
+    }
+    throw "Timeout waiting for $name"
+}
+function Send-ProbeMessage($h,$msg,$w){
+    if(![PortProbe]::PostMessageW($h,$msg,$w,0)){throw "Post failed $msg"}
+    Start-Sleep -Milliseconds 180
+}
+function Confirm-Count($h,$id,$n){
+    $view=[PortProbe]::GetDlgItem($h,$id)
+    $actual=[PortProbe]::SendMessageW($view,4100,0,0)
+    if($actual -ne $n){throw "Expected $n items in $id, got $actual"}
+}
+$info=[Diagnostics.ProcessStartInfo]::new((Resolve-Path $Exe).Path)
+$dir=[IO.Directory]::CreateTempSubdirectory("Veyndir-Port-").FullName
+$info.UseShellExecute=$false
+$info.ArgumentList.Add($dir)
+$info.Environment['VEYNDIR_NO_WELCOME']='1'
+$info.Environment['USERPROFILE']=$dir
+try{
+    foreach($name in 'a.txt','b.txt','c.log'){[IO.File]::WriteAllText("$dir\$name",'demo')}
+    $null=[IO.Directory]::CreateDirectory("$dir\PortSample")
+    $p=[Diagnostics.Process]::Start($info)
+    $main=Wait-ProbeWindow VeyndirFiles
+    $filter=[PortProbe]::GetDlgItem($main,13)
+    $list=[PortProbe]::GetDlgItem($main,14)
+    foreach($case in @(@(':folders',1),@(':Dateien',3),@('ext:TXT',2),@('re:^[ab]\.txt$',2),@('>1B',3),@('',4))){
+        if(![PortProbe]::SetWindowTextW($filter,$case[0])){throw 'Filter edit failed'}
+        Confirm-Count $main 14 $case[1]
+    }
+    'PASS filters and reset'
+    Send-ProbeMessage $main 32769 70
+    $quick=Wait-ProbeWindow VeyndirQuickPath
+    $null=[PortProbe]::SetWindowTextW([PortProbe]::GetDlgItem($quick,1),'PortSample')
+    $hits=[PortProbe]::GetDlgItem($quick,2)
+    for($i=0;$i -lt 60 -and [PortProbe]::SendMessageW($hits,395,0,0) -lt 1;$i++){Start-Sleep -Milliseconds 80}
+    if([PortProbe]::SendMessageW($hits,395,0,0) -lt 1){throw 'Quick path missing'}
+    Send-ProbeMessage $quick 16 0
+    'PASS quick path'
+    $null=[PortProbe]::SetWindowTextW($filter,'ext:txt')
+    Send-ProbeMessage $filter 256 13
+    Send-ProbeMessage $main 32769 71
+    Send-ProbeMessage $main 32769 71
+    Send-ProbeMessage $main 32769 72
+    $shelf=Wait-ProbeWindow VeyndirShelf
+    Confirm-Count $shelf 390 1
+    Send-ProbeMessage $shelf 16 0
+    'PASS keyboard selection and deduplicated shelf'
+    Send-ProbeMessage $main 32769 83
+    $rename=Wait-ProbeWindow VeyndirBatchRename
+    $null=[PortProbe]::SetWindowTextW([PortProbe]::GetDlgItem($rename,12),'{name}-{n:03}')
+    Confirm-Count $rename 13 1
+    Send-ProbeMessage $rename 16 0
+    'PASS rename preview and cancel'
+    Send-ProbeMessage $main 16 0
+    if(!$p.WaitForExit(4000) -or $p.ExitCode){throw 'Unclean exit'}
+}finally{
+    if($p -and !$p.HasExited){$p.Kill();$p.WaitForExit()}
+    if($p){$p.Dispose()}
+    foreach($name in 'a.txt','b.txt','c.log'){[IO.File]::Delete("$dir\$name")}
+    [IO.Directory]::Delete("$dir\PortSample")
+    [IO.Directory]::Delete($dir)
+}

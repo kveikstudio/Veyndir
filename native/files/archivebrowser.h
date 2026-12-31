@@ -1,7 +1,10 @@
 #pragma once
 // Lazy archive browser. Keep names and sizes, never materialise file contents on open.
 // Rows reference a sorted array of normalised paths, including implicit subfolders.
-typedef struct { WCHAR *path; int64_t size; int locked; } ArNode;
+extern size_t lx_archive_parent(const WCHAR *,size_t);
+extern int lx_archive_row(const WCHAR *,size_t,const WCHAR *,size_t,const WCHAR *,size_t,int);
+// Cache the length alongside the encrypted flag without growing ArNode.
+typedef struct { WCHAR *path; int64_t size; uint16_t locked,length; } ArNode;
 typedef struct { ArNode *item; int length,folder; } ArRow;
 typedef struct {
     volatile LONG refs,stop,ready;
@@ -36,12 +39,13 @@ static DWORD WINAPI abRead(void *data)
     while(a && !b->stop && (rc=ar.read_next_header(a,&e))==0) {
         if(++seen>100000) break;
         unsigned t=ar.entry_filetype(e);
+        size_t units;
         if((t!=LX_AR_DIR && t!=LX_AR_FILE) || ar.entry_hardlink_w(e) || ar.entry_symlink_w(e) ||
-            !arCanonical(clean,ar.entry_pathname_w(e),t==LX_AR_DIR)) {
+            (units=arNormalize(clean,N,ar.entry_pathname_w(e),t==LX_AR_DIR))<=1) {
             b->incomplete=1;
             continue;
         }
-        bytesUsed+=(wcslen(clean)+1)*sizeof(WCHAR);
+        bytesUsed+=units*sizeof(WCHAR);
         if(bytesUsed>12*1024*1024) break;
         if(cap==b->count) {
             cap=cap?cap*2:128;
@@ -51,7 +55,7 @@ static DWORD WINAPI abRead(void *data)
         }
         WCHAR *name=_wcsdup(clean);
         if(!name) break;
-        b->items[b->count++]=(ArNode){name,ar.entry_size(e),ar.entry_is_encrypted(e)};
+        b->items[b->count++]=(ArNode){name,ar.entry_size(e),!!ar.entry_is_encrypted(e),(uint16_t)(units-1)};
     }
     if(a) ar.read_free(a);
     if(rc!=1) b->incomplete=1;
@@ -72,12 +76,10 @@ static void abRows(ArBrowser *b)
     for(int pass=1;pass>=0;pass--) {
         for(int i=0;i<b->count;i++) {
             ArNode *item=&b->items[i];
-            if(wcsncmp(item->path,b->prefix,len) || !item->path[len]) continue;
-            const WCHAR *part=item->path+len,*slash=wcschr(part,L'/');
-            if(!!slash!=pass) continue;
-            int n=slash?(int)(slash-part)+1:(int)wcslen(part);
-            if(slash && b->shown && !wcsncmp(b->rows[b->shown-1].item->path+len,part,n)) continue;
-            b->rows[b->shown++]=(ArRow){item,n,!!slash};
+            ArNode *prev=b->shown ? b->rows[b->shown-1].item : NULL;
+            int n=lx_archive_row(item->path,item->length,b->prefix,len,
+                                 prev?prev->path:NULL,prev?prev->length:0,pass);
+            if(n) b->rows[b->shown++]=(ArRow){item,n,pass};
         }
     }
 }
@@ -110,9 +112,7 @@ static void abAction(ArBrowser *b,int cmd)
     if(cmd==1) {
         size_t n=wcslen(b->prefix);
         if(!n) return;
-        b->prefix[n-1]=0;
-        WCHAR *slash=wcsrchr(b->prefix,L'/');
-        if(slash) slash[1]=0; else b->prefix[0]=0;
+        b->prefix[lx_archive_parent(b->prefix,n)]=0;
         abRefresh(b);
         return;
     }

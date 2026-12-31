@@ -1,0 +1,82 @@
+namespace veyndir
+
+// Snapshot of the two sorted heads, filled in place by the Win32 adapter.
+// Names and FILETIME values never cross the boundary as owned strings.
+@repr(C)
+struct ComparePair {
+    order: i32 = 0
+    units: u32 = 0
+    left_attr: u32 = 0
+    right_attr: u32 = 0
+    left_kind: i32 = 0
+    right_kind: i32 = 0
+    left_time: u64 = 0
+    right_time: u64 = 0
+    left_size: u64 = 0
+    right_size: u64 = 0
+}
+
+extern service CompareIO {
+    fn open(ctx: u64, level: i32, a: u64, b: u64, mut nl: i32, mut nr: i32) -> i32 = "lx_cmp_open"
+    fn close(ctx: u64, level: i32) = "lx_cmp_close"
+    fn skip(ctx: u64, level: i32) = "lx_cmp_skip"
+    fn peek(ctx: u64, level: i32, i: i32, j: i32, mut pair: ComparePair) -> i32 = "lx_cmp_peek"
+    fn emit(ctx: u64, level: i32, i: i32, j: i32, reason: i32) = "lx_cmp_emit"
+}
+
+// Negative means descend, zero means identical. Positive values are the
+// existing localized reason codes. Unpaired directories occupy just one row.
+fn compare_reason(p: ComparePair) -> i32 {
+    if p.order < 0 { return 1 }
+    if p.order > 0 { return 2 }
+    if ((p.left_attr ^ p.right_attr) & 16) != 0 { return 3 }
+    if p.left_kind == 3 || p.right_kind == 3 { return 7 }
+    if p.left_kind == 2 { return -1 }
+    if p.left_time > p.right_time { return 4 }
+    if p.left_time < p.right_time { return 5 }
+    if p.left_size != p.right_size { return 6 }
+    0
+}
+
+// Reserve room for the backslash and the terminating NUL on both sides.
+fn compare_fits(a: u64, b: u64, units: u64) -> bool {
+    a + units + 2 <= 32768 && b + units + 2 <= 32768
+}
+
+fn compare_walk(ctx: u64, level: i32, a: u64, b: u64) needs { CompareIO } {
+    if level >= 128 || !compare_fits(a, b, 0) {
+        CompareIO.skip(ctx, level)
+        return
+    }
+    let nl = 0i32
+    let nr = 0i32
+    if CompareIO.open(ctx, level, a, b, mut nl, mut nr) == 0 {
+        // A failed listing gives no evidence that one side is empty.
+        CompareIO.skip(ctx, level)
+    } else {
+        let i = 0i32
+        let j = 0i32
+        let pair = ComparePair {}
+        while i < nl || j < nr {
+            if CompareIO.peek(ctx, level, i, j, mut pair) == 0 { break }
+            let len = pair.units.to_u64()
+            if !compare_fits(a, b, len) {
+                CompareIO.emit(ctx, level, i, j, -2)
+            } else {
+                let reason = compare_reason(pair)
+                CompareIO.emit(ctx, level, i, j, reason)
+                if reason == -1 {
+                    compare_walk(ctx, level + 1, a + len + 1, b + len + 1)
+                }
+            }
+            if pair.order <= 0 { i += 1 }
+            if pair.order >= 0 { j += 1 }
+        }
+    }
+    CompareIO.close(ctx, level)
+}
+
+@export("lx_compare")
+pub fn compare_folders(ctx: u64, a: u64, b: u64) {
+    provide { CompareIO } { compare_walk(ctx, 0, a, b) }
+}

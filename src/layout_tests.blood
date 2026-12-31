@@ -1,0 +1,47 @@
+namespace veyndir
+
+test "frame with normal and narrow picker widths" {
+    let frame = [0i32; 104]
+    measure_frame(mut frame, 1200, 750, 96, 0)
+    assert frame[0] == 212 && frame[2] == 898
+    assert frame[10] == 488 && frame[14] == 488
+    assert frame[20] == 214 && frame[21] == 149
+    assert frame[22] == 970 && frame[23] == 558
+    assert frame[26] == 932 && frame[101] == 697
+    measure_frame(mut frame, 900, 600, 120, 1)
+    assert frame[10] == 100 && frame[14] == 100
+    assert frame[26] == 334
+    assert frame[28] == 609
+    assert frame[56] == 266 && frame[60] == 459
+}
+
+test "frame default accents and dark contrast" {
+    let colors = [0u32; 9]
+    frame_palette(mut colors, 1, 0, 0)
+    assert colors[0] == 0
+    assert colors[3] == 0xffffff
+    assert colors[6] == 0x586800
+    frame_palette(mut colors, 2, 0, 0)
+    assert colors[0] == 1
+    assert colors[6] == 0xc2df67
+    frame_palette(mut colors, 5, 0, 1)
+    assert colors[0] == 1 && colors[3] == 0
+    assert frame_luminance(colors[6]) + 500 >= (frame_luminance(colors[5]) + 500) * 46 / 10
+}
+
+test "frame lightest and darkest accents across all surfaces" {
+    for mode in 1u32..6 {
+        let colors = [0u32; 9]
+        let seeds = [0u32, 0xffffffu32, 0x818181u32, 0x0096ffu32]
+        for seed in seeds {
+            frame_palette(mut colors, mode, seed, 1)
+            let fg = frame_luminance(colors[6]) + 500
+            let surfaces = [colors[3], colors[4], colors[5], colors[7]]
+            for surface in surfaces {
+                let bg = frame_luminance(surface) + 500
+                if colors[0] == 1 { assert fg * 10 >= bg * 46 }
+                else { assert bg * 10 >= fg * 46 }
+            }
+        }
+    }
+}

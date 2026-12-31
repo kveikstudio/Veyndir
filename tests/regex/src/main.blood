@@ -1,0 +1,9 @@
+namespace veyndir
+
+extern service RegexChecks {
+    fn run() -> i32 = "lx_regex_checks"
+}
+
+pub fn main() -> u8 {
+    provide { RegexChecks } { RegexChecks.run().to_u8() }
+}

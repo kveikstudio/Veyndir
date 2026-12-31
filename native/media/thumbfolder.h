@@ -26,9 +26,7 @@ static BYTE *thumbFolder(IWICImagingFactory *f, const WCHAR *path, int maxW, int
     do
     {
         if ((entry.dwFileAttributes & (skip | DIR)) || entry.nFileSizeHigh || !entry.nFileSizeLow ||
-            entry.nFileSizeLow > 64 * 1024 * 1024 ||
-            !PathMatchSpecW(entry.cFileName,
-                            L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff;*.tif;*.webp;*.heic;*.avif;*.ico;*.jpe;*.jfif") ||
+            lx_gallery_kind(entry.cFileName,wcslen(entry.cFileName),entry.nFileSizeLow,0,0) != PHOTO ||
             FAILED(join(child, path, entry.cFileName)))
             continue;
         ++attempts;

@@ -31,9 +31,21 @@ mt.exe -nologo -manifest assets\veyndir.manifest -outputresource:%BIN%;1
 
 if errorlevel 1 exit /b 1
 if /i "%~1"=="shots" exit /b 0
-for %%T in (keys login regex) do (
+blood test --engine vm --offline || exit /b 1
+for %%T in (keys login) do (
   cl /nologo /std:c11 /utf-8 /O1 /Fo.build\test-%%T.obj /Fe.build\test-%%T.exe tests\test-%%T.c user32.lib shell32.lib ole32.lib uuid.lib shlwapi.lib advapi32.lib || exit /b 1
   pushd .build
   .\test-%%T.exe || exit /b 1
   popd
 )
+
+if not exist .build\regex\src mkdir .build\regex\src
+copy /y tests\regex\package.blood .build\regex\ >nul || exit /b 1
+copy /y tests\regex\src\main.blood .build\regex\src\ >nul || exit /b 1
+copy /y src\regex.blood .build\regex\src\ >nul || exit /b 1
+copy /y tests\test-regex.c .build\regex\ >nul || exit /b 1
+copy /y native\search\regex.h .build\regex\ >nul || exit /b 1
+pushd .build\regex
+blood build veyndir.main -o test-regex.exe --release --opt s || exit /b 1
+test-regex.exe || exit /b 1
+popd

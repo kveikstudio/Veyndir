@@ -154,41 +154,57 @@ static BOOL dupSame(DupScan *d,HANDLE left,DupFile *other)
     if(remain)InterlockedIncrement(&d->skipped);
     return remain==0;
 }
-static void dupConfirm(DupScan *d,DupFile *set,int n)
+// Blood groups candidates and chooses rows. Keep file handles, native array
+// ownership and the UI publication barrier on this side of the ABI.
+extern void lx_duplicates(DupScan *d,int count,int capacity);
+int lx_dup_stopped(DupScan *d) { return d->stop || d->error || d->limited==2; }
+void lx_dup_skip(DupScan *d,int count) { InterlockedExchangeAdd(&d->skipped,count); }
+void lx_dup_limit(DupScan *d) { InterlockedExchange(&d->limited,2); }
+void lx_dup_order_sizes(DupScan *d)
 {
-    qsort(set,n,sizeof *set,dupHashOrder);
-    for(int i=0;i<n-1 && !d->stop;){
-        int end=i+1;
-        while(end<n && !memcmp(set[i].digest,set[end].digest,32))end++;
-        if(end>i+1){
-            HANDLE left=dupReadHandle(set+i,FALSE);
-            if(left==INVALID_HANDLE_VALUE)InterlockedExchangeAdd(&d->skipped,end-i);
-            else{
-                int group=0;
-                for(int j=i+1;j<end && !d->stop;j++){
-                    // Within one fixed volume, hard links to the same file count once.
-                    if(set[j].id && set[j].id==set[j-1].id){InterlockedIncrement(&d->skipped);continue;}
-                    if(d->shown>DUP_MAX_RESULTS-(group?1:2)){
-                        InterlockedExchange(&d->limited,2);break;
-                    }
-                    if(!dupSame(d,left,set+j))continue;
-                    LONG next=d->shown;
-                    if(!group){
-                        group=InterlockedIncrement(&d->groups);
-                        d->rows[next++]=(DupRow){set[i].path,set[i].size,group};
-                        set[i].path=NULL;
-                    }
-                    d->rows[next++]=(DupRow){set[j].path,set[j].size,group};
-                    set[j].path=NULL;
-                    // Publish only fully initialized rows. UI owns them until close.
-                    InterlockedExchange(&d->shown,next);
-                }
-                CloseHandle(left);
-            }
-        }
-        if(d->limited==2)return;
-        i=end;
+    InterlockedExchange(&d->phase,1);
+    qsort(d->all,d->files,sizeof *d->all,dupSizeOrder);
+}
+U lx_dup_size(DupScan *d,int i) { return d->all[i].size; }
+int lx_dup_hash_into(DupScan *d,int i,int slot)
+{
+    if(!d->provider && !CryptAcquireContextW(&d->provider,NULL,NULL,PROV_RSA_AES,CRYPT_VERIFYCONTEXT|CRYPT_SILENT)){
+        InterlockedExchange(&d->error,1);return 0;
     }
+    if(!dupHash(d,d->all+i))return 0;
+    if(i!=slot){
+        DupFile tmp=d->all[slot];d->all[slot]=d->all[i];d->all[i]=tmp;
+    }
+    return 1;
+}
+void lx_dup_order_hashes(DupScan *d,int start,int count)
+{
+    qsort(d->all+start,count,sizeof *d->all,dupHashOrder);
+}
+int lx_dup_equal_hash(DupScan *d,int a,int b)
+{
+    return !memcmp(d->all[a].digest,d->all[b].digest,32);
+}
+U lx_dup_identity(DupScan *d,int i) { return d->all[i].id; }
+HANDLE lx_dup_open(DupScan *d,int i)
+{
+    HANDLE h=dupReadHandle(d->all+i,FALSE);
+    return h==INVALID_HANDLE_VALUE ? NULL : h;
+}
+int lx_dup_same(DupScan *d,HANDLE left,int other) { return dupSame(d,left,d->all+other); }
+void lx_dup_close(HANDLE h) { CloseHandle(h); }
+void lx_dup_publish(DupScan *d,int first,int other,int group)
+{
+    LONG next=d->shown;
+    if(first>=0){
+        InterlockedExchange(&d->groups,group);
+        d->rows[next++]=(DupRow){d->all[first].path,d->all[first].size,group};
+        d->all[first].path=NULL;
+    }
+    d->rows[next++]=(DupRow){d->all[other].path,d->all[other].size,group};
+    d->all[other].path=NULL;
+    // Publish only fully initialized rows. UI owns them until close.
+    InterlockedExchange(&d->shown,next);
 }
 static DWORD WINAPI dupWorker(void *arg)
 {
@@ -196,27 +212,7 @@ static DWORD WINAPI dupWorker(void *arg)
     SetThreadPriority(GetCurrentThread(),THREAD_MODE_BACKGROUND_BEGIN);
     exposeCloudMetadata();
     dupWalk(d,0);
-    if(!d->stop && !d->error && d->files>1){
-        InterlockedExchange(&d->phase,1);
-        qsort(d->all,d->files,sizeof *d->all,dupSizeOrder);
-        for(int i=0;i<d->files && !d->stop && !d->error && d->limited!=2;){
-            int end=i+1;
-            while(end<d->files && d->all[end].size==d->all[i].size)end++;
-            if(end>i+1){
-                if(!d->provider && !CryptAcquireContextW(&d->provider,NULL,NULL,PROV_RSA_AES,CRYPT_VERIFYCONTEXT|CRYPT_SILENT)){
-                    InterlockedExchange(&d->error,1);break;
-                }
-                int used=0;
-                for(int j=i;j<end && !d->stop && !d->error;j++){
-                    if(dupHash(d,d->all+j)){
-                        DupFile tmp=d->all[i+used];d->all[i+used++]=d->all[j];d->all[j]=tmp;
-                    }else InterlockedIncrement(&d->skipped);
-                }
-                if(used>1 && !d->stop && !d->error)dupConfirm(d,d->all+i,used);
-            }
-            i=end;
-        }
-    }
+    lx_duplicates(d,d->files,DUP_MAX_RESULTS);
     if(d->provider)CryptReleaseContext(d->provider,0);
     for(int i=0;i<d->files;i++)free(d->all[i].path);
     free(d->all);d->all=NULL;

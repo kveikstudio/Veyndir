@@ -55,6 +55,8 @@ extern U lx_threshold(const WCHAR *, size_t);
 extern int lx_rank(int, int, U, U, DWORD, DWORD, int, int);
 extern int lx_match_size(U, int, U, int);
 static U threshold, largest;
+static int filterKind;
+extern int lx_filter_kind(const WCHAR *,size_t);
 static HANDLE change;
 static int bench;
 static int busy;
@@ -169,6 +171,7 @@ typedef struct
     U total;
     WCHAR path[N];
     WCHAR term[512];
+    int byExtension;
     RxProgram *regex;
     Row **hits;
     int found, offset, hidden;
@@ -218,7 +221,7 @@ void lx_collect(Cursor *c, int type)
         if (type != 1 || !lx_match_size(j->limit, j->term[0] == '>', bytes(d), 0))
             return;
     }
-    else if (!_wcsnicmp(j->term, L"ext:", 4))
+    else if (j->byExtension)
     {
         const WCHAR *dot = wcsrchr(name, '.');
         if (!dot || type != 1 || lstrcmpiW(dot + 1, j->term + 4))
@@ -353,21 +356,18 @@ static void summary(void)
 }
 static int rowMatches(Row *r)
 {
-        if(!searchMode && tagsQuery(query))return tagsMatches(r);
-        if(rxInvalid)return 0;
-        if(rxLocal)return rxMatch(rxLocal,r->name);
-        int match = !*query;
-        if (threshold)
-            match = lx_match_size(threshold, query[0] == '>', r->bytes, r->state);
-        else if (!_wcsnicmp(query, L"ext:", 4))
-            match = !(r->attr & DIR) && !lstrcmpiW(kind(r), query + 4);
-        else if (!lstrcmpiW(query, L":ordner") || !lstrcmpiW(query, L":folders"))
-            match = (r->attr & DIR) != 0;
-        else if (!lstrcmpiW(query, L":dateien") || !lstrcmpiW(query, L":files"))
-            match = !(r->attr & DIR);
-        else if (!match)
-            match = StrStrIW(r->name, query) != NULL;
-        return match;
+    if (!filterKind) return 1;
+    if (rxInvalid) return 0;
+    if (rxLocal) return rxMatch(rxLocal,r->name);
+    if (threshold) return lx_match_size(threshold,query[0]=='>',r->bytes,r->state);
+    switch (filterKind)
+    {
+    case 1: return !(r->attr & DIR) && !lstrcmpiW(kind(r),query+4);
+    case 2: return (r->attr & DIR)!=0;
+    case 3: return !(r->attr & DIR);
+    case 4: if(!searchMode) return tagsMatches(r);
+    }
+    return StrStrIW(r->name,query)!=NULL;
 }
 static void rebuild(void)
 {
@@ -376,7 +376,9 @@ static void rebuild(void)
     ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     visible = 0;
     GetWindowTextW(filter, query, 512);
-    threshold = lx_threshold(query, wcslen(query));
+    size_t units = wcslen(query);
+    threshold = lx_threshold(query,units);
+    filterKind = lx_filter_kind(query,units);
     rxFilter(searchMode ? L"" : query);
     for (int i = 0; i < count; i++)
     {
@@ -851,6 +853,7 @@ static void searchTree(void)
         *j->regex=*rxLocal;
     }
     cp(j->term, query);
+    j->byExtension = filterKind == 1;
     cp(j->path, cwd);
     j->offset = (int)wcslen(cwd);
     if (j->path[j->offset - 1] == '\\')
@@ -880,9 +883,14 @@ static void searchTree(void)
         SendMessageW(win,DONE,0,(LPARAM)j);
     }
 }
+extern int lx_shortcut(int key,int modifiers,int focus,int repeated,int searching,int loading);
+extern int lx_toolbar(unsigned button,int searching);
+extern int lx_resolve_action(int code,int searching,int multiple);
 static void toolsAction(int code);
 void lx_action(int code)
 {
+    code = lx_resolve_action(code,searchMode,code==32 && ListView_GetSelectedCount(list)>1);
+    if(code == -1){issue(UI(265));return;}
     if(code>=250 && code<=256){thumbSetting(code);return;}
     if(code==210){toolsAction(code);return;}
     if(code>=211 && code<=229){tagsAction(code);return;}
@@ -891,7 +899,6 @@ void lx_action(int code)
     if(code==203){welcome();return;}
     if(code>=90 && code<=98) { languageSave(win,code-90); return; }
     if(code>=80 && code<=89) {toolsAction(code);return;}
-    if(code==32 && ListView_GetSelectedCount(list)>1) {toolsAction(83);return;}
     int i = selected();
     if (code == 60 || code == 61)
     {
@@ -956,9 +963,9 @@ void lx_action(int code)
             ShellExecuteW(win, L"open", exe, arg, NULL, SW_SHOWNORMAL);
         return;
     }
-    if (searchMode && code != 37 && code != 46 && code != 48)
+    if (code == -2 || code == -3)
     {
-        if ((code == 31 || code == 39) && i >= 0)
+        if (code == -2 && i >= 0)
         {
             WCHAR full[N];
             if (SUCCEEDED(join(full, cwd, view[i]->name)))
@@ -1155,9 +1162,8 @@ void lx_tab(int i, const WCHAR *path, int mode)
 #include "files/duplicates.h"
 static void toolsAction(int code)
 {
-    if (searchMode && code<=84) {issue(UI(265));return;}
     switch(code){
-    case 210: if(searchMode)issue(UI(265));else duplicatesOpen(); break;
+    case 210: duplicatesOpen(); break;
     case 80: dualToggle(); break;
     case 81: compareOpen(dualPath()); break;
     case 82: usageOpen(); break;
@@ -1297,7 +1303,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_COMMAND:
         if(vPick && (HWND)l==vPick && HIWORD(w)==BN_CLICKED){vTransfer();return 0;}
         if (LOWORD(w) >= 100 && LOWORD(w) < 118 && HIWORD(w) == BN_CLICKED)
-            post(LOWORD(w) == 112 && searchMode ? 4 : commands[LOWORD(w) - 100]);
+            post(lx_toolbar(LOWORD(w) - 100, searchMode));
         if (LOWORD(w) == 120)
         {
             pathClick();
@@ -1705,139 +1711,31 @@ int lx_event(void)
             return GET_XBUTTON_WPARAM(m.wParam) == XBUTTON1 ? 1 : 2;
         if ((m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) && !ListView_GetEditControl(list))
         {
-            int k = (int)m.wParam, ctrl = GetKeyState(VK_CONTROL) < 0, alt = GetKeyState(VK_MENU) < 0,
-                shift = GetKeyState(VK_SHIFT) < 0;
-            if (ctrl && k == 'P')
-                return 70;
-            if (ctrl && k == VK_SPACE)
+            int mods = (GetKeyState(VK_CONTROL)<0) | ((GetKeyState(VK_SHIFT)<0)<<1) |
+                       ((GetKeyState(VK_MENU)<0)<<2);
+            int focus = m.hwnd==addr ? 1 : m.hwnd==filter ? 2 : 0;
+            int action = lx_shortcut((int)m.wParam,mods,focus,!!(m.lParam & (1L<<30)),searchMode,loading);
+            if(action > 0) return action;
+            // Negative actions affect only native focus, selection or status.
+            switch(action)
             {
-                if (m.lParam & (1L << 30))
-                    continue;
-                return shift ? 72 : 71;
-            }
-            if (ctrl && k == 'G')
-                return 50;
-            if (ctrl && alt && k == 'T')
-                return 53;
-            if (ctrl && shift && k == 'T')
-                return 26;
-            if (ctrl && k >= '1' && k <= '9')
-                return 1000 + k - '1';
-            if (ctrl && k == VK_TAB && shift)
-                return 27;
-            if (ctrl && shift && k == 'F')
-                return 47;
-            if (ctrl && !shift && k == 'N')
-                return 49;
-            if(k==VK_F9) return 80;
-            if(k==VK_F8) return 81;
-            if(k==VK_F7) return 82;
-            if(ctrl && k==VK_F2) return 83;
-            if(ctrl && alt && k=='F') return 84;
-            if (k == VK_F3)
-            {
-                focusEdit(filter);
-                continue;
-            }
-            if (k == VK_F6)
-            {
-                if (m.hwnd == addr)
-                    focusEdit(filter);
-                else if (m.hwnd == filter)
-                    SetFocus(list);
-                else
-                    focusEdit(addr);
-                continue;
-            }
-            if (ctrl && k == 'L')
-            {
-                focusEdit(addr);
-                continue;
-            }
-            if (ctrl && k == 'F')
-            {
-                focusEdit(filter);
-                continue;
-            }
-            if (ctrl && k == 'T')
-                return 20;
-            if (ctrl && k == 'W')
-                return 21;
-            if (ctrl && k == VK_TAB)
-                return 23;
-            if (ctrl && k == 'D')
-                return 46;
-            if (alt && k == VK_LEFT)
-                return 1;
-            if (alt && k == VK_RIGHT)
-                return 2;
-            if (alt && k == VK_UP)
-                return 3;
-            if (k == VK_F5)
-                return 4;
-            if (k == VK_F1)
-                return 48;
-            if (k == VK_ESCAPE)
-            {
-                if (searchMode)
-                    return 4;
+            case -1: continue;
+            case -2: focusEdit(addr); continue;
+            case -3: focusEdit(filter); continue;
+            case -4: SetFocus(list); continue;
+            case -5:
                 SetWindowTextW(filter, L"");
                 SetWindowTextW(addr, cwd);
                 SetFocus(list);
                 continue;
-            }
-            if (m.hwnd == addr || m.hwnd == filter)
-            {
-                if (k == VK_RETURN)
-                {
-                    if (m.hwnd == addr)
-                        return 6;
-                    SetFocus(list);
-                    if (visible)
-                        ListView_SetItemState(list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-                    continue;
-                }
-                if (ctrl && k == 'A')
-                {
-                    if(loading){SetWindowTextW(status,UI(295));continue;}
-                    focusEdit(m.hwnd);
-                    continue;
-                }
-            }
-            else
-            {
-                if (k == VK_SPACE)
-                {
-                    if (m.lParam & (1L << 30))
-                        continue;
-                    return 51;
-                }
-                if (ctrl && k == 'Z')
-                    return 52;
-                if (k == VK_RETURN)
-                    return alt ? 38 : ctrl ? 22 : 5;
-                if (k == VK_BACK)
-                    return 3;
-                if (k == VK_F2)
-                    return 32;
-                if (k == VK_DELETE)
-                    return 36;
-                if (ctrl && k == 'A')
-                {
-                    if(loading){SetWindowTextW(status,UI(295));continue;}
-                    ListView_SetItemState(list, -1, LVIS_SELECTED, LVIS_SELECTED);
-                    continue;
-                }
-                if (ctrl && k == 'C')
-                    return shift ? 37 : 33;
-                if (ctrl && k == 'X')
-                    return 34;
-                if (ctrl && k == 'V')
-                    return 35;
-                if (ctrl && shift && k == 'N')
-                    return 30;
-                if (ctrl && k == 'H')
-                    return 24;
+            case -6:
+                SetFocus(list);
+                if (visible)
+                    ListView_SetItemState(list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                continue;
+            case -7: focusEdit(m.hwnd); continue;
+            case -8: ListView_SetItemState(list,-1,LVIS_SELECTED,LVIS_SELECTED); continue;
+            case -9: SetWindowTextW(status,UI(295)); continue;
             }
         }
         TranslateMessage(&m);

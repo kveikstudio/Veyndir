@@ -86,24 +86,13 @@ static BOOL CALLBACK lxArchiveLoad(PINIT_ONCE once, void *param, void **result)
 }
 #undef LX_ARCHIVE_API
 enum {AR_ZIP=1, AR_RAR, AR_7Z, AR_TAR, AR_GZIP, AR_BZIP, AR_XZ, AR_ZSTD};
+extern int lx_archive_type(const WCHAR *,size_t);
+extern int lx_archive_part(const WCHAR *,size_t);
+extern size_t lx_archive_canonical(const WCHAR *,size_t,WCHAR *,size_t,int);
+extern int lx_archive_selected(const WCHAR *,size_t,const WCHAR *,size_t);
 static int archiveType(const WCHAR *path)
 {
-    const WCHAR *e = wcsrchr(path,L'.');
-    if(!e) return 0;
-    if(!lstrcmpiW(e,L".zip")) return AR_ZIP;
-    if(!lstrcmpiW(e,L".rar")) return AR_RAR;
-    if(!lstrcmpiW(e,L".7z")) return AR_7Z;
-    if(!lstrcmpiW(e,L".tar")) return AR_TAR;
-    if(!lstrcmpiW(e,L".tgz")) return AR_GZIP;
-    if(!lstrcmpiW(e,L".tbz2") || !lstrcmpiW(e,L".tbz")) return AR_BZIP;
-    if(!lstrcmpiW(e,L".txz")) return AR_XZ;
-    if(!lstrcmpiW(e,L".tzst")) return AR_ZSTD;
-    if(e-path<4 || _wcsnicmp(e-4,L".tar",4)) return 0;
-    if(!lstrcmpiW(e,L".gz")) return AR_GZIP;
-    if(!lstrcmpiW(e,L".bz2")) return AR_BZIP;
-    if(!lstrcmpiW(e,L".xz")) return AR_XZ;
-    if(!lstrcmpiW(e,L".zst")) return AR_ZSTD;
-    return 0;
+    return lx_archive_type(path,wcslen(path));
 }
 static void *arOpenKey(const WCHAR *path,const char *key)
 {
@@ -204,17 +193,17 @@ static void arDiscard(LxArchiveJob *j)
 }
 // Output is always a new sibling of the source. Never reuse an existing
 // directory, and never let archive names supply a drive, stream or device.
-static int arComponent(const WCHAR *name)
+// Blood rejects all ordinary device names. Keep the legacy Windows
+// collation check for non-ASCII aliases (such as ignorable characters).
+static int arLocaleSafe(const WCHAR *name,size_t n)
 {
-    size_t len = wcslen(name);
-    if (!len || len > 255 || name[len - 1] == L'.' || name[len - 1] == L' ' || wcspbrk(name, L":*?\"<>|\\/"))
-        return 0;
-    for (const WCHAR *p = name; *p; p++)
-        if (*p < 32)
-            return 0;
+    size_t i=0;
+    while(i<n && name[i]!='.' && name[i]!=' ' && name[i]<128) i++;
+    if(i==n || name[i]=='.' || name[i]==' ') return 1;
+    while(i<n && name[i]!='.' && name[i]!=' ') i++;
+    n=i;
     WCHAR base[256];
-    cp(base, name);
-    base[wcscspn(base, L". ")] = 0;
+    StringCchCopyNW(base, ARRAYSIZE(base), name, n);
     if (!lstrcmpiW(base, L"CON") || !lstrcmpiW(base, L"NUL") || !lstrcmpiW(base, L"AUX") || !lstrcmpiW(base, L"PRN") ||
         !lstrcmpiW(base, L"CONIN$") || !lstrcmpiW(base, L"CONOUT$") || !lstrcmpiW(base, L"CLOCK$"))
         return 0;
@@ -223,70 +212,52 @@ static int arComponent(const WCHAR *name)
         return 0;
     return 1;
 }
+static int arComponent(const WCHAR *name)
+{
+    size_t n=wcslen(name);
+    return lx_archive_part(name,n) && arLocaleSafe(name,n);
+}
+// Count includes the terminating NUL. The root ./ is valid on extraction
+// but has no corresponding row in the archive browser.
+static size_t arNormalize(WCHAR *out,size_t cap,const WCHAR *raw,int dir)
+{
+    if(!raw) return 0;
+    size_t count=lx_archive_canonical(raw,wcslen(raw),out,cap,dir);
+    if(!count) return 0;
+    for(const WCHAR *part=out;*part;){
+        size_t n=wcscspn(part,L"/");
+        if(!arLocaleSafe(part,n)) return 0;
+        part+=n;
+        if(*part) part++;
+    }
+    return count;
+}
 static int arPath(LxArchiveJob *j, const WCHAR *entry, int dir)
 {
-    if (!entry || !*entry || *entry == '/' || *entry == '\\')
-        return 0;
-    cp(j->work, j->output);
-    const WCHAR *start = entry;
-    while (*start)
-    {
-        size_t n = wcscspn(start, L"/\\");
-        if (!n || n > 255)
-            return 0;
-        WCHAR component[256];
-        StringCchCopyNW(component, 256, start, n);
-        start += n;
-        if (*start)
-            start++;
-        if (!wcscmp(component, L".") && (*start || dir))
-            continue;
-        if (!arComponent(component))
-            return 0;
-        size_t len = wcslen(j->work);
-        if (len + n + 2 >= N)
-            return 0;
-        j->work[len] = L'\\';
-        StringCchCopyW(j->work + len + 1, N - len - 1, component);
-        if (*start || dir)
-        {
-            if (!CreateDirectoryW(j->work, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
-                return 0;
-            DWORD a = GetFileAttributesW(j->work);
-            if (a == INVALID_FILE_ATTRIBUTES || (a & (LINK | DIR)) != DIR)
-                return 0;
-        }
+    size_t len=wcslen(j->output);
+    if(len+1>=N) return 0;
+    cp(j->work,j->output);
+    j->work[len++]='\\';
+    WCHAR *relative=j->work+len;
+    if(!arNormalize(relative,N-len,entry,dir)) return 0;
+    // The full path was checked before creating anything. Verify each
+    // newly visited directory against the filesystem, including links.
+    for(WCHAR *p=relative;*p;p++) {
+        if(*p!='/') continue;
+        *p=0;
+        if(!CreateDirectoryW(j->work,NULL) && GetLastError()!=ERROR_ALREADY_EXISTS) return 0;
+        DWORD a=GetFileAttributesW(j->work);
+        if(a==INVALID_FILE_ATTRIBUTES || (a & (LINK|DIR))!=DIR) return 0;
+        if(!p[1]) break;
+        *p='\\';
     }
-    return 1;
-}
-// Normalise separators and harmless ./ components, never '..' or absolute paths.
-// The same canonical names drive folder navigation and selective extraction.
-static int arCanonical(WCHAR *out, const WCHAR *raw, int dir)
-{
-    size_t used = 0;
-    if (!raw || !*raw || *raw == '/' || *raw == '\\') return 0;
-    while (*raw) {
-        size_t n = wcscspn(raw,L"/\\");
-        if (!n || n > 255 || used + n + 2 >= N) return 0;
-        if (n != 1 || raw[0] != '.') {
-            StringCchCopyNW(out+used,N-used,raw,n);
-            if (!arComponent(out+used)) return 0;
-            used += n;
-            out[used++] = '/';
-        }
-        raw += n;
-        if (*raw) raw++;
-    }
-    if (!used) return 0;
-    out[used - !dir] = 0;
     return 1;
 }
 static int arChosen(LxArchiveJob *j,void *e)
 {
     if(!j->selection)return 1;
-    size_t n=wcslen(j->selection);
-    if(!n || !arCanonical(j->work,ar.entry_pathname_w(e),ar.entry_filetype(e)==LX_AR_DIR))return 0;
-    return j->selection[n-1]=='/' ? !wcsncmp(j->work,j->selection,n) : !wcscmp(j->work,j->selection);
+    size_t count=arNormalize(j->work,N,ar.entry_pathname_w(e),ar.entry_filetype(e)==LX_AR_DIR);
+    return count>1 && lx_archive_selected(j->work,count-1,j->selection,wcslen(j->selection));
 }
 // The first pass examines ZIP metadata without creating files. For encrypted ZIP
 // entries check the password and authentication data first, even for mixed ZIPs.

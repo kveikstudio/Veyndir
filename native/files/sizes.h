@@ -1,11 +1,19 @@
 // UI-owned, bounded session cache. Directory timestamps alone miss nested writes.
 // Store the last complete figure separately from Row so an estimate never
 // participates in filters, selection sums, sort keys or the storage chart.
+// SizeClock mirrors the @repr(C) record in src/sizecache.blood.
+typedef struct { U born,used,changed; } SizeClock;
+extern unsigned lx_size_victim(const U *,size_t);
+extern unsigned lx_size_slot(const WCHAR *,size_t);
+extern int lx_size_expired(U,U);
+extern int lx_size_update(SizeClock *,U,int,int);
+extern int lx_size_budget(int,int);
+enum { SIZE_IDLE, SIZE_REVISIT, SIZE_FORCE };
 typedef struct { WCHAR *name; U bytes,epoch; } SizeEntry;
 typedef struct {
     WCHAR *path;
     HANDLE watch;
-    U born,used,changed;
+    SizeClock clock;
     SizeEntry slot[128];
 } SizeGroup;
 static SizeGroup groups[6], *currentGroup;
@@ -18,51 +26,47 @@ static void forgetSizes(SizeGroup *g)
 }
 static SizeEntry *sizeSlot(SizeGroup *g,const WCHAR *s)
 {
-    unsigned h=0;
-    while (*s) h=h*31+*s++;
-    return &g->slot[h%128];
+    return &g->slot[lx_size_slot(s,wcslen(s))];
 }
 static int sizeEstimate(const Row *r,U *value)
 {
     if(!currentGroup || r->state!=1) return 0;
     SizeEntry *e=sizeSlot(currentGroup,r->name);
-    if(!e->name || wcscmp(e->name,r->name) || GetTickCount64()>=e->epoch+600000) return 0;
+    if(!e->name || wcscmp(e->name,r->name) || lx_size_expired(GetTickCount64(),e->epoch)) return 0;
     *value=e->bytes;
     return 1;
 }
-// Advance even for two invalidations within a single system clock tick.
-// Interrupted refreshes must never promote untouched old slots to exact.
-static void expireSizes(SizeGroup *g,U now)
+// Only Win32 owns handles. Report a signalled watcher as healthy once
+// the next notification has been armed, otherwise drop the entire group.
+static int sizeSignal(HANDLE watch)
 {
-    g->born=max(now,g->born+1);
-    g->changed=0;
+    DWORD status=WaitForSingleObject(watch,0);
+    if(status==WAIT_TIMEOUT) return 0;
+    return status==WAIT_OBJECT_0 && FindNextChangeNotification(watch) ? 1 : -1;
 }
 static void reuseSizes(int force)
 {
     currentGroup=NULL;
     if(!pending) return;
     U now=GetTickCount64();
-    SizeGroup *old=groups;
-    for(int i=0;i<6;i++) {
+    U used[ARRAYSIZE(groups)];
+    SizeGroup *old=NULL;
+    for(int i=0;i<ARRAYSIZE(groups);i++) {
         SizeGroup *g=&groups[i];
-        if(g->path && now>=g->used+600000) forgetSizes(g);
-        if(g->used<old->used) old=g;
+        if(g->path && lx_size_expired(now,g->clock.used)) forgetSizes(g);
+        used[i]=g->clock.used;
         if(!g->path || wcscmp(g->path,cwd)) continue;
-        DWORD status=WaitForSingleObject(g->watch,0);
-        if(status!=WAIT_TIMEOUT && (status!=WAIT_OBJECT_0 || !FindNextChangeNotification(g->watch))) {
+        if(lx_size_update(&g->clock,now,sizeSignal(g->watch),force?SIZE_FORCE:SIZE_REVISIT)<0) {
             forgetSizes(g);
             old=g;
             break;
         }
-        if(force || status!=WAIT_TIMEOUT || g->changed || now>=g->born+120000)
-            expireSizes(g,now);
         currentGroup=g;
-        g->used=now;
         for(int k=0;k<count;k++) {
             Row *r=rows[k];
             if(r->state!=1) continue;
             SizeEntry *e=sizeSlot(g,r->name);
-            if(e->epoch==g->born && e->name && !wcscmp(e->name,r->name)) {
+            if(e->epoch==g->clock.born && e->name && !wcscmp(e->name,r->name)) {
                 r->bytes=e->bytes;
                 r->state=0;
                 pending--;
@@ -73,11 +77,12 @@ static void reuseSizes(int force)
     HANDLE watch=FindFirstChangeNotificationW(cwd,TRUE,FILE_NOTIFY_CHANGE_FILE_NAME|
         FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_SIZE|FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_ATTRIBUTES);
     if(watch==INVALID_HANDLE_VALUE) return;
+    if(!old) old=&groups[lx_size_victim(used,ARRAYSIZE(used))];
     forgetSizes(old);
     old->watch=watch;
     old->path=_wcsdup(cwd);
     if(!old->path) { forgetSizes(old); return; }
-    old->used=old->born=now;
+    old->clock.used=old->clock.born=now;
     currentGroup=old;
 }
 static void rememberSize(Row *r)
@@ -89,7 +94,7 @@ static void rememberSize(Row *r)
         e->name=_wcsdup(r->name);
     }
     e->bytes=r->bytes;
-    e->epoch=currentGroup->born;
+    e->epoch=currentGroup->clock.born;
 }
 
 // Each worker owns a single request. Cancel queued work on navigation.
@@ -168,19 +173,22 @@ static Row *nextSize(void)
 }
 static void schedule(void)
 {
-    while(active<2 && pending>active) {
+    if(!pending) return;
+    int budget=lx_size_budget(active,pending);
+    while(budget>0) {
         Row *r=nextSize();
         if(!r) break;
         Job *j=calloc(1,sizeof *j);
         if(j && SUCCEEDED(join(j->path,cwd,r->name))) {
             j->generation=generation;
             j->id=r->rowId;
-            if(submitJob(j)) { r->rowId=-1; continue; }
+            if(submitJob(j)) { r->rowId=-1; budget--; continue; }
         }
         free(j);
         r->state=3;
         dirty=1;
         pending--;
+        budget=lx_size_budget(active,pending);
     }
 }
 
@@ -191,21 +199,13 @@ static void refreshChangedSizes(void)
 {
     SizeGroup *g=currentGroup;
     if(!g || pending || active || !(flags&2)) return;
-    DWORD status=WaitForSingleObject(g->watch,0);
-    if(status==WAIT_OBJECT_0 && FindNextChangeNotification(g->watch)) {
-        g->changed=GetTickCount64();
-        return;
-    }
-    if(status!=WAIT_TIMEOUT) {
+    int signal=sizeSignal(g->watch);
+    int action=lx_size_update(&g->clock,GetTickCount64(),signal,SIZE_IDLE);
+    if(action<0) {
         currentGroup=NULL;
         forgetSizes(g);
-        return;
     }
-    if(!g->changed) return;
-    U now=GetTickCount64();
-    if(now<g->changed+750 || now<g->born+2000) return;
-    expireSizes(g,now);
-    g->used=now;
+    if(action<=0) return;
     largest=0;
     nextRow=0;
     for(int i=0;i<count;i++) {

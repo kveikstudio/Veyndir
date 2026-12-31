@@ -13,50 +13,21 @@ typedef struct {
     WCHAR folder[N];
 } RnPlan;
 
-static int rnValid(const WCHAR *s)
+// One borrowed UTF-16 call per preview row. The UI owns every buffer.
+extern int lx_rename_valid(const WCHAR *name,size_t n);
+extern int lx_rename_make(const WCHAR *name,size_t n,int folder,unsigned number,
+                          const WCHAR *pattern,size_t np,const WCHAR *find,size_t nf,
+                          const WCHAR *replacement,size_t nr,WCHAR *target,size_t capacity);
+
+static int rnValid(const WCHAR *name)
 {
-    size_t n=wcslen(s);
-    if(!n || n>255 || s[n-1]=='.' || s[n-1]==' ' || wcspbrk(s,L"\\/:*?\"<>|")) return 0;
-    for(const WCHAR *p=s;*p;p++) if(*p<32) return 0;
-    size_t len=wcscspn(s,L".");
-    while(len && s[len-1]==' ') --len;
-    if(len==3 && (!_wcsnicmp(s,L"CON",3)||!_wcsnicmp(s,L"PRN",3)||!_wcsnicmp(s,L"AUX",3)||!_wcsnicmp(s,L"NUL",3))) return 0;
-    if(len==4 && (!_wcsnicmp(s,L"COM",3)||!_wcsnicmp(s,L"LPT",3)) && wcschr(L"0123456789¹²³",s[3])) return 0;
-    return !(len==6 && !_wcsnicmp(s,L"CONIN$",6)) && !(len==7 && !_wcsnicmp(s,L"CONOUT$",7));
-}
-static int rnAppend(WCHAR *s,const WCHAR *v,size_t len)
-{
-    size_t n=wcslen(s);
-    if(n+len>255) return 0;
-    memcpy(s+n,v,len*sizeof(WCHAR));
-    s[n+len]=0;
-    return 1;
+    return lx_rename_valid(name,wcslen(name));
 }
 static int rnMake(RnItem *e,int i,const WCHAR *pattern,const WCHAR *find,const WCHAR *replace)
 {
-    const WCHAR *ext=(e->stamp.dwFileAttributes&DIR)?NULL:wcsrchr(e->leaf,'.');
-    if(!ext || ext==e->leaf) ext=e->leaf+wcslen(e->leaf);
-    WCHAR stem[256]={0},num[16];
-    e->target[0]=0;
-    size_t fl=wcslen(find);
-    for(const WCHAR *p=e->leaf;p<ext;) {
-        if(fl && fl<=(size_t)(ext-p) && !wcsncmp(p,find,fl)) {
-            if(!rnAppend(stem,replace,wcslen(replace))) return 0;
-            p+=fl;
-        } else if(!rnAppend(stem,p++,1)) return 0;
-    }
-    for(const WCHAR *p=pattern;*p;) {
-        if(!wcsncmp(p,L"{name}",6)) {
-            if(!rnAppend(e->target,stem,wcslen(stem))) return 0;
-            p+=6;
-        } else if(!wcsncmp(p,L"{n}",3)||!wcsncmp(p,L"{n:03}",6)) {
-            int pad=p[2]==':';
-            fmt(num,L"%0*d",pad?3:1,i+1);
-            if(!rnAppend(e->target,num,wcslen(num))) return 0;
-            p+=pad?6:3;
-        } else if(!rnAppend(e->target,p++,1)) return 0;
-    }
-    return *e->target && rnAppend(e->target,ext,wcslen(ext)) && rnValid(e->target);
+    return lx_rename_make(e->leaf,wcslen(e->leaf),!!(e->stamp.dwFileAttributes&DIR),(unsigned)i+1,
+                          pattern,wcslen(pattern),find,wcslen(find),replace,wcslen(replace),
+                          e->target,ARRAYSIZE(e->target));
 }
 static int __cdecl rnOrder(const void *a,const void *b)
 {

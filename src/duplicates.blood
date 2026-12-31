@@ -1,0 +1,112 @@
+namespace veyndir
+
+// The worker owns a single native array throughout the scan. Use indices
+// into that array, so grouping needs no extra vectors or copied filenames.
+extern service DuplicateFiles {
+    fn stopped(job: u64) -> i32 = "lx_dup_stopped"
+    fn order_sizes(job: u64) = "lx_dup_order_sizes"
+    fn size(job: u64, index: i32) -> u64 = "lx_dup_size"
+    fn hash_into(job: u64, index: i32, slot: i32) -> i32 = "lx_dup_hash_into"
+    fn order_hashes(job: u64, start: i32, count: i32) = "lx_dup_order_hashes"
+    fn equal_hash(job: u64, a: i32, b: i32) -> i32 = "lx_dup_equal_hash"
+    fn identity(job: u64, index: i32) -> u64 = "lx_dup_identity"
+    fn open(job: u64, index: i32) -> u64 = "lx_dup_open"
+    fn same(job: u64, handle: u64, index: i32) -> i32 = "lx_dup_same"
+    fn close(handle: u64) = "lx_dup_close"
+    fn skip(job: u64, count: i32) = "lx_dup_skip"
+    fn limit(job: u64) = "lx_dup_limit"
+    fn publish(job: u64, first: i32, other: i32, group: i32) = "lx_dup_publish"
+}
+
+// Iteration is ordered by digest, then file ID. IDs of zero are unknown.
+fn duplicate_alias(previous: u64, current: u64) -> bool {
+    current != 0 && current == previous
+}
+
+// The first confirmed match publishes both rows in a single UI update.
+fn duplicate_rows(new_group: bool) -> i32 {
+    if new_group { 2 } else { 1 }
+}
+
+fn duplicate_confirm(job: u64, first: i32, end: i32, capacity: i32, mut shown: i32, mut groups: i32) needs { DuplicateFiles } {
+    let handle = DuplicateFiles.open(job, first)
+    if handle == 0 { DuplicateFiles.skip(job, end - first); return }
+    let previous = DuplicateFiles.identity(job, first)
+    let new_group = true
+    let j = first + 1
+    while j < end && DuplicateFiles.stopped(job) == 0 {
+        let id = DuplicateFiles.identity(job, j)
+        let alias = duplicate_alias(previous, id)
+        previous = id
+        if alias {
+            DuplicateFiles.skip(job, 1)
+        } else {
+            let needed = duplicate_rows(new_group)
+            if needed > capacity - shown {
+                DuplicateFiles.limit(job)
+                break
+            }
+            // Never publish based on the digest alone.
+            if DuplicateFiles.same(job, handle, j) != 0 {
+                if new_group { groups += 1 }
+                DuplicateFiles.publish(job, if new_group { first } else { -1 }, j, groups)
+                shown += needed
+                new_group = false
+            }
+        }
+        j += 1
+    }
+    DuplicateFiles.close(handle)
+}
+
+fn duplicate_scan(job: u64, count: i32, capacity: i32) needs { DuplicateFiles } {
+    if count < 2 || DuplicateFiles.stopped(job) != 0 { return }
+    DuplicateFiles.order_sizes(job)
+    let shown = 0i32
+    let groups = 0i32
+    let start = 0i32
+    while start < count && DuplicateFiles.stopped(job) == 0 {
+        let size = DuplicateFiles.size(job, start)
+        let end = start + 1
+        while end < count && DuplicateFiles.size(job, end) == size { end += 1 }
+        // Only hash repeated sizes. Compact successful reads into this run.
+        if end > start + 1 {
+            let slot = start
+            let i = start
+            while i < end && DuplicateFiles.stopped(job) == 0 {
+                if DuplicateFiles.hash_into(job, i, slot) != 0 { slot += 1 }
+                else { DuplicateFiles.skip(job, 1) }
+                i += 1
+            }
+            if slot > start + 1 && DuplicateFiles.stopped(job) == 0 {
+                DuplicateFiles.order_hashes(job, start, slot - start)
+                let first = start
+                while first + 1 < slot && DuplicateFiles.stopped(job) == 0 {
+                    let next = first + 1
+                    while next < slot && DuplicateFiles.equal_hash(job, first, next) != 0 { next += 1 }
+                    if next > first + 1 {
+                        duplicate_confirm(job, first, next, capacity, mut shown, mut groups)
+                    }
+                    first = next
+                }
+            }
+        }
+        start = end
+    }
+}
+
+@export("lx_duplicates")
+pub fn duplicates(job: u64, count: i32, capacity: i32) {
+    provide { DuplicateFiles } { duplicate_scan(job, count, capacity) }
+}
+
+test "duplicate aliases require a nonzero file identity" {
+    assert !duplicate_alias(0, 0)
+    assert !duplicate_alias(12, 13)
+    assert duplicate_alias(13, 13)
+}
+
+test "duplicate group starts with both files" {
+    assert duplicate_rows(true) == 2
+    assert duplicate_rows(false) == 1
+}

@@ -1,0 +1,161 @@
+namespace veyndir
+
+// Windows owns the stamps and case-insensitive ordinal comparison. The
+// transfer planner borrows the sorted entries only until the dialog opens.
+extern service TransferNames {
+    fn original(ctx: u64, index: u32) -> i32 = "lx_cf_original"
+    fn same_source(ctx: u64, index: u32) -> i32 = "lx_cf_same_source"
+    fn same_leaf(ctx: u64, first: u32, index: u32) -> i32 = "lx_cf_same_leaf"
+    fn read(ctx: u64, index: u32, mut leaf: [u16]) -> i32 = "lx_cf_read"
+    fn compare(ctx: u64, index: u32, @ptr name: [u16]) -> i32 = "lx_cf_compare"
+    fn probe(ctx: u64, @ptr name: [u16]) -> i32 = "lx_cf_probe"
+    fn used(ctx: u64, @ptr name: [u16]) -> i32 = "lx_cf_used"
+    fn record(ctx: u64, index: u32, other: u32, @ptr name: [u16]) -> i32 = "lx_cf_record"
+}
+
+// Offset zero is impossible for a path with a backslash. Reject alternate
+// data streams and never allow a directory to be copied into its own tree.
+@export("lx_cf_leaf")
+pub fn transfer_leaf(path: [u16], dest: [u16], directory_prefix: i32) -> u64 {
+    let n = path.len()
+    if directory_prefix != 0 && n <= dest.len() && (n == dest.len() || dest[n] == 92) { return 0 }
+    let i = n
+    while i > 0 {
+        let c = path[i - 1]
+        if c == 92 { return if i == n { 0 } else { i } }
+        if c == 58 || c == 47 { return 0 }
+        i -= 1
+    }
+    0
+}
+
+// Generate "stem (serial).ext" in a fixed stack buffer, preserving the
+// last extension, hidden names and UTF-16 surrogate pairs at the limit.
+fn transfer_alternate(leaf: [u16], folder: bool, serial: u32, mut out: [u16]) -> u64 {
+    if serial < 2 || serial > 1000000 || out.len() < 256 { return 0 }
+    let ext = leaf.len()
+    if !folder {
+        let i = ext
+        while i > 1 {
+            i -= 1
+            if leaf[i] == 46 { ext = i; break }
+        }
+    }
+    let digits = 1u64
+    let number = serial
+    while number >= 10 { digits += 1; number /= 10 }
+    let extra = (leaf.len() - ext) + digits + 3
+    if extra >= 255 { return 0 }
+    let take = if ext > 255 - extra { 255 - extra } else { ext }
+    if take != 0 && leaf[take - 1] >= 55296 && leaf[take - 1] <= 56319 { take -= 1 }
+    if take == 0 { return 0 }
+    for i in 0..take { out[i] = leaf[i] }
+    out[take] = 32
+    out[take + 1] = 40
+    number = serial
+    let pos = take + 2 + digits
+    out[pos] = 41
+    while number > 0 {
+        pos -= 1
+        out[pos] = (48 + number % 10).to_u16()
+        number /= 10
+    }
+    pos = take + digits + 3
+    for i in ext..leaf.len() { out[pos] = leaf[i]; pos += 1 }
+    out[pos] = 0
+    pos
+}
+
+// Reserve every original before assigning any alternate. For example,
+// "Foto (2).jpg" in the selection must keep its own name.
+fn transfer_reserved(ctx: u64, count: u32, candidate: [u16]) -> bool needs { TransferNames } {
+    let low = 0u32
+    let high = count
+    while low < high {
+        let mid = low + (high - low) / 2
+        let cmp = TransferNames.compare(ctx, mid, candidate)
+        if cmp == 0 { return true }
+        if cmp < 0 { low = mid + 1 } else { high = mid }
+    }
+    false
+}
+
+fn transfer_plan(ctx: u64, count: u32, moving: bool) -> i32 needs { TransferNames } {
+    let leaf = [0u16; 256]
+    let candidate = [0u16; 256]
+    let i = 0u32
+    while i < count {
+        let first = i
+        let occupied = TransferNames.original(ctx, first)
+        if occupied < 0 { return 0 }
+        let serial = 2u32
+        while i < count && (i == first || TransferNames.same_leaf(ctx, first, i) != 0) {
+            let item = i
+            i += 1
+            if moving && TransferNames.same_source(ctx, item) != 0 { return 0 }
+            if occupied == 0 && item == first { continue }
+            let kind = TransferNames.read(ctx, item, mut leaf)
+            if kind < 0 { return 0 }
+            let length = 0u64
+            while length < leaf.len() && leaf[length] != 0 { length += 1 }
+            if length == leaf.len() { return 0 }
+            while true {
+                let size = transfer_alternate(leaf[0..length], kind == 1, serial, mut candidate)
+                if size == 0 { return 0 }
+                serial += 1
+                if transfer_reserved(ctx, count, candidate) { continue }
+                let state = TransferNames.probe(ctx, candidate)
+                if state < 0 { return 0 }
+                if state != 0 { continue }
+                // Different stems can converge after truncation at 255.
+                if size >= 254 && TransferNames.used(ctx, candidate) != 0 { continue }
+                let other = if occupied == 0 { first } else { item }
+                if TransferNames.record(ctx, item, other, candidate) == 0 { return 0 }
+                break
+            }
+        }
+    }
+    1
+}
+
+@export("lx_cf_plan")
+pub fn plan_transfer(ctx: u64, count: u32, moving: i32) -> i32 {
+    provide { TransferNames } { transfer_plan(ctx, count, moving != 0) }
+}
+
+test "transfer rejects streams, empty leaves and recursive destinations" {
+    let file = [67u16,58,92,65]
+    assert transfer_leaf(file, file, 0) == 3
+    assert transfer_leaf(file, file, 1) == 0
+    assert transfer_leaf(file, [67u16,58,92,65,92,66], 1) == 0
+    assert transfer_leaf(file, [67u16,58,92,65,66], 1) == 3
+    assert transfer_leaf([67u16,58,92,65,58,66], file, 0) == 0
+    assert transfer_leaf([67u16,58,92], file, 0) == 0
+}
+
+test "transfer preserves extensions and dotted directories" {
+    let out = [0u16; 256]
+    let file = [97u16,46,98]
+    assert transfer_alternate(file, false, 12, mut out) == 8
+    assert out[0] == 97 && out[1] == 32 && out[2] == 40
+    assert out[3] == 49 && out[4] == 50 && out[5] == 41
+    assert out[6] == 46 && out[7] == 98 && out[8] == 0
+    assert transfer_alternate(file, true, 2, mut out) == 7
+    assert out[1] == 46 && out[2] == 98 && out[3] == 32
+    assert transfer_alternate([46u16,97], false, 2, mut out) == 6
+    assert out[0] == 46 && out[1] == 97 && out[2] == 32
+}
+
+test "transfer truncation and numbering limits" {
+    let out = [0u16; 256]
+    let file = [97u16; 255]
+    assert transfer_alternate(file, false, 1000000, mut out) == 255
+    assert out[255] == 0
+    assert transfer_alternate(file, false, 1000001, mut out) == 0
+    file[250] = 55357
+    file[251] = 56832
+    assert transfer_alternate(file, false, 2, mut out) == 254
+    assert out[250] == 32 && out[254] == 0
+    file[1] = 46
+    assert transfer_alternate(file, false, 2, mut out) == 0
+}

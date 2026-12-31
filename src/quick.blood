@@ -1,11 +1,176 @@
 namespace veyndir
 
-// Folder names precede incidental matches in a parent folder. A pure
-// substring match in the whole path still qualifies for the result list.
-@export("lx_path_rank")
-pub fn path_rank(name_match: i32, name_len: u32, term_len: u32) -> i32 {
-    if name_match == 0 && name_len == term_len { return 0 }
-    if name_match == 0 { return 1 }
-    if name_match > 0 { return 2 }
-    3
+// Search works on borrowed UTF-16 code units, including unpaired surrogates.
+// Keep the original Windows substring and ordinal case rules.
+extern service QuickWin {
+    fn equal(a: u16, b: u16) -> i32 = "lx_quick_equal"
+}
+
+fn quick_space(c: u16) -> bool { c == 32 || c == 9 }
+fn quick_break(c: u16) -> bool {
+    c == 92 || c == 32 || c == 45 || c == 95 || c == 46
+}
+
+fn quick_letter(a: u16, b: u16) -> bool needs { QuickWin } {
+    if a == b { return true }
+    if a < 128 && b < 128 {
+        let c = a | 32
+        return c >= 97 && c <= 122 && c == (b | 32)
+    }
+    QuickWin.equal(a, b) != 0
+}
+
+// Decide once per query, never on every folder visited by the disk walker.
+@export("lx_quick_abbreviate")
+pub fn quick_abbreviate(term: [u16], source: i32) -> i32 {
+    // Limit expansion of the Windows Search LIKE operand to short queries.
+    if source == 1 && term.len() > 24 { return 0 }
+    let count = 0u64
+    for i in 0..term.len() {
+        let c = term[i]
+        if c == 92 || c == 47 || c == 58 { return 0 }
+        if !quick_space(c) { count += 1 }
+    }
+    if count >= 3 { 1 } else { 0 }
+}
+
+// A subsequence must remain within one component. The rightmost word must
+// match the leaf. Penalize gaps, mid-word matches and skipped directories.
+fn quick_abbreviation(path: [u16], term: [u16]) -> i32 needs { QuickWin } {
+    let end = path.len()
+    let t = term.len()
+    let score = 10
+    let leaf = true
+    while t > 0 {
+        while t > 0 && quick_space(term[t - 1]) { t -= 1 }
+        if t == 0 { break }
+        let stop = t
+        while t > 0 && !quick_space(term[t - 1]) { t -= 1 }
+        while true {
+            let p = end
+            let k = stop
+            let tail = 0u64
+            while p > 0 && path[p - 1] != 92 && k > t {
+                p -= 1
+                if quick_letter(path[p], term[k - 1]) {
+                    if tail == 0 { tail = p + 1 }
+                    k -= 1
+                }
+            }
+            if k == t {
+                score += ((tail - p) - (stop - t)).to_i32()
+                if p > 0 && !quick_break(path[p - 1]) { score += 12 }
+                end = p
+                leaf = false
+                break
+            }
+            if leaf || p == 0 { return -1 }
+            end = p - 1
+            score += 2
+        }
+    }
+    score
+}
+
+// Literal offset in the leaf, -1 for a match only in the parent, -2 for
+// no substring. Empty queries retain the caller's recency / pin order.
+@export("lx_quick_rank")
+pub fn quick_rank(path: [u16], term: [u16], offset: i32, name_len: u64, source: i32, abbreviate: i32) -> i32 {
+    if term.is_empty() { return source }
+    if offset == 0 && name_len == term.len() { return 0 }
+    if offset == 0 { return 1 }
+    if offset > 0 { return 2 }
+    if offset == -1 { return 3 }
+    if abbreviate == 0 || path.len() >= 32768 || term.len() >= 512 { return -1 }
+    provide { QuickWin } { quick_abbreviation(path, term) }
+}
+
+// Generate only the LIKE operand. Replace SQL metacharacters by wildcards,
+// and interleave short abbreviations with %. C provides a fixed output
+// buffer. A failure leaves an empty, terminated operand.
+@export("lx_quick_filter")
+pub fn quick_filter(term: [u16], mut out: [u16]) -> i32 {
+    if out.is_empty() { return 0 }
+    out[0] = 0
+    let fuzzy = quick_abbreviate(term, 1) != 0
+    let n = 0u64
+    for i in 0..term.len() {
+        let c = term[i]
+        if fuzzy && quick_space(c) { continue }
+        if fuzzy && n > 0 && out[n - 1] != 37 {
+            if n + 1 >= out.len() { out[0] = 0; return 0 }
+            out[n] = 37
+            n += 1
+        }
+        if n + 1 >= out.len() { out[0] = 0; return 0 }
+        out[n] = if c < 32 || c == 39 || c == 37 || c == 95 || c == 91 || c == 93 || c == 92 { 37 } else { c }
+        n += 1
+    }
+    out[n] = 0
+    if n > 0 { 1 } else { 0 }
+}
+
+// A flood of approximate matches must never exhaust the literal hit budget.
+@export("lx_quick_room")
+pub fn quick_room(count: i32, used: u64, bytes: u64) -> i32 {
+    if count >= 512 || used > 262144 || bytes > 262144 - used { 0 } else { 1 }
+}
+
+// Delay the index briefly, then start the slower full walk. Results and
+// previews use independent timers so moving the selection cancels only the
+// pending preview. Zero disables a timer.
+@export("lx_quick_delay")
+pub fn quick_delay(timer: i32, active: i32) -> i32 {
+    if active == 0 { return 0 }
+    if timer == 1 { return 70 }
+    if timer == 2 { return 60 }
+    if timer == 3 { return 480 }
+    if timer == 4 { return 110 }
+    0
+}
+
+// Once navigation starts, preserve the current order and the user's anchor.
+@export("lx_quick_anchor")
+pub fn quick_anchor(manual: i32, previous: i32, old_count: i32) -> i32 {
+    if manual != 0 && previous >= 0 && previous < old_count { previous } else { 0 }
+}
+
+@export("lx_quick_step")
+pub fn quick_step(key: u32, current: i32, count: i32) -> i32 {
+    if count <= 0 { return -1 }
+    let next = current.to_i64()
+    if key == 38 { next -= 1 }
+    else if key == 40 { next += 1 }
+    else if key == 33 { next -= 6 }
+    else if key == 34 { next += 6 }
+    if next < 0 { return 0 }
+    if next >= count.to_i64() { return count - 1 }
+    next.to_i32()
+}
+
+test "Quick path keeps explicit queries literal and checks the abbreviation budget" {
+    assert quick_abbreviate([97u16, 32, 98], 0) == 0
+    assert quick_abbreviate([97u16, 98, 99], 0) == 1
+    assert quick_abbreviate([97u16, 92, 98, 99], 0) == 0
+    assert quick_room(511, 262140, 4) == 1
+    assert quick_room(511, 262140, 5) == 0
+    assert quick_room(512, 0, 1) == 0
+}
+
+test "Quick path preserves navigation as search results arrive" {
+    assert quick_anchor(0, 3, 10) == 0
+    assert quick_anchor(1, 3, 10) == 3
+    assert quick_step(33, 2, 20) == 0
+    assert quick_step(34, 7, 10) == 9
+    assert quick_step(40, -1, 4) == 0
+    assert quick_delay(1, 0) == 0
+    assert quick_delay(1, 1) < quick_delay(3, 1)
+}
+
+test "Quick path escapes index patterns without allocating per folder" {
+    let out = Vec.filled<u16>(6, 0)
+    assert quick_filter([97u16, 39, 98], mut out) == 1
+    assert out[0] == 97 && out[1] == 37 && out[2] == 37 && out[3] == 98 && out[4] == 0
+    assert quick_filter([97u16, 98, 99, 100], mut out) == 0
+    assert out[0] == 0
 }

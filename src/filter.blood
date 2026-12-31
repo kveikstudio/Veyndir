@@ -53,3 +53,27 @@ pub fn match_size(bound: u64, larger: i32, bytes: u64, state: i32) -> i32 {
     if larger == 0 && state == 0 && bytes < bound - 1 { return 1 }
     0
 }
+
+fn query_prefix(text: [u16], prefix: [u8]) -> bool {
+    if text.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        let c = text[i]
+        let folded = if c >= 65 && c <= 90 { c + 32 } else { c }
+        if folded != prefix[i].to_u16() { return false }
+    }
+    true
+}
+
+// Classify the fixed ASCII operators once per edit or folder change.
+// Actual filename comparison still uses Windows' Unicode rules.
+@export("lx_filter_kind")
+pub fn filter_kind(text: [u16]) -> i32 {
+    if text.len() == 0 { return 0 }
+    if query_prefix(text, b"ext:") { return 1 }
+    if (text.len() == 7 && query_prefix(text,b":ordner")) ||
+       (text.len() == 8 && query_prefix(text,b":folders")) { return 2 }
+    if (text.len() == 8 && query_prefix(text,b":dateien")) ||
+       (text.len() == 6 && query_prefix(text,b":files")) { return 3 }
+    if query_prefix(text,b"tag:") { return 4 }
+    5
+}

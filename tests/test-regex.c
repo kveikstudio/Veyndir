@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
-#include "../native/search/regex.h"
+#include "regex.h"
 static int fail=0, tests=0;
 static void check(const WCHAR *p,const WCHAR *s,int expected){
     RxProgram *r=rxCompile(p);
@@ -14,7 +14,7 @@ static void check(const WCHAR *p,const WCHAR *s,int expected){
     if(got!=expected){wprintf(L"FAIL %ls tested %ls got %d exp %d\n",p,s,got,expected);fail++;}
     free(r);
 }
-int main(void){
+int lx_regex_checks(void){
     check(L"^IMG_\\d{4}\\.(jpg|png)$",L"img_2026.JPG",1);
     check(L"^IMG_\\d{4}\\.(jpg|png)$",L"IMG_202612.PNG",0);
     check(L"^IMG_\\d{4}\\.(jpg|png)$",L"IMG_2026.png",1);
@@ -56,13 +56,18 @@ int main(void){
     rxFilter(L"re:^abc$");if(rxInvalid||!rxLocal||!rxMatch(rxLocal,L"abc"))fail++;
     rxFilter(L"re:(");if(!rxInvalid||rxLocal)fail++;
     rxFilter(L"ext:pdf");if(rxInvalid||rxLocal)fail++;
+    // Exercise repeated queue stamp rollover on an input longer than a filename.
+    WCHAR longname[8193]; wmemset(longname,'a',8192);longname[8192]=0;
+    check(L"^(a?)*$",longname,1);
+    longname[8191]='!';
+    check(L"^(a?)*$",longname,0);
     LARGE_INTEGER start,stop,hz;QueryPerformanceFrequency(&hz);
     WCHAR bad[256];wmemset(bad,'a',253);bad[253]='!';bad[254]=0;
     rxFilter(L"re:^(a+)+$");
     QueryPerformanceCounter(&start);
     for(int i=0;i<10000;i++){if(rxMatch(rxLocal,bad))fail++;}
     QueryPerformanceCounter(&stop);
-    wprintf(L"%d tests, %d failures. Adversarial 10k x 254 chars %.2fms. Program %zu bytes.\n",tests,fail,1000.0*(stop.QuadPart-start.QuadPart)/hz.QuadPart,sizeof(RxProgram));
+    printf("%d tests, %d failures. Adversarial 10k x 254 chars %.2fms. Program %zu bytes.\n",tests,fail,1000.0*(stop.QuadPart-start.QuadPart)/hz.QuadPart,sizeof(RxProgram));
     rxFilter(L"");
     return fail?1:0;
 }

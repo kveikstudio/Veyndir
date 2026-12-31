@@ -1,0 +1,35 @@
+namespace veyndir
+
+test "address and filter preserve text editing and cycle focus" {
+    assert shortcut(117,0,0,0,0,0) == KEY_ADDRESS
+    assert shortcut(117,0,1,0,0,0) == KEY_FILTER
+    assert shortcut(117,0,2,0,0,0) == KEY_LIST
+    assert shortcut(13,0,1,0,0,0) == 6
+    assert shortcut(13,0,2,0,0,0) == KEY_FIRST
+    assert shortcut(67,1,2,0,0,0) == 0
+    assert shortcut(46,0,1,0,0,0) == 0
+    assert shortcut(65,1,1,0,0,1) == KEY_WAIT
+}
+
+test "modifier precedence, repeat and tab bounds" {
+    assert shortcut(84,7,0,0,0,0) == 53
+    assert shortcut(84,3,0,0,0,0) == 26
+    assert shortcut(32,3,0,0,0,0) == 72
+    assert shortcut(32,3,0,1,0,0) == KEY_CONSUME
+    assert shortcut(32,0,0,1,0,0) == KEY_CONSUME
+    assert shortcut(32,0,1,0,0,0) == 0
+    assert shortcut(57,1,0,0,0,0) == 1008
+    assert shortcut(48,1,0,0,0,0) == 0
+}
+
+test "search blocks mutations and preserves safe actions" {
+    assert toolbar_command(12,1) == 4
+    assert toolbar_command(12,0) == 47
+    assert toolbar_command(18,0) == 0
+    assert resolve_action(32,0,1) == 83
+    assert resolve_action(32,1,1) == -1
+    assert resolve_action(36,1,0) == -3
+    assert resolve_action(31,1,0) == -2
+    assert resolve_action(37,1,0) == 37
+    assert resolve_action(210,1,0) == -1
+}

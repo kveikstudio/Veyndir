@@ -20,8 +20,14 @@ typedef struct UndoStep
     BY_HANDLE_FILE_INFORMATION stamp;
 } UndoStep;
 
-static UndoStep *undoHistory[32];
-static int undoCount;
+// Opaque handles lent to Blood. Only the shell owns the allocations.
+static U undoHistory[32], undoCount;
+extern U lx_undo_push(U *,size_t,U *,U);
+extern int lx_undo_unchanged(int,const BY_HANDLE_FILE_INFORMATION *,const BY_HANDLE_FILE_INFORMATION *);
+extern int lx_undo_transfer(U,int,UINT);
+extern U lx_undo_apply(U,int *);
+_Static_assert(UN_RENAME == 0 && UN_MKDIR == 1 && UN_COPY == 2 && UN_MOVE == 3 && UN_BIN == 4, "Blood UndoKind");
+_Static_assert(sizeof(BY_HANDLE_FILE_INFORMATION) == 13*sizeof(DWORD) && DIR == 16 && LINK == 1024, "Blood UndoStamp");
 static int canUndo(void)
 {
     return undoCount != 0;
@@ -45,13 +51,8 @@ static void undoPush(UndoStep *batch)
 {
     if (!batch)
         return;
-    if (undoCount == ARRAYSIZE(undoHistory))
-    {
-        undoRelease(undoHistory[0]);
-        --undoCount;
-        memmove(undoHistory, undoHistory + 1, undoCount * sizeof(*undoHistory));
-    }
-    undoHistory[undoCount++] = batch;
+    U retired = lx_undo_push(undoHistory, ARRAYSIZE(undoHistory), &undoCount, (U)batch);
+    undoRelease((UndoStep *)retired);
     InvalidateRect(win, NULL, FALSE);
 }
 
@@ -69,14 +70,8 @@ static int undoStamp(const WCHAR *path, BY_HANDLE_FILE_INFORMATION *info)
 
 static int undoUnchanged(const UndoStep *s)
 {
-    BY_HANDLE_FILE_INFORMATION now, before = s->stamp;
-    if (!undoStamp(s->current, &now) || before.dwVolumeSerialNumber != now.dwVolumeSerialNumber ||
-        before.nFileIndexHigh != now.nFileIndexHigh || before.nFileIndexLow != now.nFileIndexLow ||
-        CompareFileTime(&before.ftCreationTime, &now.ftCreationTime) ||
-        ((before.dwFileAttributes ^ now.dwFileAttributes) & (DIR | LINK)))
-        return 0;
-    return s->kind != UN_COPY || (!CompareFileTime(&before.ftLastWriteTime, &now.ftLastWriteTime) &&
-                                  before.nFileSizeHigh == now.nFileSizeHigh && before.nFileSizeLow == now.nFileSizeLow);
+    BY_HANDLE_FILE_INFORMATION now;
+    return undoStamp(s->current,&now) && lx_undo_unchanged(s->kind,&s->stamp,&now);
 }
 
 static UndoStep *undoRecord(enum UndoKind kind, const WCHAR *from, const WCHAR *to, IShellItem *bin)
@@ -244,119 +239,133 @@ static int undoPerform(IFileOperation *op)
 }
 
 static int undoMissingCount;
+// The native transfer context owns COM references for one shell operation.
+// Blood plans and queues the transaction, then visits each completed sink.
+typedef struct
+{
+    ConflictPlan plan;
+    IFileOperation *op;
+    IShellItem *dest;
+    UndoSink **sinks;
+    UndoStep *batch;
+    enum UndoKind kind;
+    WCHAR **source;
+    UINT count;
+    int track;
+    BYTE *doneFlags;
+} UndoTransfer;
+
+int lx_undo_plan(U job)
+{
+    UndoTransfer *t = (UndoTransfer *)job;
+    if (!conflictBuild(&t->plan,t->source,t->count,t->kind == UN_MOVE))
+        return 0;
+    int choice = t->plan.countConflicts ? conflictChoose(&t->plan) : 1;
+    if (choice < 1)
+        return choice;
+    UndoStep guard = {.kind = UN_MOVE, .current = undoDestination(), .stamp = t->plan.destination};
+    return undoUnchanged(&guard) ? choice : 0;
+}
+
+int lx_undo_open(U job)
+{
+    UndoTransfer *t = (UndoTransfer *)job;
+    return SUCCEEDED(undoFileOp(&t->op,t->kind == UN_BIN)) &&
+           (t->kind == UN_BIN || SUCCEEDED(undoItem(undoDestination(),&t->dest)));
+}
+
+int lx_undo_collision(U job, UINT i)
+{
+    UndoTransfer *t = (UndoTransfer *)job;
+    return t->plan.entries[i].alternate != NULL;
+}
+
+int lx_undo_queue(U job, UINT i)
+{
+    UndoTransfer *t = (UndoTransfer *)job;
+    const WCHAR *renameTo = NULL;
+    if (t->kind != UN_BIN)
+    {
+        ConflictEntry *e = &t->plan.entries[i];
+        if (!conflictReady(e))
+            return 0;
+        renameTo = e->alternate;
+    }
+    IShellItem *item = NULL;
+    if (!t->source[i] || !(t->sinks[i] = undoSink()) || FAILED(undoItem(t->source[i],&item)))
+        return 0;
+    IFileOperationProgressSink *sink = &t->sinks[i]->iface;
+    HRESULT hr;
+    if (t->kind == UN_BIN)
+        hr = IFileOperation_DeleteItem(t->op,item,sink);
+    else if (t->kind == UN_COPY)
+        hr = IFileOperation_CopyItem(t->op,item,t->dest,renameTo,sink);
+    else
+        hr = IFileOperation_MoveItem(t->op,item,t->dest,renameTo,sink);
+    IShellItem_Release(item);
+    return SUCCEEDED(hr);
+}
+
+int lx_undo_perform(U job)
+{
+    return undoPerform(((UndoTransfer *)job)->op);
+}
+
+// 0 skipped or failed, 1 completed, -1 completed without an undo record.
+int lx_undo_collect(U job, UINT i)
+{
+    UndoTransfer *t = (UndoTransfer *)job;
+    UndoSink *sink = t->sinks[i];
+    if (!sink || !sink->completed)
+        return 0;
+    if (t->doneFlags)
+        t->doneFlags[i] = 1;
+    if (!t->track)
+        return 1;
+    UndoStep *record = NULL;
+    if (t->kind == UN_BIN)
+        record = undoRecord(t->kind,t->source[i],NULL,sink->result);
+    else
+    {
+        WCHAR *target = NULL;
+        if (SUCCEEDED(IShellItem_GetDisplayName(sink->result,SIGDN_FILESYSPATH,&target)))
+        {
+            if (lstrcmpW(t->source[i],target))
+                record = undoRecord(t->kind,t->source[i],target,NULL);
+            CoTaskMemFree(target);
+        }
+    }
+    if (!record)
+    {
+        undoMissingCount++;
+        return -1;
+    }
+    record->next = t->batch;
+    t->batch = record;
+    return 1;
+}
+
 // 1 complete, 2 partial or skipped, 0 failure, -1 cancelled in the preview.
 static int undoBatchDetailed(enum UndoKind kind, WCHAR **source, UINT countItems, int track, BYTE *doneFlags)
 {
     undoMissingCount = 0;
     if (doneFlags)
-        memset(doneFlags, 0, countItems);
-    ConflictPlan plan = {0};
-    IFileOperation *op = NULL;
-    IShellItem *dest = NULL;
-    UndoSink **sinks = calloc(countItems, sizeof *sinks);
-    UndoStep *batch = NULL;
-    UINT done = 0;
-    int success = 0, choice = 1;
-    UINT skipped = 0;
-    if (kind != UN_BIN)
-    {
-        if (!conflictBuild(&plan, source, countItems, kind == UN_MOVE))
-            goto end;
-        if (plan.countConflicts)
-        {
-            choice = conflictChoose(&plan);
-            if (choice < 1)
-                goto end;
-        }
-        UndoStep targetGuard = {.kind = UN_MOVE, .current = undoDestination(), .stamp = plan.destination};
-        if (!undoUnchanged(&targetGuard))
-            goto end;
-    }
-    if (!sinks || !countItems || FAILED(undoFileOp(&op, kind == UN_BIN)))
-        goto end;
-    if (kind != UN_BIN && FAILED(undoItem(undoDestination(), &dest)))
-        goto end;
-    for (UINT k = 0; k < countItems; k++)
-    {
-        const WCHAR *renameTo = NULL;
-        if (kind != UN_BIN)
-        {
-            ConflictEntry *e = plan.entries + k;
-            if (e->alternate && choice == 2)
-            {
-                skipped++;
-                continue;
-            }
-            if (!conflictReady(e))
-                goto end;
-            renameTo = e->alternate;
-        }
-        IShellItem *item = NULL;
-        if (!source[k] || !(sinks[k] = undoSink()) || FAILED(undoItem(source[k], &item)))
-            goto end;
-        IFileOperationProgressSink *sink = &sinks[k]->iface;
-        HRESULT hr;
-        if (kind == UN_BIN)
-            hr = IFileOperation_DeleteItem(op, item, sink);
-        else if (kind == UN_COPY)
-            hr = IFileOperation_CopyItem(op, item, dest, renameTo, sink);
-        else
-            hr = IFileOperation_MoveItem(op, item, dest, renameTo, sink);
-        IShellItem_Release(item);
-        if (FAILED(hr))
-            goto end;
-    }
-    success = skipped == countItems || undoPerform(op);
-    for (UINT k = 0; k < countItems; k++)
-    {
-        UndoSink *s = sinks[k];
-        if (!s || !s->completed)
-            continue;
-        if (doneFlags)
-            doneFlags[k] = 1;
-        done++;
-        if (!track)
-            continue;
-        UndoStep *r = NULL;
-        if (kind == UN_BIN)
-            r = undoRecord(kind, source[k], NULL, s->result);
-        else
-        {
-            WCHAR *target = NULL;
-            if (SUCCEEDED(IShellItem_GetDisplayName(s->result, SIGDN_FILESYSPATH, &target)))
-            {
-                if (lstrcmpW(source[k], target))
-                    r = undoRecord(kind, source[k], target, NULL);
-                CoTaskMemFree(target);
-            }
-        }
-        if (r)
-        {
-            r->next = batch;
-            batch = r;
-        }
-        else
-            undoMissingCount++;
-    }
-    undoPush(batch);
-end:
-    if (op)
-        IFileOperation_Release(op);
-    if (dest)
-        IShellItem_Release(dest);
-    if (sinks)
-    {
-        for (UINT i = 0; i < countItems; i++)
-            if (sinks[i])
-                uRelease(&sinks[i]->iface);
-        free(sinks);
-    }
-    conflictFree(&plan);
-    if (choice < 1)
-        return choice;
-    if (success && done == countItems && !undoMissingCount)
-        return 1;
-    return done || (skipped && success) ? 2 : 0;
+        memset(doneFlags,0,countItems);
+    UndoTransfer t = {.kind=kind,.source=source,.count=countItems,.track=track,.doneFlags=doneFlags};
+    if (!countItems || !source || !(t.sinks = calloc(countItems,sizeof *t.sinks)))
+        return 0;
+    int result = lx_undo_transfer((U)&t,kind,countItems);
+    undoPush(t.batch);
+    if (t.op)
+        IFileOperation_Release(t.op);
+    if (t.dest)
+        IShellItem_Release(t.dest);
+    for (UINT i=0; i<countItems; i++)
+        if (t.sinks[i])
+            uRelease(&t.sinks[i]->iface);
+    free(t.sinks);
+    conflictFree(&t.plan);
+    return result;
 }
 
 static int undoBatch(enum UndoKind kind, WCHAR **source, UINT countItems, int track)
@@ -514,19 +523,44 @@ end:
     return ok;
 }
 
-static int undoOne(UndoStep *s)
+U lx_undo_next(U handle) { return (U)((UndoStep *)handle)->next; }
+int lx_undo_folder(U handle) { return !!(((UndoStep *)handle)->stamp.dwFileAttributes & DIR); }
+int lx_undo_kind(U handle) { return ((UndoStep *)handle)->kind; }
+int lx_undo_check(U handle) { return undoUnchanged((UndoStep *)handle); }
+int lx_undo_restore(U handle) { return undoRestore((UndoStep *)handle); }
+int lx_undo_empty(U handle) { return RemoveDirectoryW(((UndoStep *)handle)->current); }
+int lx_undo_recycle(U handle) { return undoBatch(UN_BIN,&((UndoStep *)handle)->current,1,0); }
+int lx_undo_move(U handle)
 {
-    if (s->kind == UN_BIN)
-        return undoRestore(s);
-    if (!undoUnchanged(s))
-        return 0;
-    if (s->kind == UN_MKDIR)
-        return RemoveDirectoryW(s->current);
-    if (s->kind == UN_COPY)
-        return undoBatch(UN_BIN, &s->current, 1, 0);
-    if (MoveFileExW(s->current, s->original, 0))
+    UndoStep *s = (UndoStep *)handle;
+    if (MoveFileExW(s->current,s->original,0))
         return 1;
-    return s->kind == UN_MOVE && GetLastError() == ERROR_NOT_SAME_DEVICE && undoRestore(s);
+    return GetLastError() == ERROR_NOT_SAME_DEVICE ? -1 : 0;
+}
+
+U lx_undo_consume(U handle)
+{
+    UndoStep *s = (UndoStep *)handle, *next = s->next;
+    s->next = NULL;
+    undoRelease(s);
+    return (U)next;
+}
+
+int lx_undo_confirm(U handle, UINT n, UINT folders)
+{
+    const UndoStep *s = (UndoStep *)handle;
+    WCHAR msg[1024];
+    const WCHAR *op[] = {UI(146),UI(147),UI(148),UI(149),UI(150)};
+    fmt(msg, UI(151), op[s->kind], n, n == 1 ? L"" : pluralSuffix(),
+        s->current ? s->current : s->original,
+        s->kind == UN_COPY ? (folders ? UI(152) : UI(153)) : L"");
+    return MessageBoxW(win,msg,UI(154),
+                       MB_YESNO | MB_ICONQUESTION | (s->kind == UN_COPY ? MB_DEFBUTTON2 : 0)) == IDYES;
+}
+
+int lx_undo_discard(void)
+{
+    return MessageBoxW(win,UI(155),L"Veyndir",MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
 }
 
 static void undoLast(void)
@@ -535,50 +569,16 @@ static void undoLast(void)
         return;
     if (!canUndo())
     {
-        SetWindowTextW(status, UI(145));
+        SetWindowTextW(status,UI(145));
         return;
     }
     busy = 1;
-    UndoStep **top = undoHistory + undoCount - 1;
-    int n = 0, folders = 0;
-    for (UndoStep *s = *top; s; s = s->next)
-    {
-        n++;
-        if (s->stamp.dwFileAttributes & DIR)
-            folders++;
-    }
-    WCHAR msg[1024];
-    const WCHAR *op[] = {UI(146), UI(147), UI(148), UI(149),
-                         UI(150)};
-    fmt(msg, UI(151), op[(*top)->kind], n, n == 1 ? L"" : pluralSuffix(),
-        (*top)->current ? (*top)->current : (*top)->original,
-        (*top)->kind == UN_COPY
-            ? (folders
-                   ? UI(152)
-                   : UI(153))
-            : L"");
-    if (MessageBoxW(win, msg, UI(154),
-                    MB_YESNO | MB_ICONQUESTION | ((*top)->kind == UN_COPY ? MB_DEFBUTTON2 : 0)) == IDYES)
-    {
-        while (*top)
-        {
-            UndoStep *s = *top;
-            if (!undoOne(s))
-                break;
-            *top = s->next;
-            s->next = NULL;
-            undoRelease(s);
-        }
-        if (!*top)
-            undoCount--;
-        else if (MessageBoxW(win,
-                             UI(155),
-                             L"Veyndir", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES)
-        {
-            undoRelease(*top);
-            undoCount--;
-        }
+    U *top = &undoHistory[undoCount - 1];
+    int refresh = 0;
+    *top = lx_undo_apply(*top,&refresh);
+    if (!*top)
+        undoCount--;
+    if (refresh)
         post(4);
-    }
     busy = 0;
 }

@@ -1,0 +1,112 @@
+namespace veyndir
+
+// Positive results enter the normal tab command loop. Zero lets Windows
+// process the key. Negative results affect only the current native control.
+const KEY_CONSUME: i32 = -1
+const KEY_ADDRESS: i32 = -2
+const KEY_FILTER: i32 = -3
+const KEY_LIST: i32 = -4
+const KEY_RESET: i32 = -5
+const KEY_FIRST: i32 = -6
+const KEY_SELECT_TEXT: i32 = -7
+const KEY_SELECT_ROWS: i32 = -8
+const KEY_WAIT: i32 = -9
+
+const TOOLBAR: [i32; 18] = [20, 21, 1, 2, 3, 4, 30, 51, 52, 53, 55, 58, 47, 46, 48, 50, 70, 72]
+
+@export("lx_toolbar")
+pub fn toolbar_command(button: u32, searching: i32) -> i32 {
+    if button >= 18 { return 0 }
+    if button == 12 && searching != 0 { return 4 }
+    TOOLBAR[button.to_u64()]
+}
+
+// Use Win32 virtual key codes. Focus 1 is the address field, 2 is the
+// filter. Respect editing shortcuts and suppress repeats only for Space.
+@export("lx_shortcut")
+pub fn shortcut(key: i32, modifiers: i32, focus: i32, repeated: i32, searching: i32, loading: i32) -> i32 {
+    let ctrl = (modifiers & 1) != 0
+    let shift = (modifiers & 2) != 0
+    let alt = (modifiers & 4) != 0
+    if ctrl {
+        if key == 80 { return 70 } // P
+        if key == 32 {
+            if repeated != 0 { return KEY_CONSUME }
+            return if shift { 72 } else { 71 }
+        }
+        if key == 71 { return 50 } // G
+        if key == 84 && alt { return 53 }
+        if key == 84 && shift { return 26 }
+        if key >= 49 && key <= 57 { return 1000 + key - 49 }
+        if key == 9 && shift { return 27 }
+        if key == 70 && shift { return 47 }
+        if key == 78 && !shift { return 49 }
+    }
+    if key == 120 { return 80 } // F9
+    if key == 119 { return 81 }
+    if key == 118 { return 82 }
+    if ctrl && key == 113 { return 83 }
+    if ctrl && alt && key == 70 { return 84 }
+    if key == 114 { return KEY_FILTER }
+    if key == 117 {
+        if focus == 1 { return KEY_FILTER }
+        if focus == 2 { return KEY_LIST }
+        return KEY_ADDRESS
+    }
+    if ctrl {
+        if key == 76 { return KEY_ADDRESS }
+        if key == 70 { return KEY_FILTER }
+        if key == 84 { return 20 }
+        if key == 87 { return 21 }
+        if key == 9 { return 23 }
+        if key == 68 { return 46 }
+    }
+    if alt {
+        if key == 37 { return 1 }
+        if key == 39 { return 2 }
+        if key == 38 { return 3 }
+    }
+    if key == 116 { return 4 }
+    if key == 112 { return 48 }
+    if key == 27 { return if searching != 0 { 4 } else { KEY_RESET } }
+    if ctrl && key == 65 {
+        if loading != 0 { return KEY_WAIT }
+        return if focus == 0 { KEY_SELECT_ROWS } else { KEY_SELECT_TEXT }
+    }
+    if focus != 0 {
+        if key == 13 { return if focus == 1 { 6 } else { KEY_FIRST } }
+        return 0
+    }
+    if key == 32 { return if repeated != 0 { KEY_CONSUME } else { 51 } }
+    if ctrl && key == 90 { return 52 }
+    if key == 13 {
+        if alt { return 38 }
+        return if ctrl { 22 } else { 5 }
+    }
+    if key == 8 { return 3 }
+    if key == 113 { return 32 }
+    if key == 46 { return 36 }
+    if ctrl {
+        if key == 67 { return if shift { 37 } else { 33 } }
+        if key == 88 { return 34 }
+        if key == 86 { return 35 }
+        if key == 78 && shift { return 30 }
+        if key == 72 { return 24 }
+    }
+    0
+}
+
+// Resolve selection-dependent actions and guard recursive search results.
+// A negative code is a local notification or a reveal in Explorer.
+@export("lx_resolve_action")
+pub fn resolve_action(code: i32, searching: i32, multiple: i32) -> i32 {
+    let action = if code == 32 && multiple != 0 { 83 } else { code }
+    if searching == 0 { return action }
+    if (action >= 80 && action <= 84) || action == 210 { return -1 }
+    if action == 31 || action == 39 { return -2 }
+    if action == 37 || action == 46 || action == 48 || action == 49 ||
+       (action >= 51 && action <= 53) || (action >= 57 && action <= 61) ||
+       (action >= 70 && action <= 72) || (action >= 85 && action <= 98) ||
+       (action >= 200 && action <= 256) { return action }
+    -3
+}

@@ -4,56 +4,12 @@
 #include <oledb.h>
 #include <msdasc.h>
 
-// Keep short and explicit paths literal. For abbreviations, a token must fit
-// inside one component. The rightmost token always describes the actual folder.
-static int qAbbrevAllowed(const WCHAR *s)
+// Blood builds a bounded LIKE operand. The callback validates every decoded
+// path and checks that the Windows index still points to a directory.
+extern int lx_quick_filter(const WCHAR *,size_t,WCHAR *,size_t);
+int lx_quick_equal(WCHAR a,WCHAR b)
 {
-    int letters = 0;
-    for (; *s; s++) {
-        if (*s == L'\\' || *s == L'/' || *s == L':') return 0;
-        if (*s != L' ' && *s != L'\t') letters++;
-    }
-    return letters >= 3;
-}
-static int qSameLetter(WCHAR a, WCHAR b)
-{
-    if (a == b) return 1;
-    if (a < 128 && b < 128)
-        return (a | 32) == (b | 32) && (a | 32) >= 'a' && (a | 32) <= 'z';
-    return CompareStringOrdinal(&a, 1, &b, 1, TRUE) == CSTR_EQUAL;
-}
-static int qAbbrevRank(const WCHAR *path, const WCHAR *term)
-{
-    if (!qAbbrevAllowed(term)) return -1;
-    const WCHAR *end = path + wcslen(path), *t = term + wcslen(term);
-    int score = 10, last = 1;
-    while (t > term) {
-        while (t > term && (t[-1] == L' ' || t[-1] == L'\t')) t--;
-        if (t == term) break;
-        const WCHAR *stop = t;
-        while (t > term && t[-1] != L' ' && t[-1] != L'\t') t--;
-        for (;;) {
-            const WCHAR *p = end, *k = stop, *tail = NULL;
-            while (p > path && p[-1] != L'\\' && k > t) {
-                --p;
-                if (qSameLetter(*p, k[-1])) {
-                    if (!tail) tail = p + 1;
-                    --k;
-                }
-            }
-            if (k == t) {
-                score += (int)((tail - p) - (stop - t));
-                if (p > path && !wcschr(L"\\ -_.", p[-1])) score += 12;
-                end = p;
-                last = 0;
-                break;
-            }
-            if (last || p == path) return -1;
-            end = p - 1;
-            score += 2;
-        }
-    }
-    return score;
+    return CompareStringOrdinal(&a,1,&b,1,TRUE)==CSTR_EQUAL;
 }
 
 #define LX_OLE_IID(n) {(n), 0x2a1c, 0x11ce, {0xad, 0xe5, 0, 0xaa, 0, 0x44, 0x77, 0x3d}}
@@ -69,16 +25,8 @@ static int indexFolders(const WCHAR *query, void *ctx, int (*accept)(void *, con
     // Let Windows Search prefilter short abbreviations too. Validate all
     // candidates against the decoded path before requesting their metadata.
     WCHAR filterText[512], sql[800];
-    size_t n = 0;
-    int fuzzy = wcslen(query) <= 24 && qAbbrevAllowed(query);
-    for (size_t i = 0; query[i] && n < ARRAYSIZE(filterText) - 1; i++)
-    {
-        WCHAR c = query[i];
-        if (fuzzy && (c == L' ' || c == L'\t')) continue;
-        if (fuzzy && n && filterText[n-1] != L'%') filterText[n++] = L'%';
-        filterText[n++] = (c < 32 || wcschr(L"'%_[]\\", c)) ? L'%' : c;
-    }
-    filterText[n] = 0;
+    if (!lx_quick_filter(query,wcslen(query),filterText,ARRAYSIZE(filterText)))
+        return 0;
     // Display paths can be localized, including their parent folders. The URL
     // is the file-system identity; convert it before matching and opening.
     StringCchPrintfW(sql, ARRAYSIZE(sql),
@@ -155,11 +103,7 @@ static int indexFolders(const WCHAR *query, void *ctx, int (*accept)(void *, con
             DWORD length = ARRAYSIZE(row->path);
             if (_wcsnicmp(row->url, L"file:", 5) || FAILED(PathCreateFromUrlW(row->url, path, &length, 0)))
                 continue;
-            if (length < 3 || path[1] != ':' || path[2] != '\\' ||
-                (!StrStrIW(path, query) && (!fuzzy || qAbbrevRank(path, query) < 0)))
-                continue;
-            DWORD attrs = GetFileAttributesW(path);
-            if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+            if (length < 3 || path[1] != ':' || path[2] != '\\')
                 continue;
             total++;
             if (!accept(ctx, path))

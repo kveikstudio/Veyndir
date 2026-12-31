@@ -1,0 +1,354 @@
+namespace veyndir
+
+@repr(C) @derive(Copy)
+struct RxOp { kind: u16 = 0, next: u16 = 0, other: u16 = 0, value: u32 = 0 }
+@repr(C) @derive(Copy)
+struct RxRange { lo: u32, hi: u32, mask: u32 }
+@repr(C)
+struct RxProgram {
+    ops: [RxOp; 384]
+    ranges: [RxRange; 192]
+    count: i32
+    start: i32
+}
+
+
+// Thompson NFA. State zero accepts. GROUP exists only during compilation.
+priv const RX_LITERAL: u16 = 1
+priv const RX_ANY: u16 = 2
+priv const RX_START: u16 = 3
+priv const RX_END: u16 = 4
+priv const RX_SET: u16 = 5
+priv const RX_NEGSET: u16 = 6
+priv const RX_FORK: u16 = 7
+priv const RX_GROUP: u16 = 8
+priv const RX_BOUNDARY: u16 = 9
+priv const RX_NONBOUNDARY: u16 = 10
+priv const RX_INF: u16 = 65535
+priv const RX_WORD: u32 = 4
+priv const RX_SPACE: u32 = 2
+priv const RX_DIGIT: u32 = 1
+
+// Only non-ASCII folding and character classification need Windows.
+extern service RxUnicode {
+    fn fold(c: u32) -> u32 = "lx_rx_fold"
+    fn flags(c: u32) -> u32 = "lx_rx_flags"
+}
+
+fn rx_read(text: [u16], mut pos: u64) -> u32 {
+    if pos >= text.len() { return 0 }
+    let high = text[pos].to_u32()
+    pos += 1
+    if high >= 55296 && high <= 56319 && pos < text.len() {
+        let low = text[pos].to_u32()
+        if low >= 56320 && low <= 57343 {
+            pos += 1
+            return 65536 + (high - 55296) * 1024 + (low - 56320)
+        }
+    }
+    high
+}
+
+fn rx_fold(c: u32) -> u32 needs { RxUnicode } {
+    if c < 128 { return if c >= 65 && c <= 90 { c + 32 } else { c } }
+    RxUnicode.fold(c)
+}
+
+fn rx_flags(c: u32) -> u32 needs { RxUnicode } {
+    if c >= 128 { return RxUnicode.flags(c) }
+    if c >= 48 && c <= 57 { return RX_WORD | RX_DIGIT }
+    if (c >= 97 && c <= 122) || c == 95 { return RX_WORD }
+    if c == 32 || (c >= 9 && c <= 13) { return RX_SPACE }
+    0
+}
+
+// Parse on the stack, only when a new re: query is entered. Branches
+// and sequences are linked by index in reverse order for tail compilation.
+@derive(Copy)
+struct RxNode {
+    op: RxOp = RxOp {}
+    min_count: u16 = 1
+    max_count: u16 = 1
+    prev: u16 = 0
+}
+struct RxParser {
+    nodes: [RxNode; 384] = [RxNode {}; 384]
+    used: u64 = 0
+    ranges: u64 = 0
+    pos: u64 = 0
+    work: u32 = 0
+    bad: bool = false
+}
+
+fn rx_peek(text: [u16], i: u64) -> u16 {
+    if i < text.len() { text[i] } else { 0 }
+}
+
+fn rx_range(mut s: RxParser, text: [u16]) -> RxRange needs { RxUnicode } {
+    let c = rx_read(text, mut s.pos)
+    let mask = 0u32
+    if c == 92 {
+        c = rx_read(text, mut s.pos)
+        if c == 100 || c == 68 { mask = RX_DIGIT }
+        else if c == 119 || c == 87 { mask = RX_WORD }
+        else if c == 115 || c == 83 { mask = RX_SPACE }
+        else if c == 0 || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) { s.bad = true }
+        if mask != 0 && c < 97 { mask |= 8 }
+    }
+    c = rx_fold(c)
+    RxRange { lo: c, hi: c, mask }
+}
+
+fn rx_number(mut s: RxParser, text: [u16]) -> u16 {
+    let start = s.pos
+    let n = 0u16
+    while s.pos < text.len() {
+        let c = text[s.pos]
+        if c < 48 || c > 57 { break }
+        n = n * 10 + (c - 48)
+        s.pos += 1
+        if n >= 384 { s.bad = true; return 0 }
+    }
+    if start == s.pos { s.bad = true }
+    n
+}
+
+fn rx_parse(mut s: RxParser, mut p: RxProgram, text: [u16], depth: u32) -> u16 needs { RxUnicode } {
+    if depth > 24 { s.bad = true; return 0 }
+    let branches = 0u16
+    let last = 0u16
+    while !s.bad && s.pos < text.len() && text[s.pos] != 41 {
+        if s.used + 1 >= 384 { s.bad = true; return 0 }
+        let c = text[s.pos]
+        if c == 124 {
+            if last == 0 { s.bad = true; return 0 }
+            s.nodes[last.to_u64()].op.other = branches
+            branches = last
+            last = 0
+            s.pos += 1
+            continue
+        }
+        s.used += 1
+        let id = s.used
+        let a = RxNode { prev: last }
+        last = id.to_u16()
+        if c == 40 {
+            s.pos += 1
+            if rx_peek(text, s.pos) == 63 && rx_peek(text, s.pos + 1) == 58 { s.pos += 2 }
+            a.op.kind = RX_GROUP
+            a.op.value = rx_parse(mut s, mut p, text, depth + 1).to_u32()
+            if rx_peek(text, s.pos) != 41 { s.bad = true; return 0 }
+            s.pos += 1
+        } else if c == 46 || c == 94 || c == 36 {
+            s.pos += 1
+            a.op.kind = if c == 46 { RX_ANY } else if c == 94 { RX_START } else { RX_END }
+        } else if c == 92 && (rx_peek(text, s.pos + 1) == 98 || rx_peek(text, s.pos + 1) == 66) {
+            a.op.kind = if text[s.pos + 1] == 98 { RX_BOUNDARY } else { RX_NONBOUNDARY }
+            s.pos += 2
+        } else if c == 91 {
+            s.pos += 1
+            a.op.kind = RX_SET
+            if rx_peek(text, s.pos) == 94 { s.pos += 1; a.op.kind = RX_NEGSET }
+            a.op.value = s.ranges.to_u32()
+            while !s.bad && s.pos < text.len() && text[s.pos] != 93 {
+                if s.ranges == 192 { s.bad = true; return 0 }
+                let r = rx_range(mut s, text)
+                if rx_peek(text, s.pos) == 45 && s.pos + 1 < text.len() && text[s.pos + 1] != 93 {
+                    s.pos += 1
+                    let end = rx_range(mut s, text)
+                    if r.mask != 0 || end.mask != 0 || end.lo < r.lo { s.bad = true; return 0 }
+                    r.hi = end.lo
+                }
+                p.ranges[s.ranges] = r
+                s.ranges += 1
+            }
+            if rx_peek(text, s.pos) != 93 || s.ranges == a.op.value.to_u64() { s.bad = true; return 0 }
+            s.pos += 1
+            a.op.next = s.ranges.to_u16()
+        } else {
+            if c == 42 || c == 43 || c == 63 || c == 123 || c == 125 || c == 93 { s.bad = true; return 0 }
+            let r = rx_range(mut s, text)
+            if r.mask != 0 {
+                if s.ranges == 192 { s.bad = true; return 0 }
+                a.op.kind = RX_SET
+                a.op.value = s.ranges.to_u32()
+                p.ranges[s.ranges] = r
+                s.ranges += 1
+                a.op.next = s.ranges.to_u16()
+            } else {
+                a.op.kind = RX_LITERAL
+                a.op.value = r.lo
+            }
+        }
+        c = rx_peek(text, s.pos)
+        if c == 63 || c == 42 || c == 43 || c == 123 {
+            if a.op.kind == RX_START || a.op.kind == RX_END || a.op.kind >= RX_BOUNDARY { s.bad = true; return 0 }
+            s.pos += 1
+            if c == 123 {
+                a.min_count = rx_number(mut s, text)
+                a.max_count = a.min_count
+                if rx_peek(text, s.pos) == 44 {
+                    s.pos += 1
+                    a.max_count = if rx_peek(text, s.pos) == 125 { RX_INF } else { rx_number(mut s, text) }
+                }
+                if rx_peek(text, s.pos) != 125 || a.max_count < a.min_count { s.bad = true; return 0 }
+                s.pos += 1
+            } else {
+                a.min_count = if c == 43 { 1 } else { 0 }
+                a.max_count = if c == 63 { 1 } else { RX_INF }
+            }
+            // Greediness has no effect on a yes/no result.
+            if rx_peek(text, s.pos) == 63 { s.pos += 1 }
+        }
+        s.nodes[id] = a
+    }
+    if last == 0 { s.bad = true }
+    s.nodes[last.to_u64()].op.other = branches
+    last
+}
+
+fn rx_emit(mut s: RxParser, mut p: RxProgram, op: RxOp) -> u16 {
+    if p.count >= 384 { s.bad = true; return 0 }
+    let id = p.count
+    p.count += 1
+    p.ops[id.to_u64()] = op
+    id.to_u16()
+}
+
+fn rx_atom(mut s: RxParser, mut p: RxProgram, a: RxNode, tail: u16) -> u16 {
+    s.work += 1
+    if s.bad || s.work > 4096 { s.bad = true; return 0 }
+    if a.op.kind == RX_GROUP { return rx_sequence(mut s, mut p, a.op.value.to_u16(), tail) }
+    let op = a.op
+    op.other = op.next
+    op.next = tail
+    rx_emit(mut s, mut p, op)
+}
+
+fn rx_fork(mut s: RxParser, mut p: RxProgram, left: u16, right: u16) -> u16 {
+    rx_emit(mut s, mut p, RxOp { kind: RX_FORK, next: left, other: right })
+}
+
+fn rx_sequence(mut s: RxParser, mut p: RxProgram, last: u16, tail: u16) -> u16 {
+    let result = RX_INF
+    let branch = last
+    while branch != 0 && !s.bad {
+        let next = tail
+        let id = branch
+        while id != 0 && !s.bad {
+            let a = s.nodes[id.to_u64()]
+            let required = a.min_count
+            if a.max_count == RX_INF {
+                let split = rx_fork(mut s, mut p, 0, next)
+                let repeat = rx_atom(mut s, mut p, a, split)
+                if s.bad { return 0 }
+                p.ops[split.to_u64()].next = repeat
+                next = if required > 0 { repeat } else { split }
+                if required > 0 { required -= 1 }
+            } else {
+                let n = a.max_count
+                while n > required && !s.bad {
+                    let optional = rx_atom(mut s, mut p, a, next)
+                    next = rx_fork(mut s, mut p, optional, next)
+                    n -= 1
+                }
+            }
+            while required > 0 && !s.bad {
+                next = rx_atom(mut s, mut p, a, next)
+                required -= 1
+            }
+            id = a.prev
+        }
+        result = if result == RX_INF { next } else { rx_fork(mut s, mut p, next, result) }
+        branch = s.nodes[branch.to_u64()].op.other
+    }
+    result
+}
+
+@export("lx_rx_compile")
+pub fn rx_compile(mut p: RxProgram, text: [u16]) -> i32 needs { RxUnicode } {
+    let s = RxParser {}
+    p.count = 1
+    p.ops[0] = RxOp {}
+    let root = rx_parse(mut s, mut p, text, 0)
+    if s.bad || s.pos != text.len() { return 0 }
+    let start = rx_sequence(mut s, mut p, root, 0)
+    if s.bad || start >= 384 { return 0 }
+    p.start = start.to_i32()
+    1
+}
+
+struct RxQueue {
+    ids: [u16; 384] = [0u16; 384]
+    seen: [u8; 384] = [0u8; 384]
+    count: u64 = 0
+    stamp: u8 = 1
+}
+
+// Deduplication bounds the work per input symbol even for cyclic patterns.
+@inline(always)
+fn rx_add(mut q: RxQueue, id: u16) {
+    let i = id.to_u64()
+    if q.seen[i] != q.stamp {
+        q.seen[i] = q.stamp
+        q.ids[q.count] = id
+        q.count += 1
+    }
+}
+
+fn rx_in_set(p: RxProgram, op: RxOp, c: u32, flags: u32) -> bool {
+    for j in op.value.to_u64()..op.other.to_u64() {
+        let r = p.ranges[j]
+        if r.mask != 0 {
+            if ((flags & r.mask) != 0) != ((r.mask & 8) != 0) { return true }
+        } else if c >= r.lo && c <= r.hi { return true }
+    }
+    false
+}
+
+@export("lx_rx_match")
+pub fn rx_match(p: RxProgram, text: [u16]) -> i32 needs { RxUnicode } {
+    let queues = [RxQueue {}, RxQueue {}]
+    let cur = 0u64
+    let pos = 0u64
+    let prev = 0u32
+    let first = true
+    let start = p.start.to_u16()
+    while true {
+        let c = rx_fold(rx_read(text, mut pos))
+        let flags = rx_flags(c)
+        let next = 1u64 - cur
+        rx_add(mut queues[cur], start)
+        let i = 0u64
+        while i < queues[cur].count {
+            let op = p.ops[queues[cur].ids[i].to_u64()]
+            i += 1
+            let k = op.kind
+            if k == 0 { return 1 }
+            if k == RX_FORK {
+                rx_add(mut queues[cur], op.next)
+                rx_add(mut queues[cur], op.other)
+            } else if k == RX_START || k == RX_END {
+                if (k == RX_START && first) || (k == RX_END && c == 0) { rx_add(mut queues[cur], op.next) }
+            } else if k == RX_BOUNDARY || k == RX_NONBOUNDARY {
+                if (((prev ^ flags) & RX_WORD) != 0) == (k == RX_BOUNDARY) { rx_add(mut queues[cur], op.next) }
+            } else if c != 0 {
+                let ok = k == RX_ANY || (k == RX_LITERAL && op.value == c) ||
+                    ((k == RX_SET || k == RX_NEGSET) && (rx_in_set(p, op, c, flags) == (k == RX_SET)))
+                if ok { rx_add(mut queues[next], op.next) }
+            }
+        }
+        if c == 0 { return 0 }
+        prev = flags
+        first = false
+        // A new stamp clears the queue logically in O(1). Even the longest
+        // normal 255-unit filename never needs a full reset of either queue.
+        if queues[cur].stamp == 255 {
+            queues[cur].seen = [0u8; 384]
+            queues[cur].stamp = 1
+        } else { queues[cur].stamp += 1 }
+        queues[cur].count = 0
+        cur = next
+    }
+    0
+}
