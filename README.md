@@ -35,44 +35,7 @@ Language follows Windows automatically, with English as fallback. Choose **Deuts
 | Use tabs | Ctrl+T / W / Shift+T | New, close or reopen. Optional session restore saves up to 32 tabs. |
 | Navigate | Ctrl+L, Alt+← / → / ↑ | Edit path, back, forward or up. Drag folders to the sidebar or use Ctrl+D to pin up to ten. |
 | Find files | Ctrl+F, Ctrl+Shift+F | Filter here or search below. Try `ext:pdf`, `:folders`, `:files`, `>100MB`. Recursive search returns up to 4,096 matches. Ctrl+H toggles hidden entries. |
-| Match a pattern | Ctrl+F, then `re:^IMG_\d{4}\.(jpg\|png)<p align="center"><img src="Veyndir.png" width="104" alt="Veyndir folder icon"></p>
-
-# Veyndir
-
-A small, keyboard-friendly Windows 11 x64 file manager by Kveik Studio. Jump straight to a folder, see where the space went and gather files from several tabs before deciding where to put them.
-
-[Download the unsigned ZIP](https://github.com/kveikstudio/Veyndir/releases/latest) · [Deutsches Handbuch](docs/Handbuch.md) · [Builds](https://github.com/kveikstudio/Veyndir/actions/workflows/windows.yml) · [Report a bug](https://github.com/kveikstudio/Veyndir/issues)
-
-![Midnight theme with violet accents, color tags and folder sizes](docs/screenshots/Midnight.png)
-
-## First launch
-
-1. Download the Windows x64 ZIP and matching `.sha256` file from the same release. The app is **unsigned**. Windows may show an unknown-publisher warning. Check the source and verify the checksum before running it. A matching checksum checks file integrity only.
-2. Extract the entire ZIP into a stable, user-writable folder. Keep `tools` next to `Veyndir.exe` for text search. Run the EXE as a normal user.
-3. Try the three-step tour. Type a few letters, press Enter, then try **Ctrl+Space** on the sample file. Pick an appearance and finish, or skip the tour. Reopen it from **… → Getting started**.
-
-```powershell
-Get-FileHash .\Veyndir-0.9.0-windows-x64-unsigned.zip -Algorithm SHA256
-Get-Content .\Veyndir-0.9.0-windows-x64-unsigned.zip.sha256
-```
-
-| Find a folder | Try the shelf | Choose a theme |
-| --- | --- | --- |
-| ![Folder picker](docs/screenshots/Tour.png) | ![Practice shelf](docs/screenshots/Shelf.png) | ![Appearance and optional Win+E](docs/screenshots/Theme.png) |
-
-**… → Settings** offers Windows, Light, Dark, Paper, Midnight and Pure black appearance. Choose an accent preset, the Windows accent or a custom color. The Windows setting follows the app color preference. System dialogs, shell menus and some native controls use Windows colors. Media previews have a dark background.
-
-Language follows Windows automatically, with English as fallback. Choose **Deutsch, English, Español, Français, Italiano, Português (Brasil), 简体中文 or 日本語** in Settings → Language and reopen the app. Existing windows and the tray helper keep their current language until restarted.
-
-## What you can do
-
-| Task | Shortcut or action | Behavior and limits |
-| --- | --- | --- |
-| Jump to folders | Ctrl+P, arrows, Enter | Folders only. Searches recent and pinned paths, the Windows index and local drives. Ctrl+Enter opens a new tab. Results depend on access and indexing. |
-| Use tabs | Ctrl+T / W / Shift+T | New, close or reopen. Optional session restore saves up to 32 tabs. |
-| Navigate | Ctrl+L, Alt+← / → / ↑ | Edit path, back, forward or up. Drag folders to the sidebar or use Ctrl+D to pin up to ten. |
-| Find files | Ctrl+F, Ctrl+Shift+F | Filter here or search below. Try `ext:pdf`, `:folders`, `:files`, `>100MB`. Recursive search returns up to 4,096 matches. Ctrl+H toggles hidden entries. |
- | Case-insensitive file and folder name matching, also in deep search. Supports groups, alternatives, classes and bounded repeats. No backreferences or lookaround. |
+| Match a pattern | Ctrl+F, then `re:^IMG_\d{4}\.jpg$` | Case-insensitive file and folder name matching, also in deep search. Supports groups, alternatives, classes and bounded repeats. No backreferences or lookaround. |
 | Color tags | Right-click → Color tags | Seven colors. Filter the current folder with `tag:*` or `tag:red`. Tags stay at the original path when files move or are renamed. |
 | Find duplicates | … → Find duplicates | Local drives. Size grouping, streamed SHA-256 and a final byte comparison. Read-only, cancelable. Double-click to reveal a match. |
 | Find text | Ctrl+Alt+F | Local literal search via bgrep on demand. Up to 64 MiB per file, 100 matches per file and 500 total. |

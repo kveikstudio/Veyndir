@@ -53,56 +53,7 @@ Ein Doppelklick auf ZIP, RAR, 7z oder TAR öffnet einen eigenen schreibgeschütz
 | --- | --- |
 | Duplikate | Öffne einen lokalen Ordner und wähle **… → Duplikate suchen**. Nur gleich große Kandidaten werden per SHA-256 geprüft und anschließend byteweise verglichen. Ein Doppelklick zeigt den Speicherort. Die Suche löscht nichts. |
 | Farbmarkierungen | Wähle Dateien oder Ordner aus und öffne **Rechtsklick → Farbmarkierungen**. Weise eine der sieben Farben zu oder entferne sie. `tag:*` filtert alle Markierungen im aktuellen Ordner, `tag:rot` oder `tag:red` nur rote. |
-| Reguläre Ausdrücke | Gib im Filter z. B. `re:^IMG_\d{4}\.(jpg|png)# Veyndir 0.9 für Windows 11 x64
-
-Ein portabler Dateimanager. Die EXE benötigt keine zusätzlich laufende Runtime, keinen Suchdienst und keinen Autostart. Sie ist unsigniert. Das Windows-Standardprogramm für Ordner bleibt unverändert.
-
-## Erster Start und Design
-
-Die Einführung übt Ordnersuche, Vorschau und Ablage mit Beispieldaten. Win+E ist freiwillig und erfordert eine Bestätigung. Unter **… → Einführung** kannst du sie erneut öffnen. **… → Einstellungen → Design** bietet Wie Windows, Hell, Dunkel, Papier, Mitternacht und Tiefschwarz. Unter **Akzentfarbe** stehen feste Farben, der Windows-Akzent und die freie Farbwahl zur Verfügung. Veyndir passt die Helligkeit für die Lesbarkeit an. Die Medienvorschau bleibt dunkel. Windows steuert eigene Dialoge und Kontextmenüs. Design, Sprache und Einführungsstatus stehen unter HKCU\Software\Veyndir.
-
-## Sprache
-
-Unter **… → Einstellungen → Sprache** stehen Deutsch, Englisch, Spanisch, Französisch, Italienisch, Portugiesisch (Brasilien), vereinfachtes Chinesisch und Japanisch zur Wahl. Automatisch richtet sich nach der Windows-Anzeigesprache, bei anderen Sprachen erscheint Englisch. Öffne Veyndir nach der Auswahl erneut. Bereits laufende Fenster und Helfer behalten ihre Sprache bis zum Neustart. Windows-eigene Dialoge folgen weiterhin Windows.
-
-## Windows-Integration
-
-Im Menü **… → Einstellungen** sind die drei neuen Optionen einzeln wählbar. Alle sind beim ersten Start aus. Die Programmeinstellungen für Standardordner und Tabs bleiben davon unabhängig.
-
-- **Win+E für Veyndir** legt das Kürzel bis zum Abschalten auf Veyndir. Nur dafür wird ein Windows-Tastaturhook im Helfer verwendet. Er filtert Win+E ohne Mitschrift oder Speicherung. Andere Tastenkombinationen werden weitergereicht. Fremde Kürzelprogramme, erhöhte Rechte oder der geschützte Desktop können die Umleitung verhindern.
-- **Dateidialoghilfe** zeigt neben unterstützten Öffnen-, Speichern- und Ordnerdialogen eine Veyndir-Schaltfläche, sofern Platz ist. Strg+Alt+V funktioniert auch ohne Schaltfläche. Wähle eine Datei, einen Ordner oder ohne Markierung den aktuellen Ordner. In Öffnen-Dialogen mit Mehrfachauswahl sind bis zu acht Dateien und insgesamt 1.024 Zeichen möglich. „Pfad übernehmen“ ersetzt nach Bestätigung das Eingabefeld. Prüfe den Inhalt und bestätige im ursprünglichen Dialog selbst. Dialoge ohne unterstütztes Eingabefeld, individuelle Oberflächen und erhöhte Anwendungen können abweichen.
-- **Desktop-Arbeitsfläche** öffnet den persönlichen Desktop-Ordner rahmenlos in der Galerie auf dem Hauptmonitor. Strg+Alt+D holt die Arbeitsfläche nach vorn oder minimiert sie. Alt+F4 schließt sie. Sie enthält Dateien und Verknüpfungen des persönlichen Desktop-Ordners. Virtuelle Symbole und der gemeinsame Desktop aller Benutzer sind nicht enthalten. Die Windows-Shell samt Taskleiste bleibt aktiv.
-
-Bei Win+E oder Dialoghilfe bleibt ein gemeinsamer Helfer mit gelbem Ordnersymbol im Infobereich aktiv, auch wenn alle Dateifenster geschlossen sind. Über das Symbol lassen sich beide einzeln oder zusammen abschalten. Die ausgewählten Funktionen starten bei der nächsten Windows-Anmeldung wieder. Veyndir speichert die Auswahl in der persönlichen Autostartverknüpfung „Veyndir - Windows.lnk“. Bei deaktiviertem Autostart in Windows kann die Wiederherstellung ausbleiben. Alt+F4 schließt die Arbeitsfläche bis zur nächsten Anmeldung. Zum dauerhaften Abschalten den Menüpunkt erneut wählen. Mit der letzten ausgeschalteten Funktion entfällt die Verknüpfung. Vor Verschieben oder Löschen von Veyndir die drei Funktionen abschalten. Die separate Zuordnung für Standardordner bleibt nach Aktivierung dagegen bestehen. Diese Zuordnung vor dem Verschieben oder Löschen von Veyndir wieder ausschalten.
-
-Das gelbe Ordnersymbol mit einem V unten rechts ist in zehn Größen in die EXE eingebettet. Um es erneut zu erzeugen, im Quellordner icon.ps1 mit PowerShell 7 aufrufen. Das normale Build verwendet Veyndir.ico.
-
-## Bedienung im Überblick
-
-Über das Menü mit den drei Punkten erreichst du alle Werkzeuge und Einstellungen.
-
-| Taste | Funktion |
-| --- | --- |
-| F9 | Zweiten Ordner daneben öffnen oder schließen. Ein markierter Ordner öffnet sich rechts, sonst der aktuelle. Tab wechselt die Seite. |
-| Strg+→ oder Strg+← | Die Auswahl aus dem aktiven Bereich auf die andere Seite kopieren. Die rechte Seite hat eine eigene Adresse und eine kompakte Liste. |
-| F8 | Ordner rekursiv nach Namen, Typ, Größe und Änderungszeit vergleichen. Ohne zweiten Bereich erscheint ein Ordnerdialog. Gleiche Metadaten garantieren keine identischen Dateiinhalte. Maximal 4.096 Unterschiede. |
-| F7 | Die zehn größten Einträge als Flächenkarte. Enter öffnet einen Unterordner, Rücktaste führt nach oben. Logische Größen und Teilsummen aus der vorhandenen Berechnung. |
-| Strg+F2 | Auswahl mit Vorschau umbenennen. Beispiel für ein Muster ist „Reise-{n:03}-{name}“. Erweiterungen bleiben erhalten. Namenskonflikte, reiner Wechsel der Großschreibung und Namenstausch sind gesperrt. Strg+Z nimmt die Gruppe zurück. |
-| Strg+Alt+F | Dateiinhalte im aktuellen Ordner und Unterordnern durchsuchen. Doppelklick zeigt den Fundort im Explorer. |
-| Strg+P | Auch Kürzel wie „rs vid“ für „Reise\\Videos“. Exakte und zusammenhängende Treffer haben Vorrang. Maximal 512 zusätzliche unscharfe Treffer. |
-
-Große Ordner werden in Etappen mit maximal 4.096 Einträgen und einem Zeitbudget von rund sieben Millisekunden pro Leseetappe geladen. Veyndir prüft die Zeit alle 128 Einträge. Die abschließende Sortierung erhält die Auswahl. Strg+A ist nach Abschluss verfügbar. Auf langsamen Netzwerkpfaden können einzelne Windows-Abfragen weiterhin blockieren.
-
-Die Volltextsuche nutzt nur bei Bedarf das mitgelieferte bgrep 0.1.9 in tools. Sie sucht wortwörtlich ohne Beachtung der Großschreibung, auch in versteckten lokalen Dateien bis 64 MiB. Offlineplatzhalter und Verknüpfungen werden ausgelassen. Bis zu 100 Zeilen je Datei und 500 Treffer insgesamt. Kein permanenter Dienst. Lizenzen und Hinweise liegen bei der EXE im Unterordner tools.
-
-Ein Doppelklick auf ZIP, RAR, 7z oder TAR öffnet einen eigenen schreibgeschützten Archivbrowser. Enter öffnet Unterordner, Rücktaste geht hoch, Esc schließt. Die Auswahl oder das ganze Archiv kann in einen neuen Ordner entpackt werden. Dateien werden nicht direkt aus dem Archiv gestartet.
-
-### Weitere optionale Einstellungen
-
-- **Letzte Sitzung wiederherstellen** sichert beim Schließen bis zu 32 Tabs einschließlich aktivem Tab und Ansicht in der lokalen Datei Veyndir-Sitzung.dat. Bei mehreren Fenstern gewinnt das zuletzt geschlossene ohne explizites Ziel. Start mit Ordnerargument umgeht die gespeicherte Sitzung. Abschalten entfernt die Sitzungsdatei.
-- **Veyndir als Standard für Ordner** setzt nach Bestätigung nur für das aktuelle Konto die Standardaktion für Dateisystemordner. Das betrifft Programme, die diese Aktion verwenden. Win+E, Laufwerke, der Desktop und Öffnen- und Speichern-Dialoge bleiben unverändert. Vor Verschieben oder Löschen von Veyndir hier wieder abschalten, um die vorherige Einstellung wiederherzustellen.
-
- ein. Mit **Strg+Umschalt+F** suchst du auch in Unterordnern. Die Suche ignoriert Großschreibung. Sie unterstützt Gruppen, Alternativen, Zeichenklassen und Wiederholungen. Rückverweise und Lookaround sind ausgeschlossen. |
+| Reguläre Ausdrücke | Gib im Filter z. B. `re:^IMG_\d{4}\.jpg$` ein. Mit **Strg+Umschalt+F** suchst du auch in Unterordnern. Die Suche ignoriert Großschreibung. Sie unterstützt Gruppen, Alternativen, Zeichenklassen und Wiederholungen. Rückverweise und Lookaround sind ausgeschlossen. |
 
 Die Duplikatsuche überspringt leere Dateien, Verknüpfungen, reine Online-Inhalte und mehrfach vorkommende Hardlinks. Sie erfasst höchstens 65.536 Dateien, 8 MiB für Pfade, 128 Verzeichnisebenen und 4.096 Ergebniszeilen. Beachte die Zahl der übersprungenen Einträge.
 
