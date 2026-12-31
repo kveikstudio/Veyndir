@@ -15,8 +15,8 @@ A small, keyboard-friendly Windows 11 x64 file manager by Kveik Studio. Jump str
 3. Try the three-step tour. Type a few letters, press Enter, then try **Ctrl+Space** on the sample file. Pick an appearance and finish, or skip the tour. Reopen it from **… → Getting started**.
 
 ```powershell
-Get-FileHash .\Veyndir-0.10.0-windows-x64-unsigned.zip -Algorithm SHA256
-Get-Content .\Veyndir-0.10.0-windows-x64-unsigned.zip.sha256
+Get-FileHash .\Veyndir-0.10.1-windows-x64-unsigned.zip -Algorithm SHA256
+Get-Content .\Veyndir-0.10.1-windows-x64-unsigned.zip.sha256
 ```
 
 | Find a folder | Try the shelf | Choose a theme |
@@ -68,16 +68,16 @@ Open **… → Settings → Thumbnails** to enable [small photos in Details](doc
 
 ## Startup and memory
 
-[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.10.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
+[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.10.1.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
 
-On one Windows 11 PC, ten alternating warm launches per folder gave the following medians. The 0.10 EXE is 727.5 KiB.
+Ten alternating warm launches per folder on one Windows 11 PC gave these medians. The 0.10.1 EXE is 730 KiB.
 
-| Files | Visible, 0.9 → 0.10 | Responding, 0.9 → 0.10 | Private MiB, 0.9 → 0.10 |
+| Files | Visible, 0.10.0 → 0.10.1 | Responding, 0.10.0 → 0.10.1 | Private MiB, 0.10.0 → 0.10.1 |
 | ---: | ---: | ---: | ---: |
-| 100 | 83.95 → 86.55 ms | 134.40 → 149.05 ms | 3.765 → 3.730 |
-| 2,000 | 91.20 → 101.75 ms | 148.70 → 154.25 ms | 3.895 → 3.890 |
+| 100 | 58.75 → 71.60 ms | 90.05 → 125.05 ms | 3.640 → 3.695 |
+| 2,000 | 65.75 → 64.10 ms | 109.15 → 101.25 ms | 3.880 → 3.850 |
 
-Private memory stayed within 0.04 MiB of 0.9. Median response was 14.65 ms slower with 100 files and 5.55 ms slower with 2,000. A [25-round startup test](metrics/rapid-0.10.csv) without the 1.2-second memory sampling delay also showed a slowdown. Median response went from 135.9 to 146.4 ms and from 136.3 to 150.3 ms respectively. Response measures the first window message reply, before background jobs finish.
+In the 25-round startup test, median time to first response fell by 19.0 ms with 100 files and 6.5 ms with 2,000. The window appeared earlier in 47 of 50 matched pairs. The ten-round run was mixed. At 100 files the response was 35.0 ms slower and median private memory 0.055 MiB higher. At 2,000 files response improved by 7.9 ms and private memory fell by 0.030 MiB. Comparing each launch with its same-round counterpart gave median private memory differences of −0.025 and −0.020 MiB, respectively. The data show no consistent memory increase. [Startup phases and the 25-round follow-up](metrics/comparison.md#where-the-startup-time-went)
 
 **Thumbnails.** Press Ctrl+G for the gallery and Ctrl+wheel to zoom. The gallery loads visible items in the background. Photos in Details are optional. The pixel cache is bounded at 10.89 MiB. A separate decoder can briefly use considerably more for a video or PDF. [Measured memory, formats and limits](metrics/comparison.md#thumbnail-memory)
 

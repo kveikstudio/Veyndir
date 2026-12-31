@@ -1,4 +1,4 @@
-# Veyndir 0.10 für Windows 11 x64
+# Veyndir 0.10.1 für Windows 11 x64
 
 Ein portabler Dateimanager. Die EXE benötigt keine zusätzlich laufende Runtime, keinen Suchdienst und keinen Autostart. Sie ist unsigniert. Das Windows-Standardprogramm für Ordner bleibt unverändert.
 
