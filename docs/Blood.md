@@ -2,6 +2,21 @@
 
 Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
 
+## What moved in 0.13.0
+
+| Area | Blood | Remaining native work |
+| --- | --- | --- |
+| [Space usage](../src/usage.blood) | Rank the ten largest entries, count partial results, preserve selection, form the remainder and split the treemap | Read row metadata, draw labels and handle the window |
+| [Favorites](../src/favorites.blood) | Plan Ctrl+D and multi-folder drops against the same snapshot, detect duplicates, reuse gaps and report partial writes | Shell drop data, folder checks, Windows comparisons and INI access |
+| [Listing](../src/listing.blood) | Page boundaries, hidden files, cloud traversal and folder-size eligibility | Find handles, high-resolution timer, Cloud Files API and row allocation |
+| [File views](../src/view.blood) | Filter precedence, building the visible row index, detecting sorted input, selection totals, status and size formatting | Windows text comparisons, sorting primitive, list control and localization |
+| [Icons](../src/icons.blood) and [gallery](../src/gallery_view.blood) | Rasterize generic icons into Windows pixel memory, clamp zoom and calculate DPI-aware tile spacing | GDI bitmap lifetime, drawing and scroll position |
+| [Preview](../src/preview.blood) | Format routing, text encoding detection, in-place CRLF expansion and keyboard navigation | Read files, convert character sets, decode media and display controls |
+
+The treemap borrows the same eleven boxes as before. The listing writes row handles into the existing view array. Preview text already using CRLF keeps its original buffer. LF-only text grows to the exact normalized length. None of these changes adds a background service.
+
+An isolated native check filled ten favorite slots, removed one by case-insensitive name, reused the gap and verified duplicates and overflow. It also checked the byte total, aggregate, preserved selection and full tile coverage on a synthetic 13-entry chart. The interactive test opens the actual chart and follows the selected file into its text preview.
+
 ## What moved in 0.12.0
 
 | Area | Blood | Remaining native work |
@@ -40,6 +55,7 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.10.1 | 233 | 12,663 | 1.8% |
 | 0.11.0 | 1,789 | 12,071 | 12.9% |
 | 0.12.0 | 1,888 | 12,039 | 13.6% |
+| 0.13.0 | 2,336 | 11,876 | 16.4% |
 
 These are physical lines with code under `src` and `native`. The count excludes blank lines, comments, generated files, `shots.h`, separate test files and trailing Blood test blocks. It includes declarations, braces, C preprocessor directives and native adapters. Formatting and adapter code affect the totals. Line counts cannot measure execution time or the proportion of features implemented in each language.
 
