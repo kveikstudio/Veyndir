@@ -1,0 +1,10 @@
+.build/
+.shots/
+dist/
+tools/
+*.exe
+*.obj
+*.log
+*.zip
+*.bmp
+locales.generated.h
