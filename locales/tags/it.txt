@@ -1,0 +1,16 @@
+660|Etichette colorate
+661|Rosso
+662|Arancione
+663|Giallo
+664|Verde
+665|Blu
+666|Viola
+667|Rosa
+668|Rimuovi etichetta
+669|Filtra per colore
+670|Tutti gli elementi etichettati
+671|Rimuovi filtro colore
+672|Rimuovi tutte le etichette della cartella …
+673|Impossibile salvare le etichette. Massimo 4.096 elementi e 1 MiB per cartella.
+674|Le etichette si applicano alla cartella corrente. Premi Esc per uscire dalla ricerca nelle sottocartelle.
+675|Rimuovere tutte le etichette colorate nella cartella? I file e le sottocartelle verranno conservati.

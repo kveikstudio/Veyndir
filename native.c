@@ -13,6 +13,7 @@
 #include <uxtheme.h>
 #include <wchar.h>
 #include "language.h"
+#include "regex.h"
 
 #define N 32768
 #define DIR FILE_ATTRIBUTE_DIRECTORY
@@ -140,6 +141,7 @@ static void pretty(U size, WCHAR *s)
 #include "pdf.h"
 #include "video.h"
 #include "preview.h"
+#include "tags.h"
 #include "gallery.h"
 static const WCHAR *undoTarget;
 static WCHAR *undoDestination(void){return undoTarget ? (WCHAR*)undoTarget : cwd;}
@@ -166,6 +168,7 @@ typedef struct
     U total;
     WCHAR path[N];
     WCHAR term[512];
+    RxProgram *regex;
     Row **hits;
     int found, offset, hidden;
     U limit;
@@ -181,6 +184,7 @@ static void discard(Job *j)
             free(j->hits[i]);
         free(j->hits);
     }
+    free(j->regex);
     free(j);
 }
 typedef struct
@@ -219,7 +223,7 @@ void lx_collect(Cursor *c, int type)
         if (!dot || type != 1 || lstrcmpiW(dot + 1, j->term + 4))
             return;
     }
-    else if (!StrStrIW(name, j->term))
+    else if (j->regex ? !rxMatch(j->regex,name) : !StrStrIW(name, j->term))
         return;
     int n = (int)c->len - j->offset;
     size_t len = n + wcslen(name) + 2;
@@ -343,10 +347,14 @@ static void summary(void)
     if (searchMode)
         fmt(info, UI(233),
             searchMode == 1 ? UI(234) : UI(235), visible, partialSearch ? UI(236) : L"");
+    if(!searchMode && rxInvalid) cp(info,UI(750));
     SetWindowTextW(status, info);
 }
 static int rowMatches(Row *r)
 {
+        if(!searchMode && tagsQuery(query))return tagsMatches(r);
+        if(rxInvalid)return 0;
+        if(rxLocal)return rxMatch(rxLocal,r->name);
         int match = !*query;
         if (threshold)
             match = lx_match_size(threshold, query[0] == '>', r->bytes, r->state);
@@ -368,6 +376,7 @@ static void rebuild(void)
     visible = 0;
     GetWindowTextW(filter, query, 512);
     threshold = lx_threshold(query, wcslen(query));
+    rxFilter(searchMode ? L"" : query);
     for (int i = 0; i < count; i++)
     {
         Row *r = rows[i];
@@ -558,6 +567,7 @@ int lx_load(const WCHAR *path, int options)
     free(view);
     rows = view = NULL;
     count = cap = 0;
+    tagsReset();
     cp(cwd, path);
     qRemember(path);
     flags = options & 3;
@@ -685,10 +695,17 @@ static void shell(const char *verb)
             if (n == 1)
                 AppendMenuW(menu, MF_STRING, 0x7014, UI(248));
             AppendMenuW(menu, MF_STRING, 0x7017, UI(249));
+            tagsShellMenu(menu);
             AppendMenuW(menu, MF_STRING, 0x7015, UI(250));
             if (n == 1 && archiveType(view[selected()]->name))
                 AppendMenuW(menu, MF_STRING, 0x7016, UI(251));
             int id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, win, NULL);
+            if (id >= 0x7110 && id <= 0x7122)
+            {
+                post(id - 0x7110 + 211);
+                DestroyMenu(menu);
+                goto done;
+            }
             if (id >= 1 && id <= 0x6fff)
             {
                 char verbName[80] = {0};
@@ -806,6 +823,12 @@ static void copyPaths(void)
 }
 static void searchTree(void)
 {
+    if(tagsQuery(query)){issue(UI(674));return;}
+    if(rxInvalid){
+        focusEdit(filter);
+        SetWindowTextW(status,UI(750));
+        return;
+    }
     if (!*query)
     {
         focusEdit(filter);
@@ -820,6 +843,11 @@ static void searchTree(void)
     {
         free(j);
         return;
+    }
+    if(rxLocal){
+        j->regex=malloc(sizeof *j->regex);
+        if(!j->regex){discard(j);issue(UI(751));return;}
+        *j->regex=*rxLocal;
     }
     cp(j->term, query);
     cp(j->path, cwd);
@@ -854,6 +882,9 @@ static void searchTree(void)
 static void toolsAction(int code);
 void lx_action(int code)
 {
+    if(code==210){toolsAction(code);return;}
+    if(code>=211 && code<=229){tagsAction(code);return;}
+    if(code>=230 && code<=249){themeAction(code);return;}
     if(code>=200 && code<=202){themeSave(code-200);return;}
     if(code==203){welcome();return;}
     if(code>=90 && code<=98) { languageSave(win,code-90); return; }
@@ -1111,6 +1142,7 @@ void lx_tab(int i, const WCHAR *path, int mode)
 }
 #include "dual.h"
 #include "design.h"
+#include "listicons.h"
 #include "welcome.h"
 #include "quick.h"
 #include "shelf.h"
@@ -1118,10 +1150,12 @@ void lx_tab(int i, const WCHAR *path, int mode)
 #include "compare.h"
 #include "rename.h"
 #include "grep.h"
+#include "duplicates.h"
 static void toolsAction(int code)
 {
     if (searchMode && code<=84) {issue(UI(265));return;}
     switch(code){
+    case 210: if(searchMode)issue(UI(265));else duplicatesOpen(); break;
     case 80: dualToggle(); break;
     case 81: compareOpen(dualPath()); break;
     case 82: usageOpen(); break;
@@ -1153,7 +1187,13 @@ static void cell(NMLVDISPINFOW *info)
     case 1:
         pretty(r->bytes, number);
         if (r->state == 1)
-            cp(buf, L"…");
+        {
+            U estimate;
+            if (sizeEstimate(r,&estimate)) {
+                pretty(estimate,number);
+                fmt(buf,L"≈ %s",number);
+            } else cp(buf,L"…");
+        }
         else if (r->state == 3)
             cp(buf, L"—");
         else
@@ -1214,9 +1254,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
             else {ShowWindow(win,SW_RESTORE);SetForegroundWindow(win);}
         }
         return 0;
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
-        if(!appearance && list && win) themeRefresh();
+        if((!appearance || themeAccent==1) && list && win) themeRefresh();
         if(vDesktop && win) vDesktopBounds();
         break;
     case WM_CLOSE:
@@ -1407,6 +1448,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
             FindNextChangeNotification(change);
             post(4);
         }
+        else if (w == 1 && !loading && !pending && !ListView_GetEditControl(list)) refreshChangedSizes();
         return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -1556,21 +1598,13 @@ int lx_start(void)
     filter = child(L"EDIT", ES_AUTOHSCROLL | 0, 13, L"");
     SendMessageW(addr, EM_SETMARGINS, EC_LEFTMARGIN, px(7));
     SendMessageW(filter, EM_SETMARGINS, EC_LEFTMARGIN, px(7));
+    SendMessageW(filter, EM_SETLIMITTEXT, ARRAYSIZE(query)-1, 0);
     SendMessageW(filter, EM_SETCUEBANNER, TRUE, (LPARAM)UI(286));
     list = child(WC_LISTVIEWW, LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_EDITLABELS, 14, L"");
     ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP);
-    if(night)themeWindow(win);
+    if(night || appearance>2)themeWindow(win);
     else SetWindowTheme(list,L"Explorer",NULL);
-    HIMAGELIST icons = ImageList_Create(px(30), px(32), ILC_COLOR32 | ILC_MASK, 2, 0);
-    for (int i = 0; i < 2; i++)
-    {
-        SHFILEINFOW info = {0};
-        SHGetFileInfoW(i ? L"Document.txt" : L"Folder", i ? FILE_ATTRIBUTE_NORMAL : DIR, &info, sizeof info,
-                       SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON);
-        ImageList_AddIcon(icons, info.hIcon);
-        DestroyIcon(info.hIcon);
-    }
-    ListView_SetImageList(list, icons, LVSIL_SMALL);
+    addListIcons(list);
     WCHAR *names[] = {UI(205), UI(289), UI(206), UI(290), UI(291)};
     int widths[] = {355, 118, 100, 158, 124};
     for (int i = 0; i < 5; i++)
@@ -1789,6 +1823,7 @@ int lx_event(void)
     }
     stopListing();
     resetJobs();
+    rxFilter(L"");
     return 0;
 }
 

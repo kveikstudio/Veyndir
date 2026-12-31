@@ -1,0 +1,7 @@
+760|Veyndir   Strg+Alt+V
+761|Dialoghilfe aktivieren und bei jeder Anmeldung starten?\n\nDer Helfer im Infobereich zeigt neben unterstützten Windows-Dateidialogen bei genügend Platz eine Schaltfläche. Strg+Alt+V funktioniert auch ohne Schaltfläche. Du bestätigst die Pfadübergabe und den ursprünglichen Dialog selbst.
+762|Öffne zuerst einen unterstützten Windows-Dialog zum Öffnen, Speichern oder Auswählen eines Ordners mit einem Eingabefeld.
+763|Diesem Windows-Dialog den folgenden Pfad übergeben?\n\n%.1200s\n\nDas Eingabefeld wird ersetzt. Bestätige den Dialog anschließend selbst.
+764|Wähle einen Ordner oder hebe die Auswahl auf, um den aktuellen Ordner zu übergeben.
+765|Nur für Öffnen-Dialoge mit Mehrfachauswahl. Diese Dateipfade in das Eingabefeld einsetzen?\n\n%.1024s\n\nPrüfe die Auswahl im ursprünglichen Dialog und bestätige dort selbst.
+766|Bitte höchstens 8 Dateien mit insgesamt 1.024 Zeichen einschließlich Anführungszeichen und Leerzeichen auswählen.

@@ -1,0 +1,14 @@
+720|Papier
+721|Mitternacht
+722|Tiefschwarz
+723|Akzentfarbe
+724|Petrol (Standard)
+725|Windows-Akzent
+726|Blau
+727|Violett
+728|Himbeere
+729|Koralle
+730|Bernstein
+731|Grün
+732|Eigene Farbe …
+733|Die Farbauswahl konnte nicht geöffnet werden.

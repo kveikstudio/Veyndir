@@ -1,0 +1,5 @@
+690|Senha do ZIP
+691|Extrair
+692|Senha incorreta ou ZIP danificado. Tentar de novo?
+693|O Veyndir não conseguiu descriptografar ou ler o arquivo. Abrir o arquivo inteiro no 7-Zip? Escolha os itens e o destino de novo. Os limites de segurança do Veyndir não se aplicam ao 7-Zip.
+694|Arquivo criptografado ou ilegível. Arquivos 7z e RAR protegidos exigem o gerenciador de arquivos 7-Zip, instalado separadamente.

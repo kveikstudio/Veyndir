@@ -1,0 +1,10 @@
+630|Duplikate suchen
+631|Gruppe
+632|Dateien erfassen …
+633|Inhalte prüfen …
+634|%s   ·   %d Dateien   ·   %d gehasht   ·   %d Gruppen   ·   %d Treffer   ·   %d übersprungen
+635|Prüfung fehlgeschlagen
+636|Wähle einen lokalen Ordner ohne Verknüpfung oder Cloudplatzhalter.
+637|Keine Duplikate gefunden
+638|Wird beendet …
+639|Doppelklick zeigt den Speicherort. Leere Dateien, Verknüpfungen und Cloudplatzhalter werden ausgelassen. Nur Lesen.

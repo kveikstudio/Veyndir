@@ -1,0 +1,14 @@
+720|Paper
+721|Midnight
+722|Pure black
+723|Accent color
+724|Teal (default)
+725|Windows accent
+726|Blue
+727|Violet
+728|Raspberry
+729|Coral
+730|Amber
+731|Green
+732|Custom color …
+733|Could not open the color picker.

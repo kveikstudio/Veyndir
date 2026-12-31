@@ -1,0 +1,16 @@
+660|Color tags
+661|Red
+662|Orange
+663|Yellow
+664|Green
+665|Blue
+666|Purple
+667|Pink
+668|Remove tag
+669|Filter by color
+670|All tagged items
+671|Clear tag filter
+672|Clear all tags in this folder …
+673|Could not save tags. Each folder supports up to 4,096 entries and 1 MiB.
+674|Color tags apply to the current folder. Exit deep search with Esc.
+675|Remove all color tags in this folder? Files and subfolders will be preserved.

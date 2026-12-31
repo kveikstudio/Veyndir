@@ -1,9 +1,11 @@
 // UI-owned, bounded session cache. Directory timestamps alone miss nested writes.
-typedef struct { WCHAR *name; U bytes; } SizeEntry;
+// Store the last complete figure separately from Row so an estimate never
+// participates in filters, selection sums, sort keys or the storage chart.
+typedef struct { WCHAR *name; U bytes,epoch; } SizeEntry;
 typedef struct {
     WCHAR *path;
     HANDLE watch;
-    U born,used;
+    U born,used,changed;
     SizeEntry slot[128];
 } SizeGroup;
 static SizeGroup groups[6], *currentGroup;
@@ -20,6 +22,21 @@ static SizeEntry *sizeSlot(SizeGroup *g,const WCHAR *s)
     while (*s) h=h*31+*s++;
     return &g->slot[h%128];
 }
+static int sizeEstimate(const Row *r,U *value)
+{
+    if(!currentGroup || r->state!=1) return 0;
+    SizeEntry *e=sizeSlot(currentGroup,r->name);
+    if(!e->name || wcscmp(e->name,r->name) || GetTickCount64()>=e->epoch+600000) return 0;
+    *value=e->bytes;
+    return 1;
+}
+// Advance even for two invalidations within a single system clock tick.
+// Interrupted refreshes must never promote untouched old slots to exact.
+static void expireSizes(SizeGroup *g,U now)
+{
+    g->born=max(now,g->born+1);
+    g->changed=0;
+}
 static void reuseSizes(int force)
 {
     currentGroup=NULL;
@@ -28,17 +45,24 @@ static void reuseSizes(int force)
     SizeGroup *old=groups;
     for(int i=0;i<6;i++) {
         SizeGroup *g=&groups[i];
-        if(g->path && (now-g->born>=120000 || WaitForSingleObject(g->watch,0)!=WAIT_TIMEOUT ||
-            (force && !wcscmp(g->path,cwd)))) forgetSizes(g);
+        if(g->path && now>=g->used+600000) forgetSizes(g);
         if(g->used<old->used) old=g;
         if(!g->path || wcscmp(g->path,cwd)) continue;
+        DWORD status=WaitForSingleObject(g->watch,0);
+        if(status!=WAIT_TIMEOUT && (status!=WAIT_OBJECT_0 || !FindNextChangeNotification(g->watch))) {
+            forgetSizes(g);
+            old=g;
+            break;
+        }
+        if(force || status!=WAIT_TIMEOUT || g->changed || now>=g->born+120000)
+            expireSizes(g,now);
         currentGroup=g;
         g->used=now;
         for(int k=0;k<count;k++) {
             Row *r=rows[k];
             if(r->state!=1) continue;
             SizeEntry *e=sizeSlot(g,r->name);
-            if(e->name && !wcscmp(e->name,r->name)) {
+            if(e->epoch==g->born && e->name && !wcscmp(e->name,r->name)) {
                 r->bytes=e->bytes;
                 r->state=0;
                 pending--;
@@ -60,9 +84,12 @@ static void rememberSize(Row *r)
 {
     if(!currentGroup || r->state) return;
     SizeEntry *e=sizeSlot(currentGroup,r->name);
-    free(e->name);
-    e->name=_wcsdup(r->name);
+    if(!e->name || wcscmp(e->name,r->name)) {
+        free(e->name);
+        e->name=_wcsdup(r->name);
+    }
     e->bytes=r->bytes;
+    e->epoch=currentGroup->born;
 }
 
 // Each worker owns a single request. Cancel queued work on navigation.
@@ -91,6 +118,7 @@ static DWORD WINAPI worker(void *arg)
 }
 static LONG resetJobs(void)
 {
+    currentGroup=NULL;
     LONG gen=InterlockedIncrement(&generation);
     AcquireSRWLockExclusive(&lock);
     while(waiting) discard(queue[--waiting]);
@@ -154,4 +182,40 @@ static void schedule(void)
         dirty=1;
         pending--;
     }
+}
+
+// Called from the existing 250 ms UI timer when idle. Coalesce bursts of
+// subtree changes, then reuse the existing background queue and visible-row
+// priority. No polling of individual folders or additional watcher threads.
+static void refreshChangedSizes(void)
+{
+    SizeGroup *g=currentGroup;
+    if(!g || pending || active || !(flags&2)) return;
+    DWORD status=WaitForSingleObject(g->watch,0);
+    if(status==WAIT_OBJECT_0 && FindNextChangeNotification(g->watch)) {
+        g->changed=GetTickCount64();
+        return;
+    }
+    if(status!=WAIT_TIMEOUT) {
+        currentGroup=NULL;
+        forgetSizes(g);
+        return;
+    }
+    if(!g->changed) return;
+    U now=GetTickCount64();
+    if(now<g->changed+750 || now<g->born+2000) return;
+    expireSizes(g,now);
+    g->used=now;
+    largest=0;
+    nextRow=0;
+    for(int i=0;i<count;i++) {
+        Row *r=rows[i];
+        if(!(r->attr&DIR) || r->state==3) continue;
+        r->rowId=i;
+        r->state=1;
+        r->bytes=0;
+        pending++;
+    }
+    dirty=1;
+    schedule();
 }

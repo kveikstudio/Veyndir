@@ -1,0 +1,7 @@
+760|Veyndir   Ctrl+Alt+V
+761|Enable the dialog helper and start at each sign-in?\n\nThe tray helper adds a button beside supported Windows file dialogs when space permits. Ctrl+Alt+V works without the button too. You confirm both the path transfer and the original dialog.
+762|Open a supported Windows Open, Save or Select Folder dialog with an input field first.
+763|Send this path to the Windows dialog?\n\n%.1200s\n\nThis replaces the input field. Confirm the dialog yourself afterwards.
+764|Select a folder or clear the selection to send the current folder.
+765|Only for Open dialogs that allow multiple files. Replace the input field with these paths?\n\n%.1024s\n\nReview the selection in the original dialog and confirm there.
+766|Select up to 8 files with a total of 1,024 characters including quotes and spaces.

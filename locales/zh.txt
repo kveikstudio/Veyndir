@@ -167,7 +167,7 @@
 257|请先选择文件或文件夹。
 258|新建文件夹 (%d)
 259|无法创建文件夹。
-261|F9    第二窗格 · F8    比较文件夹 · F7    空间占用\nCtrl+F2    批量重命名 · Ctrl+Alt+F    搜索文件内容\nCtrl+P    快速定位 · Ctrl+Enter    新建标签页\nCtrl+空格键    添加到暂存区 · Ctrl+Shift+空格键    打开暂存区\n空格键    打开或关闭预览 · 方向键浏览\nCtrl+G    图库或详细信息 · Ctrl+Z    撤销\nCtrl+Alt+T    终端 · Ctrl+Shift+T    恢复标签页\nZIP 和 RAR：双击查看内容，右键单击可解压缩。\n\nCtrl+L    编辑地址\nCtrl+F    筛选当前文件夹\nCtrl+Shift+F    在子文件夹中按条件搜索\n筛选条件：ext:pdf、>100MB、<1GiB、:folders、:files\n可按文件名、扩展名或文件大小搜索，最多显示 4,096 个结果。\n右键单击结果可查看位置。按 Esc 退出搜索。\n\nCtrl+D    固定或取消固定位置\nCtrl+T / Ctrl+W    新建或关闭标签页\nCtrl+Tab    下一个标签页\nCtrl+Enter    在新标签页中打开文件夹\nAlt+← / → / ↑    后退、前进、上一级\nCtrl+H    切换隐藏项显示状态\nF5    刷新\n\nF2    重命名\nCtrl+Shift+N    新建文件夹\nCtrl+Shift+C    复制路径\nAlt+Enter    属性\n\n…  正在计算     ≥  部分合计     —  未计算\n文件夹大小按文件的逻辑大小计算，跳过链接。
+261|F9    第二窗格 · F8    比较文件夹 · F7    空间占用\nCtrl+F2    批量重命名 · Ctrl+Alt+F    搜索文件内容\nCtrl+P    快速定位 · Ctrl+Enter    新建标签页\nCtrl+空格键    添加到暂存区 · Ctrl+Shift+空格键    打开暂存区\n空格键    打开或关闭预览 · 方向键浏览\nCtrl+G    图库或详细信息 · Ctrl+Z    撤销\nCtrl+Alt+T    终端 · Ctrl+Shift+T    恢复标签页\nZIP / RAR / 7z / TAR：双击查看内容，右键单击可解压缩。\n\nCtrl+L    编辑地址\nCtrl+F    筛选当前文件夹\nCtrl+Shift+F    在子文件夹中按条件搜索\n筛选条件：ext:pdf、>100MB、<1GiB、:folders、:files\n可按文件名、扩展名或文件大小搜索，最多显示 4,096 个结果。\n右键单击结果可查看位置。按 Esc 退出搜索。\n\nCtrl+D    固定或取消固定位置\nCtrl+T / Ctrl+W    新建或关闭标签页\nCtrl+Tab    下一个标签页\nCtrl+Enter    在新标签页中打开文件夹\nAlt+← / → / ↑    后退、前进、上一级\nCtrl+H    切换隐藏项显示状态\nF5    刷新\n\nF2    重命名\nCtrl+Shift+N    新建文件夹\nCtrl+Shift+C    复制路径\nAlt+Enter    属性\n\n≈  上次的值，正在刷新     ·     …  正在计算     ≥  部分合计     —  未计算\n文件夹大小按文件的逻辑大小计算，跳过链接。
 262|Veyndir   ·   快速帮助
 264|无法打开文件。
 265|请先按 Esc 退出搜索。

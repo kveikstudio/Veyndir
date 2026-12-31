@@ -1,0 +1,10 @@
+630|Encontrar duplicatas
+631|Grupo
+632|Listando arquivos …
+633|Verificando conteúdo …
+634|%s   ·   %d arquivos   ·   %d hashes   ·   %d grupos   ·   %d resultados   ·   %d ignorados
+635|Falha na verificação
+636|Escolha uma pasta local que não seja um link nem um espaço reservado na nuvem.
+637|Sem duplicatas
+638|Parando …
+639|Clique duas vezes para mostrar o local. Arquivos vazios, links e espaços reservados na nuvem são ignorados. Somente leitura.

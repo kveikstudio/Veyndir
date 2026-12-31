@@ -1,0 +1,5 @@
+690|Contraseña del ZIP
+691|Extraer
+692|Contraseña incorrecta o ZIP dañado. ¿Volver a intentarlo?
+693|Veyndir no puede descifrar o leer este archivo. ¿Abrir el archivo completo en 7-Zip? Vuelve a elegir los elementos y el destino allí. Los límites de seguridad de Veyndir no se aplican en 7-Zip.
+694|Archivo cifrado o ilegible. Para abrir archivos 7z y RAR protegidos se necesita el administrador de archivos 7-Zip, que se instala por separado.

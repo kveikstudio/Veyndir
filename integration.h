@@ -1,5 +1,6 @@
 #include "language.h"
 #pragma once
+#include <commctrl.h>
 #include "login.h"
 #define V_TRAY (WM_APP+174)
 #define V_SET (WM_APP+175)
@@ -81,7 +82,7 @@ static void vChoose(void)
 {
     HWND dlg=GetForegroundWindow(),edit=vFileEdit(dlg);
     if(!edit){
-        MessageBoxW(NULL,UI(59),L"Veyndir",MB_ICONINFORMATION);
+        MessageBoxW(NULL,UI(762),L"Veyndir",MB_ICONINFORMATION);
         return;
     }
     WCHAR args[160]; DWORD pid=0;
@@ -89,25 +90,51 @@ static void vChoose(void)
     fmt(args,L"--pick %llu %llu %lu",(U)(UINT_PTR)dlg,(U)(UINT_PTR)edit,pid);
     if(!vLaunch(args)) MessageBoxW(NULL,UI(61),L"Veyndir",MB_ICONERROR);
 }
+#include "dialogbutton.h"
 static void vTransfer(void)
 {
     if(!vValid()){issue(UI(62));return;}
     WCHAR path[N];
     int i=selected();
-    if(ListView_GetSelectedCount(list)>1){issue(UI(63));return;}
     if(i>=visible)return;
-    if(i>=0){
-        if(FAILED(join(path,cwd,view[i]->name))) return;
-    }else cp(path,cwd);
-    if((i<0 || (view[i]->attr&DIR)) && path[wcslen(path)-1]!='\\' &&
-       FAILED(StringCchCatW(path,N,L"\\"))) return;
+    UINT n=ListView_GetSelectedCount(list);
+    if(n>1){
+        // The common Open dialog accepts a sequence of quoted absolute names.
+        // Applications decide whether they allow multiple files.
+        if(GetDlgCtrlID(vInput)!=0x47c){issue(UI(63));return;}
+        if(n>8){issue(UI(766));return;}
+        path[0]=0;
+        UINT used=0;
+        for(;i>=0 && i<visible;i=ListView_GetNextItem(list,i,LVNI_SELECTED)){
+            if(view[i]->attr&DIR){issue(UI(63));return;}
+            WCHAR one[N];
+            if(FAILED(join(one,cwd,view[i]->name)) || wcschr(one,'\"') ||
+               FAILED(StringCchCatW(path,1025,used?L" \"":L"\"")) ||
+               FAILED(StringCchCatW(path,1025,one)) || FAILED(StringCchCatW(path,1025,L"\""))){
+                issue(UI(766));return;
+            }
+            used++;
+        }
+        if(used!=n){issue(UI(63));return;}
+    }else{
+        if(i>=0){
+            if(GetDlgCtrlID(vInput)==0x480 && FindWindowExW(vDialog,NULL,L"DUIViewWndClassName",NULL)
+               && !(view[i]->attr&DIR)){issue(UI(764));return;}
+            if(FAILED(join(path,cwd,view[i]->name))) return;
+        }else cp(path,cwd);
+        if((i<0 || (view[i]->attr&DIR)) && path[wcslen(path)-1]!='\\' &&
+           FAILED(StringCchCatW(path,N,L"\\"))) return;
+    }
     WCHAR question[1600];
-    fmt(question,UI(65),path);
+    fmt(question,n>1?UI(765):UI(763),path);
     if(MessageBoxW(win,question,UI(66),MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
     DWORD_PTR ok=0;
     if(!vValid() || !SendMessageTimeoutW(vInput,WM_SETTEXT,0,(LPARAM)path,SMTO_ABORTIFHUNG|SMTO_BLOCK,800,&ok) || !ok){
         issue(UI(67));return;
     }
+    DWORD_PTR length=0;
+    if(!vValid() || !SendMessageTimeoutW(vInput,WM_GETTEXTLENGTH,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,800,&length)
+       || length!=wcslen(path)){issue(UI(67));return;}
     SetForegroundWindow(vDialog);
     PostMessageW(win,WM_CLOSE,0,0);
 }
@@ -161,6 +188,7 @@ static int vSet(int bit,int on)
         if(!on) UnregisterHotKey(vAgent,2);
     }
     vOptions^=bit;
+    if(bit==2)vDialogWatch(on);
     SetPropW(vAgent,L"VeyndirOptions",(HANDLE)(UINT_PTR)vOptions);
     vTray(NIM_MODIFY);
     if(!vOptions) PostMessageW(vAgent,WM_CLOSE,0,0);
@@ -170,6 +198,8 @@ static LRESULT CALLBACK vProc(HWND h,UINT m,WPARAM w,LPARAM l)
 {
     if(m==vRestart && vRestart){if(!vTray(NIM_ADD))DestroyWindow(h);return 0;}
     switch(m){
+    case V_FOCUS: if(vOptions&2)vWatchDialog(GetForegroundWindow());return 0;
+    case WM_TIMER: if(w==V_CHECK_DIALOG)vCheckDialog();return 0;
     case V_SET: return vSet((int)w,!!l);
     case WM_HOTKEY: if(w==2 && (vOptions&2))vChoose(); return 0;
     case V_OPEN: if(vOptions&1) vLaunch(NULL);return 0;
@@ -189,6 +219,7 @@ static LRESULT CALLBACK vProc(HWND h,UINT m,WPARAM w,LPARAM l)
         }
         return 0;
     case WM_DESTROY:
+        vDialogWatch(0);
         if(vShortcut)UnhookWindowsHookEx(vShortcut);
         if(vOptions&2)UnregisterHotKey(h,2);
         vTray(NIM_DELETE);RemovePropW(h,L"VeyndirOptions");PostQuitMessage(0);return 0;
@@ -233,7 +264,7 @@ static void vToggle(int bit)
     int on=!live && !(saved>=0 && (saved&bit));
     if(on && MessageBoxW(win,bit==1?
         UI(82):
-        UI(83),
+        UI(761),
         UI(84),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES)return;
     if(!vRemember(bit,on))return;
     if(!on && !live)return;

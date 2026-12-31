@@ -1,0 +1,7 @@
+760|Veyndir   Ctrl+Alt+V
+761|Attivare l’assistente delle finestre di dialogo a ogni accesso?\n\nSe c’è spazio, l’assistente nell’area di notifica mostra un pulsante accanto alle finestre supportate. Ctrl+Alt+V funziona anche senza pulsante. Confermi tu sia il trasferimento sia la finestra originale.
+762|Apri una finestra di Windows supportata con un campo di testo per aprire, salvare o scegliere una cartella.
+763|Inviare questo percorso alla finestra di Windows?\n\n%.1200s\n\nIl campo verrà sostituito. Conferma poi nella finestra originale.
+764|Seleziona una cartella o deseleziona tutto per inviare la cartella attuale.
+765|Solo per le finestre di apertura con selezione multipla. Sostituire il campo con questi percorsi?\n\n%.1024s\n\nControlla la selezione e conferma nella finestra originale.
+766|Seleziona al massimo 8 file e 1024 caratteri totali, inclusi spazi e virgolette.

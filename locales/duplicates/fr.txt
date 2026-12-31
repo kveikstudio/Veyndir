@@ -1,0 +1,10 @@
+630|Rechercher les doublons
+631|Groupe
+632|Inventaire …
+633|Vérification …
+634|%s   ·   %d fichiers   ·   %d empreintes   ·   %d groupes   ·   %d résultats   ·   %d ignorés
+635|Échec de l’analyse
+636|Sélectionnez un dossier local hors liens et espaces réservés dans le cloud.
+637|Aucun doublon
+638|Arrêt …
+639|Double-cliquez pour afficher l’emplacement. Fichiers vides, liens et espaces réservés dans le cloud ignorés. Lecture seule.

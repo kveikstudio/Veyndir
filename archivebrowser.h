@@ -55,6 +55,7 @@ static DWORD WINAPI abRead(void *data)
     }
     if(a) ar.read_free(a);
     if(rc!=1) b->incomplete=1;
+    if(rc<0 && !b->count)b->failed=1;
     if(!b->stop && b->count) {
         qsort(b->items,b->count,sizeof *b->items,abCompare);
         b->rows=calloc(b->count,sizeof *b->rows);
@@ -101,6 +102,10 @@ static void abRefresh(ArBrowser *b)
 }
 static void abAction(ArBrowser *b,int cmd)
 {
+    if(b->ready && b->failed && cmd==3){
+        if(arOfferExternal(b->source))DestroyWindow(b->h);
+        return;
+    }
     if(!b->ready || b->failed || !b->rows) return;
     if(cmd==1) {
         size_t n=wcslen(b->prefix);
@@ -118,10 +123,6 @@ static void abAction(ArBrowser *b,int cmd)
     if(cmd==0 && r->folder) {
         StringCchCopyNW(b->prefix,N,r->item->path,n);
         abRefresh(b);
-        return;
-    }
-    if(cmd!=3 && !r->folder && r->item->locked) {
-        MessageBoxW(b->h,UI(479),L"Veyndir",MB_ICONINFORMATION);
         return;
     }
     if(MessageBoxW(b->h,cmd==3?UI(480):
@@ -189,7 +190,13 @@ static LRESULT CALLBACK abProc(HWND h,UINT m,WPARAM w,LPARAM l)
     case WM_TIMER:
         if(b->ready) {
             KillTimer(h,1);
-            if(b->failed) SetWindowTextW(b->info,UI(487));
+            if(b->failed) {
+                SetWindowTextW(b->info,UI(487));
+                int type=archiveType(b->source);
+                if(type==AR_7Z || type==AR_RAR){
+                    EnableWindow(b->all,TRUE); SetWindowTextW(b->all,L"7-Zip…");
+                }
+            }
             else abRefresh(b);
         }
         return 0;

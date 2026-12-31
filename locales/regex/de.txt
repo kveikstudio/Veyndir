@@ -1,0 +1,2 @@
+750|Ungültiger oder zu komplexer Ausdruck. Beispiel: re:^Bild[0-9]+[.]jpg$
+751|Zu wenig Speicher für die Suche mit regulärem Ausdruck.

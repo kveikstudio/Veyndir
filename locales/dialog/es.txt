@@ -1,0 +1,7 @@
+760|Veyndir   Ctrl+Alt+V
+761|¿Activar el asistente de diálogos al iniciar sesión?\n\nEl asistente de la bandeja muestra un botón junto a los diálogos compatibles si hay espacio. Ctrl+Alt+V también funciona sin el botón. Tú confirmas el envío y el diálogo original.
+762|Abre un diálogo de Windows compatible para abrir, guardar o elegir una carpeta con un campo de entrada.
+763|¿Enviar esta ruta al diálogo de Windows?\n\n%.1200s\n\nSe reemplazará el texto del campo. Confirma después en el diálogo.
+764|Elige una carpeta o borra la selección para enviar la carpeta actual.
+765|Solo para diálogos de apertura con selección múltiple. ¿Reemplazar el campo con estas rutas?\n\n%.1024s\n\nRevisa la selección y confirma en el diálogo original.
+766|Selecciona hasta 8 archivos y 1024 caracteres en total, incluidas las comillas y los espacios.

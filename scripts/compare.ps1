@@ -1,8 +1,17 @@
 #requires -Version 7.3
-param([Parameter(Mandatory)][string]$Veyndir,[Parameter(Mandatory)][string]$BloodExplorer,[Parameter(Mandatory)][string]$Opah,[Parameter(Mandatory)][string]$VeinExplorer,[switch]$ShellOnly,[int]$Rounds=5,[string]$Out='comparison.csv')
+param([string]$Veyndir,[string]$BloodExplorer,[string]$Opah,[string]$VeinExplorer,[string]$Baseline,[switch]$PairOnly,[switch]$ShellOnly,[int]$Rounds=5,[string]$Out='comparison.csv')
 $ErrorActionPreference='Stop'
 $bins=[ordered]@{Veyndir=$Veyndir;BloodExplorer=$BloodExplorer;Opah=$Opah;VeinExplorer=$VeinExplorer;Windows="$env:windir\explorer.exe"}
+if($PairOnly){
+    if(!$Baseline){throw 'PairOnly requires Baseline'}
+    $bins=[ordered]@{Veyndir=$Veyndir}
+}
+if($Baseline){$bins['Baseline']=$Baseline}
 if($ShellOnly){$bins=[ordered]@{Windows="$env:windir\explorer.exe"}}
+foreach($entry in $bins.GetEnumerator()){
+    if(!$entry.Value -or !(Test-Path -LiteralPath $entry.Value -PathType Leaf)){throw "Provide a valid executable for $($entry.Key)"}
+}
+if(Test-Path $Out){throw 'Choose a new results filename'}
 $root=[IO.Directory]::CreateTempSubdirectory("FileBench-").FullName
 $folders=foreach($n in 100,2000){
     $folder=[IO.Directory]::CreateDirectory("$root\Sample-$n").FullName
@@ -131,7 +140,7 @@ public static class BenchWindows {
  }
 }
 '@
-if(Test-Path $Out){throw 'Choose a new results filename'}
+
 $keys=@($bins.Keys)
 $series=[guid]::NewGuid().ToString('N').Substring(0,8)
 for($pass=0;$pass -le $Rounds;$pass++){

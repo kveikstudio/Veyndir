@@ -1,0 +1,10 @@
+630|Buscar duplicados
+631|Grupo
+632|Listando archivos …
+633|Verificando contenido …
+634|%s   ·   %d archivos   ·   %d hashes   ·   %d grupos   ·   %d resultados   ·   %d omitidos
+635|Error de análisis
+636|Elige una carpeta local que no sea un enlace ni un marcador de la nube.
+637|Sin duplicados
+638|Deteniendo …
+639|Doble clic para ver la ubicación. Se omiten archivos vacíos, enlaces y marcadores de nube. Solo lectura.

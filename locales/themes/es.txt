@@ -1,0 +1,14 @@
+720|Papel
+721|Medianoche
+722|Negro puro
+723|Color de énfasis
+724|Verde azulado (predeterminado)
+725|Color de Windows
+726|Azul
+727|Violeta
+728|Frambuesa
+729|Coral
+730|Ámbar
+731|Verde
+732|Color personalizado …
+733|No se pudo abrir el selector de color.

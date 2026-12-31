@@ -1,0 +1,10 @@
+630|Cerca duplicati
+631|Gruppo
+632|Elenco file …
+633|Verifica contenuti …
+634|%s   ·   %d file   ·   %d hash   ·   %d gruppi   ·   %d risultati   ·   %d ignorati
+635|Analisi non riuscita
+636|Scegli una cartella locale che non sia un collegamento o un segnaposto cloud.
+637|Nessun duplicato
+638|Arresto …
+639|Doppio clic per mostrare il percorso. File vuoti, collegamenti e segnaposto cloud vengono ignorati. Sola lettura.

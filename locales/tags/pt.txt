@@ -1,0 +1,16 @@
+660|Etiquetas de cor
+661|Vermelho
+662|Laranja
+663|Amarelo
+664|Verde
+665|Azul
+666|Roxo
+667|Rosa
+668|Remover etiqueta
+669|Filtrar por cor
+670|Todos os itens etiquetados
+671|Limpar filtro de cor
+672|Remover todas as etiquetas desta pasta …
+673|Não foi possível salvar as etiquetas. Cada pasta aceita até 4.096 itens e 1 MiB.
+674|As etiquetas de cor valem para a pasta atual. Pressione Esc para sair da pesquisa em subpastas.
+675|Remover todas as etiquetas de cor desta pasta? Os arquivos e as subpastas serão preservados.

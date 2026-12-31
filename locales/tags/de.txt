@@ -1,0 +1,16 @@
+660|Farbmarkierungen
+661|Rot
+662|Orange
+663|Gelb
+664|Grün
+665|Blau
+666|Violett
+667|Rosa
+668|Markierung entfernen
+669|Nach Farbe filtern
+670|Alle markierten Einträge
+671|Farbfilter aufheben
+672|Alle Markierungen dieses Ordners entfernen …
+673|Markierungen konnten nicht gespeichert werden. Pro Ordner sind bis zu 4.096 Einträge und 1 MiB möglich.
+674|Farbmarkierungen gelten für den aktuellen Ordner. Beende die Tiefensuche mit Esc.
+675|Alle Farbmarkierungen in diesem Ordner entfernen? Dateien und Unterordner bleiben erhalten.

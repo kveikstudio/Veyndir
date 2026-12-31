@@ -67,6 +67,7 @@ static void folderMenu(void)
     AppendMenuW(menu, MF_STRING, 30, UI(549));
     AppendMenuW(menu, MF_STRING, 35, UI(550));
     AppendMenuW(menu, MF_STRING, 37, UI(551));
+    tagsMenu(menu);
     AppendMenuW(menu, MF_STRING | (canUndo() ? 0 : MF_GRAYED), 52, UI(552));
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, 50, gallery ? UI(553) : UI(554));
@@ -88,6 +89,8 @@ static void extraMenu(void)
     AppendMenuW(menu, MF_STRING, 81, UI(559));
     AppendMenuW(menu, MF_STRING, 82, UI(560));
     AppendMenuW(menu, MF_STRING, 84, UI(561));
+    AppendMenuW(menu, MF_STRING | (searchMode ? MF_GRAYED : 0), 210, UI(630));
+    tagsMenu(menu);
     AppendMenuW(menu, MF_STRING | (file && !searchMode ? 0 : MF_GRAYED),83,UI(562));
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (file ? 0 : MF_GRAYED), 51, UI(248));

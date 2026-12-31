@@ -1,0 +1,2 @@
+750|Expression invalide ou trop complexe. Exemple : re:^Image[0-9]+[.]jpg$
+751|Mémoire insuffisante pour la recherche par expression régulière.

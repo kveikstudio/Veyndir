@@ -308,6 +308,7 @@ static LRESULT galleryNotify(NMHDR *nm)
     SetTextColor(dc, chosen ? teal : ink);
     SelectObject(dc, chosen ? bold : font);
     DrawTextW(dc, view[i]->name, -1, &name, DT_CENTER | DT_NOPREFIX | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    tagsTile(dc,i,tile);
     RestoreDC(dc, saved);
     return CDRF_SKIPDEFAULT;
 }

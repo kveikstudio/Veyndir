@@ -1,0 +1,16 @@
+660|Etiquetas de color
+661|Rojo
+662|Naranja
+663|Amarillo
+664|Verde
+665|Azul
+666|Violeta
+667|Rosa
+668|Quitar etiqueta
+669|Filtrar por color
+670|Todos los etiquetados
+671|Quitar filtro de color
+672|Quitar todas las etiquetas de esta carpeta …
+673|No se pudieron guardar las etiquetas. Cada carpeta admite hasta 4.096 entradas y 1 MiB.
+674|Las etiquetas de color se aplican a la carpeta actual. Pulsa Esc para salir de la búsqueda en subcarpetas.
+675|¿Quitar todas las etiquetas de color de esta carpeta? Se conservarán los archivos y las subcarpetas.

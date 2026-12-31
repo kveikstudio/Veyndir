@@ -1,0 +1,7 @@
+760|Veyndir   Ctrl+Alt+V
+761|Ativar o assistente de diálogos ao entrar no Windows?\n\nSe houver espaço, o assistente na área de notificação mostra um botão ao lado das janelas compatíveis. Ctrl+Alt+V também funciona sem o botão. Você confirma o envio e a janela original.
+762|Abra uma janela compatível do Windows para abrir, salvar ou selecionar uma pasta com um campo de entrada.
+763|Enviar este caminho à janela do Windows?\n\n%.1200s\n\nO texto do campo será substituído. Depois, confirme na janela original.
+764|Selecione uma pasta ou limpe a seleção para enviar a pasta atual.
+765|Apenas para janelas de abertura com seleção múltipla. Substituir o campo por estes caminhos?\n\n%.1024s\n\nVerifique a seleção e confirme na janela original.
+766|Selecione até 8 arquivos e 1.024 caracteres no total, incluindo aspas e espaços.

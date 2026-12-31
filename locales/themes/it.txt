@@ -1,0 +1,14 @@
+720|Carta
+721|Mezzanotte
+722|Nero puro
+723|Colore principale
+724|Verde petrolio (predefinito)
+725|Colore di Windows
+726|Blu
+727|Viola
+728|Lampone
+729|Corallo
+730|Ambra
+731|Verde
+732|Colore personalizzato …
+733|Impossibile aprire il selettore dei colori.

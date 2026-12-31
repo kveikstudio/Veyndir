@@ -1,0 +1,7 @@
+760|Veyndir   Ctrl+Alt+V
+761|Activer l’assistant de dialogue à chaque connexion ?\n\nL’assistant de la zone de notification affiche un bouton près des fenêtres compatibles si l’espace le permet. Ctrl+Alt+V fonctionne aussi sans bouton. Vous confirmez le transfert puis la fenêtre initiale.
+762|Ouvrez une fenêtre Windows compatible avec un champ de saisie pour ouvrir, enregistrer ou choisir un dossier.
+763|Transmettre ce chemin à la fenêtre Windows ?\n\n%.1200s\n\nLe champ sera remplacé. Confirmez ensuite dans la fenêtre initiale.
+764|Sélectionnez un dossier ou désélectionnez tout pour utiliser le dossier actuel.
+765|Réservé aux fenêtres d’ouverture avec sélection multiple. Remplacer le champ par ces chemins ?\n\n%.1024s\n\nVérifiez et confirmez dans la fenêtre initiale.
+766|Sélectionnez au plus 8 fichiers et 1 024 caractères au total, espaces et guillemets compris.

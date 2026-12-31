@@ -1,0 +1,14 @@
+720|Papel
+721|Meia-noite
+722|Preto puro
+723|Cor de destaque
+724|Verde-azulado (padrão)
+725|Cor do Windows
+726|Azul
+727|Violeta
+728|Framboesa
+729|Coral
+730|Âmbar
+731|Verde
+732|Cor personalizada …
+733|Não foi possível abrir o seletor de cores.

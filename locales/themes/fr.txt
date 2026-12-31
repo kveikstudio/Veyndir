@@ -1,0 +1,14 @@
+720|Papier
+721|Minuit
+722|Noir pur
+723|Couleur d’accentuation
+724|Sarcelle (par défaut)
+725|Couleur de Windows
+726|Bleu
+727|Violet
+728|Framboise
+729|Corail
+730|Ambre
+731|Vert
+732|Couleur personnalisée …
+733|Impossible d’ouvrir le sélecteur de couleur.

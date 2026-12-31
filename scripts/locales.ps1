@@ -3,7 +3,12 @@ $codes = 'de','en','es','fr','it','pt','zh','ja'
 $format = '%(?:%|[-\d.]*[a-zA-Z])|\\[nrt\\]'
 $tables = foreach ($code in $codes) {
     $values = @{}
-    foreach ($row in Get-Content "$PSScriptRoot/../locales/$code.txt" -Encoding utf8) {
+    $sources = @("$PSScriptRoot/../locales/$code.txt")
+    foreach ($dir in Get-ChildItem "$PSScriptRoot/../locales" -Directory) {
+        $sources += Join-Path $dir.FullName "$code.txt"
+    }
+    foreach ($row in Get-Content -LiteralPath $sources -Encoding utf8) {
+        if (!$row.Length) { continue }
         if ($row -notmatch '^(\d+)\|(.+)$') { throw "Invalid row in $code $row" }
         $id = [int]$Matches[1]
         $value = $Matches[2]
@@ -17,6 +22,14 @@ $tables = foreach ($code in $codes) {
     }
     $entries = foreach ($id in ($base.Keys | Sort-Object)) { '    ['+$id+'] = L"'+$values[$id]+'",' }
     "{`n"+($entries -join "`n")+"`n},"
+}
+$sources = Get-ChildItem "$PSScriptRoot/.." -File | Where-Object { $_.Extension -in '.h','.c' -and $_.Name -ne 'locales.generated.h' }
+foreach ($source in $sources) {
+    $text = [IO.File]::ReadAllText($source.FullName)
+    foreach ($match in [regex]::Matches($text,'\bUI\((\d+)\)')) {
+        $id=[int]$match.Groups[1].Value
+        if (!$base.ContainsKey($id)) { throw "Missing UI($id) in $($source.Name)" }
+    }
 }
 $size = 1 + ($base.Keys | Measure-Object -Maximum).Maximum
 @(

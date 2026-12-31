@@ -1,0 +1,5 @@
+690|Password ZIP
+691|Estrai
+692|Password errata o file ZIP danneggiato. Riprovare?
+693|Veyndir non riesce a decifrare o leggere questo archivio. Aprire l’intero archivio in 7-Zip? Scegli di nuovo gli elementi e la destinazione. I limiti di sicurezza di Veyndir non si applicano in 7-Zip.
+694|Archivio cifrato o illeggibile. Per gli archivi 7z e RAR protetti è necessario installare separatamente il gestore file di 7-Zip.

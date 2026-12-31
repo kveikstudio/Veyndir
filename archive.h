@@ -45,6 +45,15 @@ typedef struct
 #define LX_FIELD(ret, name, args) ret(*name) args;
     LX_ARCHIVE_API(LX_FIELD)
 #undef LX_FIELD
+    // Optional entry points are independent of old Windows ZIP/RAR support.
+    int (*read_support_format_7zip)(void *);
+    int (*read_support_format_tar)(void *);
+    int (*read_support_filter_gzip)(void *);
+    int (*read_support_filter_bzip2)(void *);
+    int (*read_support_filter_xz)(void *);
+    int (*read_support_filter_zstd)(void *);
+    int (*read_add_passphrase)(void *,const char *);
+    int (*read_has_encrypted_entries)(void *);
 } LxArchive;
 static LxArchive ar;
 static INIT_ONCE arOnce = INIT_ONCE_STATIC_INIT;
@@ -62,36 +71,69 @@ static BOOL CALLBACK lxArchiveLoad(PINIT_ONCE once, void *param, void **result)
     }
     LX_ARCHIVE_API(LX_LOAD)
 #undef LX_LOAD
+#define LX_CODEC(name) api.read_support_##name=(int(*)(void *))GetProcAddress(dll,"archive_read_support_" #name)
+    LX_CODEC(format_7zip);
+    LX_CODEC(format_tar);
+    LX_CODEC(filter_gzip);
+    LX_CODEC(filter_bzip2);
+    LX_CODEC(filter_xz);
+    LX_CODEC(filter_zstd);
+#undef LX_CODEC
+    api.read_add_passphrase=(int(*)(void *,const char *))GetProcAddress(dll,"archive_read_add_passphrase");
+    api.read_has_encrypted_entries=(int(*)(void *))GetProcAddress(dll,"archive_read_has_encrypted_entries");
     ar = api;
     return TRUE;
 }
 #undef LX_ARCHIVE_API
+enum {AR_ZIP=1, AR_RAR, AR_7Z, AR_TAR, AR_GZIP, AR_BZIP, AR_XZ, AR_ZSTD};
 static int archiveType(const WCHAR *path)
 {
-    const WCHAR *e = wcsrchr(path, L'.');
-    return !e ? 0 : !lstrcmpiW(e, L".zip") ? 1 : !lstrcmpiW(e, L".rar") ? 2 : 0;
+    const WCHAR *e = wcsrchr(path,L'.');
+    if(!e) return 0;
+    if(!lstrcmpiW(e,L".zip")) return AR_ZIP;
+    if(!lstrcmpiW(e,L".rar")) return AR_RAR;
+    if(!lstrcmpiW(e,L".7z")) return AR_7Z;
+    if(!lstrcmpiW(e,L".tar")) return AR_TAR;
+    if(!lstrcmpiW(e,L".tgz")) return AR_GZIP;
+    if(!lstrcmpiW(e,L".tbz2") || !lstrcmpiW(e,L".tbz")) return AR_BZIP;
+    if(!lstrcmpiW(e,L".txz")) return AR_XZ;
+    if(!lstrcmpiW(e,L".tzst")) return AR_ZSTD;
+    if(e-path<4 || _wcsnicmp(e-4,L".tar",4)) return 0;
+    if(!lstrcmpiW(e,L".gz")) return AR_GZIP;
+    if(!lstrcmpiW(e,L".bz2")) return AR_BZIP;
+    if(!lstrcmpiW(e,L".xz")) return AR_XZ;
+    if(!lstrcmpiW(e,L".zst")) return AR_ZSTD;
+    return 0;
 }
-static void *arOpen(const WCHAR *path)
+static void *arOpenKey(const WCHAR *path,const char *key)
 {
     if (!InitOnceExecuteOnce(&arOnce, lxArchiveLoad, NULL, NULL))
         return NULL;
     void *a = ar.read_new();
-    if (!a)
-        return NULL;
-    if (archiveType(path) == 1)
-        ar.read_support_format_zip(a);
-    else
-    {
-        ar.read_support_format_rar(a);
-        ar.read_support_format_rar5(a);
+    if (!a) return NULL;
+    int type=archiveType(path), ok=0;
+    if(type==AR_ZIP) ok=ar.read_support_format_zip(a)==0;
+    else if(type==AR_RAR){
+        int rar=ar.read_support_format_rar(a);
+        int rar5=ar.read_support_format_rar5(a);
+        ok=!rar || !rar5;
     }
-    if (ar.read_open_filename_w(a, path, LX_AR_BUFFER) != 0)
+    else if(type==AR_7Z) ok=ar.read_support_format_7zip && ar.read_support_format_7zip(a)==0;
+    else if(type>=AR_TAR && ar.read_support_format_tar && ar.read_support_format_tar(a)==0){
+        // A warning here can indicate a missing built-in codec. Never invoke an external filter.
+        int (*filter)(void*)=type==AR_GZIP?ar.read_support_filter_gzip:
+            type==AR_BZIP?ar.read_support_filter_bzip2:type==AR_XZ?ar.read_support_filter_xz:ar.read_support_filter_zstd;
+        ok=type==AR_TAR || (filter && filter(a)==0);
+    }
+    if (!ok || (key && *key && (!ar.read_add_passphrase || ar.read_add_passphrase(a,key)!=0)) ||
+        ar.read_open_filename_w(a, path, LX_AR_BUFFER) != 0)
     {
         ar.read_free(a);
         return NULL;
     }
     return a;
 }
+static void *arOpen(const WCHAR *path) { return arOpenKey(path,NULL); }
 static WCHAR *archiveListing(const WCHAR *path)
 {
     WCHAR *out = calloc(LX_AR_PREVIEW, sizeof(WCHAR));
@@ -139,6 +181,8 @@ typedef struct
     WCHAR **names;
     WCHAR *selection; // Optional archive-relative path, ending in '/' for folders.
     int count, skipped, ok;
+    int askKey, invalidKey, external;
+    char key[1024];
     HWND owner;
     unsigned char buffer[LX_AR_BUFFER];
 } LxArchiveJob;
@@ -155,6 +199,7 @@ static void arDiscard(LxArchiveJob *j)
         free(j->names[k]);
     free(j->names);
     free(j->selection);
+    SecureZeroMemory(j->key,sizeof j->key);
     free(j);
 }
 // Output is always a new sibling of the source. Never reuse an existing
@@ -236,12 +281,48 @@ static int arCanonical(WCHAR *out, const WCHAR *raw, int dir)
     out[used - !dir] = 0;
     return 1;
 }
+static int arChosen(LxArchiveJob *j,void *e)
+{
+    if(!j->selection)return 1;
+    size_t n=wcslen(j->selection);
+    if(!n || !arCanonical(j->work,ar.entry_pathname_w(e),ar.entry_filetype(e)==LX_AR_DIR))return 0;
+    return j->selection[n-1]=='/' ? !wcsncmp(j->work,j->selection,n) : !wcscmp(j->work,j->selection);
+}
+// The first pass examines ZIP metadata without creating files. For encrypted ZIP
+// entries check the password and authentication data first, even for mixed ZIPs.
+// The check is bounded by the same limits as extraction and streams one buffer.
+static int arCheckZip(LxArchiveJob *j)
+{
+    void *a=arOpenKey(j->source,j->key),*e=NULL;
+    if(!a)return 0;
+    unsigned count=0;
+    U total=0;
+    int rc;
+    while((rc=ar.read_next_header(a,&e))==0){
+        if(++count>100000)break;
+        if(!ar.entry_is_encrypted(e) || !arChosen(j,e))continue;
+        if(!ar.read_add_passphrase){j->external=1;break;}
+        if(!*j->key){j->askKey=1;break;}
+        intptr_t n;
+        while((n=ar.read_data(a,j->buffer,sizeof j->buffer))>0 && (total+=n)<=(64ULL<<30)){}
+        if(n!=0){j->invalidKey=n<0;break;}
+    }
+    ar.read_free(a);
+    SecureZeroMemory(j->buffer,sizeof j->buffer);
+    return rc==1;
+}
 static int arUnpack(LxArchiveJob *j)
 {
-    void *a = arOpen(j->source);
-    if (!a)
+    int typeCode=archiveType(j->source);
+    if(typeCode==AR_ZIP && !arCheckZip(j))return 0;
+    void *a = arOpenKey(j->source,j->key);
+    if (!a){
+        j->external=typeCode==AR_7Z || typeCode==AR_RAR;
         return 0;
+    }
     WCHAR *dot = wcsrchr(j->source, '.');
+    if(!dot){ar.read_free(a);return 0;}
+    if(typeCode>AR_TAR && dot-j->source>=4 && !_wcsnicmp(dot-4,L".tar",4))dot-=4;
     int made = 0;
     for (int i = 1; i < 1000; i++)
     {
@@ -279,10 +360,11 @@ static int arUnpack(LxArchiveJob *j)
         if (++files > 100000)
             break;
         unsigned type = ar.entry_filetype(e);
-        if (wanted && (!arCanonical(j->work,ar.entry_pathname_w(e),type==LX_AR_DIR) ||
-            (j->selection[wanted-1]=='/' ? wcsncmp(j->work,j->selection,wanted) : wcscmp(j->work,j->selection))))
-            continue;
-        if (ar.entry_is_encrypted(e)) break;
+        if (!arChosen(j,e)) continue;
+        if (ar.entry_is_encrypted(e) && (typeCode!=AR_ZIP || !*j->key)){
+            j->external=1;
+            break;
+        }
         if ((type != LX_AR_FILE && type != LX_AR_DIR) || ar.entry_hardlink_w(e) || ar.entry_symlink_w(e))
         {
             j->skipped++;
@@ -293,7 +375,7 @@ static int arUnpack(LxArchiveJob *j)
         matched = 1;
         if (type == LX_AR_DIR)
             continue;
-        HANDLE f = CreateFileW(j->work, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        HANDLE f = CreateFileW(j->work, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (f == INVALID_HANDLE_VALUE)
             break;
         intptr_t n;
@@ -314,12 +396,20 @@ static int arUnpack(LxArchiveJob *j)
                 SetFileTime(f, NULL, NULL, &last);
             }
         }
+        if(n!=0){
+            FILE_DISPOSITION_INFO drop={TRUE};
+            SetFileInformationByHandle(f,FileDispositionInfo,&drop,sizeof drop);
+        }
         BOOL closed = CloseHandle(f);
         if (n != 0 || !closed)
             break;
     }
+    if(result<0 && (typeCode==AR_7Z || typeCode==AR_RAR) &&
+        (!files || (ar.read_has_encrypted_entries && ar.read_has_encrypted_entries(a)>0))) j->external=1;
     ar.read_free(a);
-    return result == 1 && (!wanted || matched);
+    int ok=result == 1 && (!wanted || matched);
+    if(!ok && RemoveDirectoryW(j->output))j->output[0]=0;
+    return ok;
 }
 
 static intptr_t arSend(void *zip, void *context, const void *data, size_t size)
@@ -467,13 +557,34 @@ static DWORD WINAPI arWorker(void *data)
 {
     LxArchiveJob *j = data;
     j->ok = j->count ? arPack(j) : arUnpack(j);
+    SecureZeroMemory(j->key,sizeof j->key);
     if (!PostMessageW(j->owner, LX_ARCHIVE_DONE, 0, (LPARAM)j))
         arDiscard(j);
     return 0;
 }
+#include "archivepassword.h"
+static void arStart(LxArchiveJob *j);
 static void finishArchive(void *data)
 {
     LxArchiveJob *j = data;
+    if (j->askKey || j->invalidKey) {
+        SetWindowTextW(status,L"");
+        int retry=(!j->invalidKey || MessageBoxW(win,UI(692),UI(690),MB_ICONWARNING|MB_RETRYCANCEL)==IDRETRY)
+                  && arPassword(j);
+        arRunning=0;
+        j->askKey=j->invalidKey=0;
+        if(retry) arStart(j); else arDiscard(j);
+        return;
+    }
+    if(j->external){
+        SetWindowTextW(status,L"");
+        if(*j->output) issue(UI(591));
+        arOfferExternal(j->source);
+        if(*j->output)post(4);
+        arRunning=0;
+        arDiscard(j);
+        return;
+    }
     arRunning = 0;
     if (!j->ok)
         issue(*j->output
@@ -525,8 +636,11 @@ static void arStart(LxArchiveJob *j)
 }
 static void archiveExtract(const WCHAR *path)
 {
-    if (!archiveType(path))
-        return;
+    if (!archiveType(path))return;
+    DWORD attr=GetFileAttributesW(path);
+    if(attr==INVALID_FILE_ATTRIBUTES || (attr&(FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_OPEN|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))){
+        issue(UI(489));return;
+    }
     LxArchiveJob *j = calloc(1, sizeof *j);
     if (!j)
         return;
@@ -565,4 +679,3 @@ static void archiveCreate(void)
     }
     arStart(j);
 }
-

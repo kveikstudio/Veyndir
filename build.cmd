@@ -30,11 +30,9 @@ mt.exe -nologo -manifest veyndir.manifest -outputresource:%BIN%;1
 
 if errorlevel 1 exit /b 1
 if /i "%~1"=="shots" exit /b 0
-for %%T in (keys login) do (
+for %%T in (keys login regex) do (
   cl /nologo /std:c11 /utf-8 /O1 test-%%T.c user32.lib shell32.lib ole32.lib uuid.lib shlwapi.lib advapi32.lib || exit /b 1
   pushd .build
   ..\test-%%T.exe || exit /b 1
   popd
 )
-
-

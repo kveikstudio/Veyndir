@@ -1,0 +1,2 @@
+750|Invalid or overly complex pattern. Example: re:^Image[0-9]+[.]jpg$
+751|Insufficient memory for regular expression search.

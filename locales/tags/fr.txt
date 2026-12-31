@@ -1,0 +1,16 @@
+660|Étiquettes de couleur
+661|Rouge
+662|Orange
+663|Jaune
+664|Vert
+665|Bleu
+666|Violet
+667|Rose
+668|Retirer l’étiquette
+669|Filtrer par couleur
+670|Tous les éléments étiquetés
+671|Effacer le filtre de couleur
+672|Retirer toutes les étiquettes du dossier …
+673|Impossible d’enregistrer les étiquettes. Limite de 4 096 éléments et de 1 Mio par dossier.
+674|Les étiquettes s’appliquent au dossier actif. Appuyez sur Échap pour quitter la recherche récursive.
+675|Retirer toutes les étiquettes de couleur de ce dossier ? Les fichiers et les sous-dossiers seront conservés.

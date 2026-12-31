@@ -252,7 +252,7 @@ static void draw(DRAWITEMSTRUCT *d)
     FillRect(dc, &r, i == 13 || i <= 1 ? pale : white);
     if (dark || active || hot || down || i == 15)
         box(dc, r,
-            dark             ? (hot ? (night ? RGB(132,240,217) : RGB(0, 83, 70)) : teal)
+            dark             ? (hot ? themeHot : teal)
             : down || active ? highlight
             : hot            ? edge
                              : panelColor,
@@ -281,6 +281,7 @@ static LRESULT detailNotify(NMHDR *nm)
         return CDRF_NOTIFYITEMDRAW;
     if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
         return CDRF_NOTIFYSUBITEMDRAW | CDRF_NOTIFYPOSTPAINT;
+    if (cd->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT) tagsDetail(cd);
     if (cd->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT && largest)
     {
         int i = (int)cd->nmcd.dwItemSpec;
@@ -292,7 +293,7 @@ static LRESULT detailNotify(NMHDR *nm)
             box(cd->nmcd.hdc, (RECT){x, y, right, y + px(2)}, edge, 2);
             box(cd->nmcd.hdc,
                 (RECT){x, y, x + max(2, (int)((double)(right - x) * view[i]->bytes / largest)), y + px(2)},
-                RGB(49, 153, 132), 2);
+                teal, 2);
         }
     }
     if (cd->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM))

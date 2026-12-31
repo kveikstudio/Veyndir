@@ -1,0 +1,10 @@
+630|Find duplicates
+631|Group
+632|Listing files …
+633|Checking contents …
+634|%s   ·   %d files   ·   %d hashed   ·   %d groups   ·   %d matches   ·   %d skipped
+635|Scan failed
+636|Choose a local folder that is neither a link nor a cloud placeholder.
+637|No duplicates found
+638|Stopping …
+639|Double-click to show location. Empty files, links and cloud placeholders are skipped. Read only.
