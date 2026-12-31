@@ -1,5 +1,31 @@
 namespace veyndir.rename
 
+extern service RenameDisk {
+    fn renamePath(@ptr old: [u16], @ptr dest: [u16]) -> i32 = "MoveFileW"
+    fn remember(@ptr old: [u16], @ptr dest: [u16]) = "lx_remember_rename"
+}
+
+fn child_path(mut out: [u16], folder: [u16], name: [u16]) -> bool {
+    let n = 0u64
+    if folder.len() == 0 || !append(mut out,mut n,folder) { return false }
+    if folder[folder.len()-1] != 92 && !append(mut out,mut n,[92u16]) { return false }
+    append(mut out,mut n,name)
+}
+
+// Only record a completed non-overwriting rename.
+@export("lx_rename_single")
+pub fn rename_single(folder: [u16], old: [u16], name: [u16]) -> i32 {
+    if !valid(name) { return 0 }
+    let from = [0u16; 32768]
+    let to = [0u16; 32768]
+    if !child_path(mut from,folder,old) || !child_path(mut to,folder,name) { return 0 }
+    provide { RenameDisk } {
+        if RenameDisk.renamePath(from,to) == 0 { return 0 }
+        RenameDisk.remember(from,to)
+    }
+    1
+}
+
 // Compare only the ASCII tokens. Everything else stays as UTF-16 code units.
 fn starts(s: [u16], token: str, fold: bool) -> bool {
     if s.len() < token.len() { return false }

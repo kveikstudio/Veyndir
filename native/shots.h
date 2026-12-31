@@ -73,7 +73,7 @@ static void diagnostics(void)
     case 3:
         if (ticks < 45)
             return;
-        lx_action(71);
+        shelfAdd();
         snapshot(win, "Screenshots/Galerie.bmp");
         post(51);
         phase++;
@@ -91,7 +91,7 @@ static void diagnostics(void)
             return;
         selectName(L"Reisemappe.zip", 0);
         summary();
-        lx_action(71);
+        shelfAdd();
         snapshot(win, "Screenshots/Details.bmp");
         post(51);
         phase++;

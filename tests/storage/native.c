@@ -1,8 +1,17 @@
 // Isolated entry point. The production implementation and all adapters
-// are included unchanged. Only the test binary intercepts window startup.
+// are included unchanged. Intercept startup and the application's confirmation
+// dialogs in this test executable. The shell still executes real operations.
+#define UNICODE
+#define _UNICODE
+#define COBJMACROS
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static int testReply=IDNO;
+#define MessageBoxW(owner,body,caption,flags) testReply
 #define lx_start lx_desktop_start
 #include "app.c"
 #undef lx_start
+#undef MessageBoxW
 #include <stdio.h>
 
 #define MUST(x) do {if(!(x)){fprintf(stderr,"failed at %d, win32 %lu\n",__LINE__,GetLastError());return 1;}}while(0)
@@ -92,9 +101,98 @@ static int storageTest(void)
     return 0;
 }
 
+extern UINT lx_test_drop(FileBatch *,HDROP);
+extern U lx_test_lines(FileBatch *,UINT,WCHAR *,U);
+
+static int transferTest(void)
+{
+    MUST(SUCCEEDED(OleInitialize(NULL)));
+    INITCOMMONCONTROLSEX init={sizeof init,ICC_LISTVIEW_CLASSES};
+    MUST(InitCommonControlsEx(&init));
+    MUST(GetCurrentDirectoryW(N,cwd) && wcslen(cwd)<MAX_PATH);
+    WCHAR original[N],renamed[N],destination[N],copied[N];
+    WCHAR leaf[]=L"probe-\u03b1.txt",other[]=L"renamed.txt";
+    MUST(SUCCEEDED(join(original,cwd,leaf)));
+    MUST(SUCCEEDED(join(renamed,cwd,other)));
+    MUST(SUCCEEDED(join(destination,cwd,L"transfer")));
+    MUST(SUCCEEDED(join(copied,destination,leaf)));
+    MUST(CreateDirectoryW(destination,NULL));
+    HANDLE file=CreateFileW(original,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+    MUST(file!=INVALID_HANDLE_VALUE);
+    DWORD written=0;
+    MUST(WriteFile(file,"sample",6,&written,NULL) && written==6);
+    CloseHandle(file);
+    testReply=IDYES;
+    MUST(lx_rename_single(cwd,wcslen(cwd),leaf,wcslen(leaf),other,wcslen(other)));
+    MUST(canUndo() && PathFileExistsW(renamed) && !PathFileExistsW(original));
+    undoLast();
+    MUST(!canUndo() && PathFileExistsW(original) && !PathFileExistsW(renamed));
+
+    // The test owns this block. It never replaces clipboard contents.
+    size_t units=wcslen(original)+2;
+    HGLOBAL block=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,sizeof(DROPFILES)+units*2);
+    MUST(block);
+    DROPFILES *drop=GlobalLock(block);
+    MUST(drop);
+    drop->pFiles=sizeof *drop;
+    drop->fWide=TRUE;
+    wcscpy((WCHAR *)(drop+1),original);
+    GlobalUnlock(block);
+    FileBatch batch={.target=destination};
+    MUST(lx_test_drop(&batch,(HDROP)block)==1 && batch.used==1);
+    MUST(!wcscmp(batch.paths[0],original));
+    GlobalFree(block);
+    UINT done=0;
+    MUST(lx_batch_run(&batch,UN_MOVE,1,&done)==1);
+    MUST(canUndo() && !PathFileExistsW(original) && PathFileExistsW(copied));
+    undoLast();
+    MUST(!canUndo() && PathFileExistsW(original) && !PathFileExistsW(copied));
+    free(batch.paths[0]);free(batch.paths);free(batch.results);
+
+    HWND control=CreateWindowW(WC_LISTVIEWW,L"",WS_POPUP|LVS_REPORT|LVS_OWNERDATA,
+                              0,0,320,200,NULL,NULL,GetModuleHandleW(NULL),NULL);
+    MUST(control);
+    Row *items[2]={calloc(1,sizeof(Row)+sizeof leaf),calloc(1,sizeof(Row)+sizeof other)};
+    MUST(items[0] && items[1]);
+    wcscpy(items[0]->name,leaf);
+    wcscpy(items[1]->name,other);
+    ListView_SetItemCount(control,2);
+    ListView_SetItemState(control,-1,LVIS_SELECTED,LVIS_SELECTED);
+    FileBatch source={.source=cwd,.list=control,.rows=items,.visible=2};
+    WCHAR buffer[1024],expected[1024];
+    fmt(expected,L"%s\r\n%s",original,renamed);
+    U size=lx_test_lines(&source,2,NULL,0);
+    MUST(size==wcslen(expected)+1);
+    MUST(lx_test_lines(&source,2,buffer,size-1)==0);
+    MUST(lx_test_lines(&source,2,buffer,size)==size && !wcscmp(buffer,expected));
+    ListView_SetItemState(control,1,0,LVIS_SELECTED);
+    FileBatch pane=source;
+    pane.target=destination;
+    MUST(selectionCommand(&pane,1));
+    MUST(canUndo() && PathFileExistsW(original) && PathFileExistsW(copied));
+    undoLast();
+    MUST(!canUndo() && PathFileExistsW(original) && !PathFileExistsW(copied));
+    testReply=IDNO;
+    MUST(!selectionCommand(&source,36) && PathFileExistsW(original));
+    testReply=IDYES;
+    MUST(selectionCommand(&source,36) && canUndo() && !PathFileExistsW(original));
+    undoLast();
+    MUST(!canUndo() && PathFileExistsW(original));
+    file=CreateFileW(original,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+    MUST(file!=INVALID_HANDLE_VALUE);
+    BYTE data[8];
+    MUST(ReadFile(file,data,sizeof data,&written,NULL) && written==6 && !memcmp(data,"sample",6));
+    CloseHandle(file);
+    DestroyWindow(control);
+    free(items[0]);free(items[1]);
+    OleUninitialize();
+    puts("PASS rename, memory HDROP, path list, pane copy, move, cancel, recycle and undo");
+    return 0;
+}
+
 int lx_start(void)
 {
-    if(storageTest() || archiveTest()) ExitProcess(1);
+    if(storageTest() || archiveTest() || transferTest()) ExitProcess(1);
     HANDLE ok=CreateFileW(L"checks.passed",GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     if(ok==INVALID_HANDLE_VALUE) ExitProcess(2);
     CloseHandle(ok);

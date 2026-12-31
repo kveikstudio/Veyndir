@@ -15,19 +15,52 @@ fn session_valid_path(path: [u16]) -> bool {
     true
 }
 
-fn restore_tabs(mut tabs: Vec<Tab>) -> u64 needs { Ui } {
-    let header = [0u32; 3]
-    if Ui.sessionWords(mut header, 3, 0) == 0 || !session_header(header) { return 0 }
+// The session is little-endian. Keep the original DWORD fields on disk
+// while using the same Win32 buffer type for paths and metadata.
+fn session_word(data: [u16], offset: u64) -> u32 {
+    data[offset].to_u32() | (data[offset+1].to_u32() << 16)
+}
+
+fn session_read(file: u64, mut data: [u16]) -> bool needs { Ui } {
+    let bytes = data.len().to_u32()*2
+    let done = 0u32
+    Ui.readFile(file,mut data,bytes,mut done,0) != 0 && done == bytes
+}
+
+fn session_write(file: u64, data: [u16]) -> bool needs { Ui } {
+    let bytes = data.len().to_u32()*2
+    let done = 0u32
+    Ui.writeFile(file,data,bytes,mut done,0) != 0 && done == bytes
+}
+
+fn finish_session(file: u64, saved: bool) needs { Ui } {
+    let closed = Ui.closeFile(file) != 0
+    let target = [0u16;260]
+    let temp = [0u16;260]
+    // Another window may have disabled restore during the write.
+    let enabled = Ui.sessionFiles(mut target,mut temp) != 0
+    if !saved || !closed || !enabled || Ui.replaceFile(target,temp,0,0,0,0) == 0 {
+        let _ = Ui.deleteFile(temp)
+    }
+}
+
+fn restore_tabs(file: u64, mut tabs: Vec<Tab>) -> u64 needs { Ui } {
+    let raw = [0u16;6]
+    if !session_read(file,mut raw) { return 0 }
+    let header = [session_word(raw,0),session_word(raw,2),session_word(raw,4)]
+    if !session_header(header) { return 0 }
     for i in 0..header[1].to_u64() {
-        let record = [0u32; 2]
-        if Ui.sessionWords(mut record, 2, 0) == 0 || record[0] < 3 || record[0] >= 32768 || record[1] > 1 {
+        let fields = [0u16;4]
+        if !session_read(file,mut fields) { tabs.clear(); return 0 }
+        let record = [session_word(fields,0),session_word(fields,2)]
+        if record[0] < 3 || record[0] >= 32768 || record[1] > 1 {
             tabs.clear()
             return 0
         }
         let n = record[0].to_u64()
         // Read into the tab's own storage, including space for Win32's NUL.
         let path = Vec.filled<u16>(n + 1, 0)
-        if Ui.sessionPath(mut path, record[0], 0) == 0 || !session_valid_path(path[..n]) {
+        if !session_read(file,mut path[..n]) || Ui.relative(path) != 0 || !session_valid_path(path[..n]) {
             tabs.clear()
             return 0
         }
@@ -42,23 +75,25 @@ fn session_first(count: u64, index: u64) -> u64 {
     index - 16
 }
 
-fn save_tabs(mut tabs: Vec<Tab>, index: u64) -> bool needs { Ui } {
+fn save_tabs(file: u64, mut tabs: Vec<Tab>, index: u64) -> bool needs { Ui } {
     if index >= tabs.len() { return false }
     let first = session_first(tabs.len(), index)
     let limit = if tabs.len() > 32 { first + 32 } else { tabs.len() }
-    let header = [SESSION_MAGIC, (limit - first).to_u32(), (index - first).to_u32()]
-    if Ui.sessionWords(mut header, 3, 1) == 0 { return false }
+    let header = [0x534cu16,0x3144,(limit-first).to_u16(),0,(index-first).to_u16(),0]
+    if !session_write(file,header) { return false }
     for i in first..limit {
         if tabs[i].path.len() < 4 { return false }
         let n = tabs[i].path.len() - 1
         if tabs[i].path[n] != 0 || !session_valid_path(tabs[i].path[..n]) { return false }
-        let record = [n.to_u32(), if tabs[i].tiles { 1u32 } else { 0u32 }]
-        if Ui.sessionWords(mut record, 2, 1) == 0 || Ui.sessionPath(mut tabs[i].path, record[0], 1) == 0 { return false }
+        let record = [n.to_u16(),0,if tabs[i].tiles { 1u16 } else { 0u16 },0]
+        if Ui.relative(tabs[i].path) != 0 || !session_write(file,record) ||
+           !session_write(file,tabs[i].path[..n]) { return false }
     }
     true
 }
 
 test "session rejects malformed records and preserves active tab" {
+    assert session_word([0x534cu16,0x3144],0) == SESSION_MAGIC
     assert session_header([SESSION_MAGIC,32,31])
     assert !session_header([SESSION_MAGIC,33,1])
     assert !session_header([SESSION_MAGIC,3,3])

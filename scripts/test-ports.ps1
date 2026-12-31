@@ -58,6 +58,8 @@ $info.UseShellExecute=$false
 $info.ArgumentList.Add($dir)
 $info.Environment['VEYNDIR_NO_WELCOME']='1'
 $info.Environment['USERPROFILE']=$dir
+$info.Environment['VEYNDIR_SAMPLE']='PortSample1'
+$info.WorkingDirectory=[IO.Path]::GetDirectoryName($dir)
 try{
     foreach($name in 'a.txt','b.txt','c.log'){[IO.File]::WriteAllText("$dir\$name",'demo')}
     [IO.File]::AppendAllText("$dir\b.txt","a`nb`n")
@@ -142,6 +144,15 @@ try{
     }
     if([IO.Directory]::GetDirectories($dir).Length -ne 5){throw 'Missing folder after name collision'}
     'PASS create folder and retry name collision'
+    $address=[PortProbe]::GetDlgItem($main,12)
+    foreach($path in 'PortSample1','"%VEYNDIR_SAMPLE%"',('"' + $dir + '\PortSample10\"')){
+        if(![PortProbe]::SetWindowTextW($address,$path)){throw 'Address edit failed'}
+        Send-ProbeMessage $address 256 13
+        Confirm-Count $main 14 0
+        Send-ProbeMessage $main 32769 3
+        Confirm-Count $main 14 8
+    }
+    'PASS relative paths, environment expansion, quotes and parent'
     Send-ProbeMessage $main 16 0
     if(!$p.WaitForExit(4000) -or $p.ExitCode){throw 'Unclean exit'}
 }finally{

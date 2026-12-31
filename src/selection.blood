@@ -1,0 +1,156 @@
+namespace veyndir
+
+// Commands 1 and 2 copy to the other pane. Commands 35..37 are paste,
+// recycle and copy paths. The adapter lends a per-command shell context.
+// The clipboard is closed before any operation can show a modal dialog.
+const file_drop: u32 = 15
+const unicode_text: u32 = 13
+const list_selected_count: u32 = 0x1032
+
+extern service Selection {
+    fn supported(format: u32) -> i32 = "IsClipboardFormatAvailable"
+    fn open(owner: u64) -> i32 = "OpenClipboard"
+    fn data(format: u32) -> u64 = "GetClipboardData"
+    fn close() -> i32 = "CloseClipboard"
+    fn empty() -> i32 = "EmptyClipboard"
+    fn set(format: u32, block: u64) -> u64 = "SetClipboardData"
+    fn alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    fn lock(block: u64) -> u64 = "GlobalLock"
+    fn unlock(block: u64) -> i32 = "GlobalUnlock"
+    fn release(block: u64) -> u64 = "GlobalFree"
+    fn dropFile(drop: u64, index: u32, @ptr mut out: [u16], capacity: u32) -> u32 = "DragQueryFileW"
+    fn message(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "SendMessageW"
+    fn effect() -> u32 = "lx_drop_effect"
+    fn prepare(ctx: u64, n: u32) -> i32 = "lx_batch_prepare"
+    fn add(ctx: u64, @ptr path: [u16]) -> i32 = "lx_batch_add"
+    fn path(ctx: u64, previous: i32, @ptr mut path: [u16]) -> i32 = "lx_batch_path"
+    fn confirm(n: u32) -> i32 = "lx_batch_confirm"
+    fn run(ctx: u64, kind: i32, n: u32, mut done: u32) -> i32 = "lx_batch_run"
+    fn partial(ctx: u64, n: u32, done: u32) = "lx_batch_partial"
+    fn put(address: u64, capacity: u64, offset: u64, path: [u16]) -> i32 = "lx_clip_put"
+}
+
+// Exclusive MOVE only. A missing, ambiguous or unknown effect means copy.
+fn paste_kind(effect: u32) -> i32 {
+    if (effect & 3) == 2 { undo_move } else { undo_copy }
+}
+
+fn batch_guard(command: i32, search: i32, n: u64, same: i32) -> i32 {
+    if command == 1 || command == 2 {
+        if search != 0 { return 416 }
+        if n == 0 { return if command == 1 { 417 } else { 418 } }
+        if same != 0 { return 419 }
+    }
+    0
+}
+
+fn read_drop(ctx: u64, drop: u64) -> u32 needs { Selection } {
+    if drop == 0 { return 0 }
+    // One extra unit distinguishes truncation from a valid 32767-unit path.
+    let path = [0u16; 32769]
+    let n = Selection.dropFile(drop,0xffffffff,mut path,32769)
+    if n == 0 || Selection.prepare(ctx,n) == 0 { return 0 }
+    for i in 0..n.to_u64() {
+        let length = Selection.dropFile(drop,i.to_u32(),mut path,32769)
+        if length == 0 || length >= 32768 || path[length.to_u64()] != 0 { return 0 }
+        if Selection.add(ctx,path) == 0 { return 0 }
+    }
+    n
+}
+
+fn read_selection(ctx: u64, n: u32) -> bool needs { Selection } {
+    if n == 0 || Selection.prepare(ctx,n) == 0 { return false }
+    let path = [0u16; 32768]
+    let row = -1i32
+    for i in 0..n.to_u64() {
+        row = Selection.path(ctx,row,mut path)
+        if row < 0 || Selection.add(ctx,path) == 0 { return false }
+    }
+    true
+}
+
+// Pass one computes the exact number of UTF-16 units. Pass two writes
+// directly into the movable clipboard block, with CRLF between entries.
+fn path_lines(ctx: u64, n: u32, address: u64, capacity: u64) -> u64 needs { Selection } {
+    let path = [0u16; 32768]
+    let row = if n == 0 { -2i32 } else { -1i32 }
+    let count = if n == 0 { 1u64 } else { n.to_u64() }
+    let units = 0u64
+    for i in 0..count {
+        row = Selection.path(ctx,row,mut path)
+        if row < 0 { return 0 }
+        let length = path_length(path)
+        if length == 0 || length >= path.len() { return 0 }
+        if address != 0 && Selection.put(address,capacity,units,path[..length]) == 0 { return 0 }
+        if i > 0 { units += 2 }
+        units += length
+    }
+    units+1
+}
+
+fn copy_paths(ctx: u64, owner: u64, n: u32) needs { Selection } {
+    let units = path_lines(ctx,n,0,0)
+    if units == 0 { return }
+    let block = Selection.alloc(2,units*2)
+    if block == 0 { return }
+    let address = Selection.lock(block)
+    let transferred = false
+    if address != 0 {
+        let complete = path_lines(ctx,n,address,units) == units
+        let _ = Selection.unlock(block)
+        if complete && Selection.open(owner) != 0 {
+            transferred = Selection.empty() != 0 && Selection.set(unicode_text,block) != 0
+            let _ = Selection.close()
+        }
+    }
+    if !transferred { let _ = Selection.release(block) }
+}
+
+fn perform_selection(ctx: u64, command: i32, owner: u64, list: u64, search: i32, same: i32) -> i32 needs { Selection } {
+    let kind = undo_copy
+    let n = 0u32
+    if command == 35 {
+        if Selection.supported(file_drop) == 0 { return -2 }
+        if Selection.open(owner) == 0 { return 140 }
+        let drop = Selection.data(file_drop)
+        n = read_drop(ctx,drop)
+        kind = paste_kind(Selection.effect())
+        let _ = Selection.close()
+        if n == 0 { return 141 }
+    } else {
+        let count = Selection.message(list,list_selected_count,0,0)
+        let problem = batch_guard(command,search,count,same)
+        if problem != 0 { return problem }
+        if count > 2147483647 { return 0 }
+        n = count.to_u32()
+        if command == 37 { copy_paths(ctx,owner,n); return 0 }
+        if command == 36 {
+            if n == 0 || Selection.confirm(n) == 0 { return 0 }
+            kind = undo_bin
+        }
+        if !read_selection(ctx,n) { return if command == 36 { 139 } else { 420 } }
+    }
+    let done = 0u32
+    let outcome = Selection.run(ctx,kind,n,mut done)
+    if command == 36 { return if outcome == 1 { -1 } else { 139 } }
+    if outcome == 0 { return if command == 35 { 141 } else { 420 } }
+    if outcome == 2 { Selection.partial(ctx,n,done) }
+    if outcome > 0 { -1 } else { 0 }
+}
+
+@export("lx_selection")
+pub fn selection(ctx: u64, command: i32, owner: u64, list: u64, search: i32, same: i32) -> i32 {
+    provide { Selection } { perform_selection(ctx,command,owner,list,search,same) }
+}
+
+test "transfer guards and ambiguous clipboard effects" {
+    assert paste_kind(2) == undo_move
+    assert paste_kind(3) == undo_copy
+    assert paste_kind(0) == undo_copy
+    assert paste_kind(1) == undo_copy
+    assert batch_guard(1,1,1,0) == 416
+    assert batch_guard(1,0,0,0) == 417
+    assert batch_guard(2,0,0,0) == 418
+    assert batch_guard(2,0,3,1) == 419
+    assert batch_guard(1,0,3,0) == 0
+}

@@ -1,0 +1,12 @@
+namespace veyndir
+
+// Feed a real memory-backed HDROP without opening the user's clipboard.
+@export("lx_test_drop")
+pub fn test_drop(ctx: u64, drop: u64) -> u32 {
+    provide { Selection } { read_drop(ctx,drop) }
+}
+
+@export("lx_test_lines")
+pub fn test_lines(ctx: u64, n: u32, address: u64, capacity: u64) -> u64 {
+    provide { Selection } { path_lines(ctx,n,address,capacity) }
+}

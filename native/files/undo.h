@@ -373,104 +373,100 @@ static int undoBatch(enum UndoKind kind, WCHAR **source, UINT countItems, int tr
     return undoBatchDetailed(kind, source, countItems, track, NULL) == 1;
 }
 
-static void recycleSelection(void)
+// The same borrowed control and row array can describe either pane.
+// Keep ownership of shell strings and results local to one UI command.
+typedef struct {
+    HWND list;
+    Row **rows;
+    int visible;
+    const WCHAR *source,*target;
+    WCHAR **paths;
+    BYTE *results;
+    UINT capacity,used;
+} FileBatch;
+extern int lx_selection(FileBatch *,int,HWND,HWND,int,int);
+int lx_batch_prepare(FileBatch *b,UINT countItems)
 {
-    if (busy)
-        return;
-    int n = ListView_GetSelectedCount(list);
-    if (!n)
-        return;
-    WCHAR question[300];
-    fmt(question, UI(137), n, n == 1 ? L"" : pluralSuffix());
-    if (MessageBoxW(win, question, L"Veyndir", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
-        return;
-    busy = 1;
-    WCHAR **paths = calloc(n, sizeof *paths);
-    int k = 0;
-    if (paths)
-    {
-        for (int i = selected(); i >= 0 && i < visible && k < n; i = ListView_GetNextItem(list, i, LVNI_SELECTED))
-        {
-            WCHAR path[N];
-            if (FAILED(join(path, cwd, view[i]->name)) || !(paths[k] = _wcsdup(path)))
-                break;
-            k++;
-        }
-    }
-    if (k != n || !undoBatch(UN_BIN, paths, n, 1))
-        issue(UI(139));
-    for (int i = 0; i < k; i++)
-        free(paths[i]);
-    free(paths);
-    busy = 0;
-    post(4);
+    b->capacity=countItems;
+    b->paths=calloc(countItems,sizeof *b->paths);
+    b->results=calloc(countItems,1);
+    return b->paths && b->results;
 }
-
-static void pasteSelection(void)
+int lx_batch_add(FileBatch *b,const WCHAR *path)
 {
-    if (busy)
-        return;
-    // Leave virtual files and non-file clipboard formats to their native handlers.
-    if (!IsClipboardFormatAvailable(CF_HDROP))
-    {
-        shell("paste");
-        return;
-    }
-    if (!OpenClipboard(win))
-    {
-        issue(UI(140));
-        return;
-    }
-    HDROP h = (HDROP)GetClipboardData(CF_HDROP);
-    UINT n = h ? DragQueryFileW(h, 0xffffffff, NULL, 0) : 0;
-    enum UndoKind kind = UN_COPY;
-    HANDLE pref = GetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
-    if (pref && GlobalSize(pref) >= sizeof(DWORD))
-    {
-        DWORD *effect = (DWORD *)GlobalLock(pref);
-        if (effect)
-        {
-            if ((*effect & DROPEFFECT_MOVE) && !(*effect & DROPEFFECT_COPY))
-                kind = UN_MOVE;
-            GlobalUnlock(pref);
-        }
-    }
-    WCHAR **paths = calloc(n, sizeof *paths);
-    UINT i = 0;
-    if (paths)
-        for (; i < n; i++)
-        {
-            UINT size = DragQueryFileW(h, i, NULL, 0);
-            if (!size || size >= N || !(paths[i] = calloc(size + 1, sizeof(WCHAR))) ||
-                DragQueryFileW(h, i, paths[i], size + 1) != size)
-                break;
-        }
-    CloseClipboard();
-    busy = 1;
-    BYTE *results = calloc(n, 1);
-    int outcome = i == n && n && results ? undoBatchDetailed(kind, paths, n, 1, results) : 0;
-    if (outcome == 0)
-        issue(UI(141));
-    if (outcome == 2)
-    {
-        UINT done = 0;
-        for (UINT k = 0; k < n; k++)
-            done += results[k] != 0;
-        WCHAR summary[320];
-        fmt(summary, UI(142), done, n, n - done,
-            undoMissingCount ? UI(143) : L"");
-        MessageBoxW(win, summary, UI(144), MB_ICONINFORMATION);
-    }
-    free(results);
-    if (paths)
-    {
-        for (UINT k = 0; k < n; k++)
-            free(paths[k]);
-        free(paths);
-    }
-    busy = 0;
-    if (outcome > 0)
-        post(4);
+    if(b->used>=b->capacity || !(b->paths[b->used]=_wcsdup(path)))return 0;
+    b->used++;
+    return 1;
+}
+int lx_batch_path(FileBatch *b,int previous,WCHAR *path)
+{
+    if(previous==-2)return SUCCEEDED(StringCchCopyW(path,N,b->source))?0:-1;
+    int i=ListView_GetNextItem(b->list,previous,LVNI_SELECTED);
+    if(i<0 || i>=b->visible || FAILED(join(path,b->source,b->rows[i]->name)))return -1;
+    return i;
+}
+int lx_batch_confirm(UINT n)
+{
+    WCHAR question[300];
+    fmt(question,UI(137),n,n==1?L"":pluralSuffix());
+    return MessageBoxW(win,question,L"Veyndir",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES;
+}
+DWORD lx_drop_effect(void)
+{
+    HANDLE pref=GetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
+    if(!pref || GlobalSize(pref)<sizeof(DWORD))return 0;
+    DWORD *effect=GlobalLock(pref);
+    if(!effect)return 0;
+    DWORD value=*effect;
+    GlobalUnlock(pref);
+    return value;
+}
+int lx_clip_put(WCHAR *block,size_t capacity,size_t pos,const WCHAR *text,size_t units)
+{
+    if(pos>=capacity || units+(pos?2:0)>=capacity-pos)return 0;
+    if(pos){block[pos++]=13;block[pos++]=10;}
+    memcpy(block+pos,text,units*sizeof *text);
+    block[pos+units]=0;
+    return 1;
+}
+int lx_batch_run(FileBatch *b,int kind,UINT n,UINT *done)
+{
+    if(!n || b->used!=n)return 0;
+    const WCHAR *saved=undoTarget;
+    undoTarget=b->target;
+    int outcome=undoBatchDetailed(kind,b->paths,n,1,b->results);
+    undoTarget=saved;
+    *done=0;
+    if(outcome==2)for(UINT i=0;i<n;i++)*done+=b->results[i]!=0;
+    return outcome;
+}
+void lx_batch_partial(FileBatch *b,UINT n,UINT done)
+{
+    WCHAR info[320];
+    if(b->target)fmt(info,UI(421),done,n,undoMissingCount?UI(422):L"");
+    else fmt(info,UI(142),done,n,n-done,undoMissingCount?UI(143):L"");
+    MessageBoxW(win,info,b->target?UI(423):UI(144),MB_ICONINFORMATION);
+}
+static int selectionCommand(FileBatch *b,int code)
+{
+    if(busy)return 0;
+    busy=1;
+    int same=b->target && !lstrcmpiW(b->source,b->target);
+    int status=lx_selection(b,code,win,b->list,searchMode,same);
+    while(b->used)free(b->paths[--b->used]);
+    free(b->paths);
+    free(b->results);
+    b->paths=NULL;
+    b->results=NULL;
+    busy=0;
+    if(status==-2)shell("paste");
+    if(status>0)issue(UI(status));
+    return status==-1 || status==139;
+}
+static void mainSelection(int code)
+{
+    FileBatch b={.list=list,.rows=view,.visible=visible,.source=cwd};
+    if(selectionCommand(&b,code))post(4);
 }
 
 static int undoRestore(UndoStep *s)

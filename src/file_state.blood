@@ -1,14 +1,15 @@
 namespace veyndir
 
-// Retry collisions only. The Win32 adapter creates and records a directory
-// in one attempt, avoiding a separate check for existence.
+// Only retry ERROR_ALREADY_EXISTS. Read the thread error immediately.
 fn create_folder() needs { Ui } {
-    let k = 1i32
-    while k < 10000 {
-        let result = Ui.createAttempt(k)
-        if result == 1 { return }
-        if result < 0 { break }
-        k += 1
+    let path = [0u16; 32768]
+    for k in 1..10000 {
+        if Ui.folderName(k.to_i32(),mut path) == 0 { break }
+        if Ui.createDir(path,0) != 0 {
+            Ui.folderCreated(path)
+            return
+        }
+        if Ui.lastError() != 183 { break }
     }
     Ui.createError()
 }

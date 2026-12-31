@@ -18,7 +18,9 @@ mkdir "%PROBE%\assets" || exit /b 1
 copy assets\Veyndir.ico "%PROBE%\assets\Veyndir.ico" >nul || exit /b 1
 copy package.blood "%PROBE%\package.blood" >nul || exit /b 1
 copy native\native.c "%PROBE%\native\app.c" >nul || exit /b 1
+if /i "%~1"=="session" goto session
 copy /y tests\storage\native.c "%PROBE%\native\native.c" >nul || exit /b 1
+copy tests\storage\selection.blood "%PROBE%\src\selection_probe.blood" >nul || exit /b 1
 pushd "%PROBE%" || exit /b 1
 blood build veyndir.main -o storage.exe --release --opt s
 if errorlevel 1 (popd & exit /b 1)
@@ -28,3 +30,13 @@ if not exist checks.passed set "RESULT=1"
 popd
 echo Storage checks exited with %RESULT%. Test files remain in %PROBE%.
 exit /b %RESULT%
+
+:session
+> "%PROBE%\native\native.c" echo #define VEYNDIR_SESSION_PROBE
+>> "%PROBE%\native\native.c" echo #include "app.c"
+pushd "%PROBE%" || exit /b 1
+blood build veyndir.main -o session.exe --release --opt s
+if errorlevel 1 (popd & exit /b 1)
+popd
+pwsh -NoProfile -File scripts\test-session.ps1 -Exe "%PROBE%\session.exe"
+exit /b %ERRORLEVEL%

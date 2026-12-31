@@ -4,17 +4,69 @@ namespace veyndir
 extern service Ui {
     fn start() -> i32 = "lx_start"
     fn event() -> i32 = "lx_event"
-    fn path(action: i32, @ptr mut out: [u16]) -> u64 = "lx_path"
+    fn seed(action: i32, mut out: [u16]) -> i32 = "lx_seed"
+    fn openFile(@ptr path: [u16]) = "lx_open_file"
+    fn address() -> u64 = "lx_address"
+    fn readEdit(hwnd: u64, @ptr mut out: [u16], capacity: i32) -> i32 = "GetWindowTextW"
+    fn unquote(@ptr mut path: [u16]) = "PathUnquoteSpacesW"
+    fn relative(@ptr path: [u16]) -> i32 = "PathIsRelativeW"
+    fn parent(@ptr mut path: [u16]) -> i32 = "PathRemoveFileSpecW"
+    fn expandEnv(@ptr path: [u16], @ptr mut out: [u16], capacity: u32) -> u32 = "ExpandEnvironmentStringsW"
+    fn fullPath(@ptr path: [u16], capacity: u32, @ptr mut out: [u16], filepart: u64) -> u32 = "GetFullPathNameW"
     fn load(@ptr path: [u16], flags: i32) -> i32 = "lx_load"
     fn tab(index: i32, @ptr path: [u16], mode: i32) = "lx_tab"
-    fn createAttempt(k: i32) -> i32 = "lx_create_attempt"
+    fn folderName(k: i32, @ptr mut path: [u16]) -> i32 = "lx_folder_name"
+    fn createDir(@ptr path: [u16], attrs: u64) -> i32 = "CreateDirectoryW"
+    fn lastError() -> u32 = "GetLastError"
+    fn folderCreated(@ptr path: [u16]) = "lx_folder_created"
     fn createError() = "lx_create_error"
-    fn action(code: i32) = "lx_action"
+    fn searching() -> i32 = "lx_ui_searching"
+    fn multipleRows() -> i32 = "lx_ui_multiple_rows"
+    fn currentRow() -> i32 = "lx_ui_current_row"
+    fn alertUser(value: i32) = "lx_ui_alert_user"
+    fn setStatus(value: i32) = "lx_ui_set_status"
+    fn thumbOptions(value: i32) = "lx_ui_thumb_options"
+    fn useTools(value: i32) = "lx_ui_use_tools"
+    fn useTag(value: i32) = "lx_ui_use_tag"
+    fn themeOptions(value: i32) = "lx_ui_theme_options"
+    fn saveTheme(value: i32) = "lx_ui_save_theme"
+    fn showWelcome() = "lx_ui_show_welcome"
+    fn saveLanguage(value: i32) = "lx_ui_save_language"
+    fn showGallery(value: i32) = "lx_ui_show_gallery"
+    fn openQuick() = "lx_ui_open_quick"
+    fn stageFiles() = "lx_ui_stage_files"
+    fn showShelf() = "lx_ui_show_shelf"
+    fn showPreview() = "lx_ui_show_preview"
+    fn openTerminal() = "lx_ui_open_terminal"
+    fn showFolders() = "lx_ui_show_folders"
+    fn showExtras() = "lx_ui_show_extras"
+    fn editAddress() = "lx_ui_edit_address"
+    fn undoLastBatch() = "lx_ui_undo_last_batch"
+    fn newWindow() = "lx_ui_new_window"
+    fn revealItem(value: i32) = "lx_ui_reveal_item"
+    fn packFiles() = "lx_ui_pack_files"
+    fn selectedFolder(value: i32) -> i32 = "lx_ui_selected_folder"
+    fn terminalAt(value: i32) = "lx_ui_terminal_at"
+    fn unpackFile(value: i32) = "lx_ui_unpack_file"
+    fn searchTree() = "lx_ui_search_tree"
+    fn shellMenu() = "lx_ui_shell_menu"
+    fn editNameAt(value: i32) = "lx_ui_edit_name_at"
+    fn shellCopy() = "lx_ui_shell_copy"
+    fn shellCut() = "lx_ui_shell_cut"
+    fn transferFiles(value: i32) = "lx_ui_transfer_files"
+    fn properties() = "lx_ui_properties"
+    fn exploreHere() = "lx_ui_explore_here"
+    fn dragFiles() = "lx_ui_drag_files"
+    fn pinHere() = "lx_ui_pin_here"
+    fn showHelp() = "lx_ui_show_help"
     fn sort(column: i32, descending: i32) = "lx_sort"
-    fn sessionOpen(writing: i32) -> i32 = "lx_session_open"
-    fn sessionWords(@ptr mut words: [u32], count: u32, writing: i32) -> i32 = "lx_session_words"
-    fn sessionPath(@ptr mut path: [u16], units: u32, writing: i32) -> i32 = "lx_session_path"
-    fn sessionEnd(commit: i32) = "lx_session_end"
+    fn sessionOpen(writing: i32) -> u64 = "lx_session_open"
+    fn sessionFiles(@ptr mut target: [u16], @ptr mut temp: [u16]) -> i32 = "lx_session_files"
+    fn readFile(file: u64, @ptr mut data: [u16], bytes: u32, mut done: u32, asyncPtr: u64) -> i32 = "ReadFile"
+    fn writeFile(file: u64, @ptr data: [u16], bytes: u32, mut done: u32, asyncPtr: u64) -> i32 = "WriteFile"
+    fn closeFile(file: u64) -> i32 = "CloseHandle"
+    fn replaceFile(@ptr target: [u16], @ptr temp: [u16], backup: u64, flags: u32, exclude: u64, reserved: u64) -> i32 = "ReplaceFileW"
+    fn deleteFile(@ptr path: [u16]) -> i32 = "DeleteFileW"
 }
 
 struct Tab {
@@ -25,8 +77,8 @@ struct Tab {
 }
 
 fn target(code: i32) -> Vec<u16> needs { Ui } {
-    let buf = Vec.filled<u16>(32768, 0)
-    let n = Ui.path(code, mut buf)
+    let buf = [0u16; 32768]
+    let n = navigation_path(code, mut buf)
     let result = Vec.with_capacity<u16>(n + 1)
     for i in 0..n { result.push(buf[i]) }
     result.push(0)
@@ -61,9 +113,10 @@ fn run() -> u8 needs { Ui } {
     let flags: i32 = 3
     let closed = Vec.new<Vec<u16>>()
     let index = 0u64
-    if Ui.sessionOpen(0) != 0 {
-        index = restore_tabs(mut tabs)
-        Ui.sessionEnd(0)
+    let input = Ui.sessionOpen(0)
+    if input != 0 {
+        index = restore_tabs(input,mut tabs)
+        let _ = Ui.closeFile(input)
     }
     if tabs.is_empty() {
         tabs.push(Tab { path: target(0), tiles: mode == 3 })
@@ -74,7 +127,7 @@ fn run() -> u8 needs { Ui } {
     }
     for i in 0..tabs.len() { Ui.tab(i.to_i32(), tabs[i].path, 1) }
     if tabs.len() > 1 { Ui.tab(index.to_i32(), tabs[index].path, 0) }
-    if tabs[index].tiles { Ui.action(61) }
+    if tabs[index].tiles { Ui.showGallery(1) }
     let col: i32 = 0
     let desc: i32 = 0
     while true {
@@ -104,7 +157,7 @@ fn run() -> u8 needs { Ui } {
             if i < tabs.len() && Ui.load(tabs[i].path, flags) != 0 { index = i }
         } else if code == 50 {
             tabs[index].tiles = !tabs[index].tiles
-            Ui.action(if tabs[index].tiles { 61 } else { 60 })
+            Ui.showGallery(if tabs[index].tiles { 1 } else { 0 })
         } else if code >= 40 && code <= 44 {
             let key = code - 40
             if col == key { desc = 1 - desc } else { desc = if key == 1 || key == 3 { 1 } else { 0 } }
@@ -115,14 +168,14 @@ fn run() -> u8 needs { Ui } {
             navigate(mut tabs[index], 4, flags)
         } else if code < 20 {
             navigate(mut tabs[index], code, flags)
-        } else if code == 30 { create_folder() }
-        else { Ui.action(code) }
-        if index != last || code == 21 { Ui.action(if tabs[index].tiles { 61 } else { 60 }) }
+        } else { dispatch(code) }
+        if index != last || code == 21 { Ui.showGallery(if tabs[index].tiles { 1 } else { 0 }) }
         Ui.tab(index.to_i32(), tabs[index].path, 0)
     }
-    if Ui.sessionOpen(1) != 0 {
-        let saved = save_tabs(mut tabs, index)
-        Ui.sessionEnd(if saved { 1 } else { 0 })
+    let output = Ui.sessionOpen(1)
+    if output != 0 {
+        let saved = save_tabs(output,mut tabs,index)
+        finish_session(output,saved)
     }
     0
 }

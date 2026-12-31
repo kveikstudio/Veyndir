@@ -173,43 +173,12 @@ static void dualUp(void)
 }
 static void dualTransfer(int right)
 {
-    if (busy || dualLoading || !dualData) return;
-    if (searchMode) { issue(UI(416)); return; }
-    HWND from=right?list:dualList;
-    UINT n=ListView_GetSelectedCount(from);
-    if (!n) { issue(right?UI(417):UI(418)); return; }
-    const WCHAR *src=right?cwd:dualPath(), *dst=right?dualPath():cwd;
-    if (!lstrcmpiW(src,dst)) { issue(UI(419)); return; }
-    WCHAR **paths=calloc(n,sizeof *paths);
-    BYTE *results=calloc(n,1);
-    UINT k=0;
-    busy=1;
-    if (paths && results) {
-        WCHAR path[N];
-        for(int i=ListView_GetNextItem(from,-1,LVNI_SELECTED);i>=0 && k<n;i=ListView_GetNextItem(from,i,LVNI_SELECTED)) {
-            if (i>=(right?visible:dualData->count)) break;
-            Row *r=right?view[i]:dualData->rows[i];
-            if (FAILED(join(path,src,r->name)) || !(paths[k]=_wcsdup(path))) break;
-            k++;
-        }
-    }
-    undoTarget=dst;
-    int outcome=k==n?undoBatchDetailed(UN_COPY,paths,n,1,results):0;
-    undoTarget=NULL;
-    if (!outcome) issue(UI(420));
-    if (outcome==2) {
-        UINT done=0;
-        for(UINT i=0;i<n;i++) done+=results[i]!=0;
-        WCHAR info[256];
-        fmt(info,UI(421),done,n,undoMissingCount?UI(422):L"");
-        MessageBoxW(win,info,UI(423),MB_ICONINFORMATION);
-    }
-    while(k) free(paths[--k]);
-    free(paths);
-    free(results);
-    busy=0;
-    if(outcome>0) {
-        if(right) dualLoad(dualPath());
+    if(busy || dualLoading || !dualData)return;
+    FileBatch b={.list=right?list:dualList,.rows=right?view:dualData->rows,
+                 .visible=right?visible:dualData->count,
+                 .source=right?cwd:dualPath(),.target=right?dualPath():cwd};
+    if(selectionCommand(&b,right?1:2)){
+        if(right)dualLoad(dualPath());
         else post(4);
     }
 }

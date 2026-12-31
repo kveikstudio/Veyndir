@@ -96,9 +96,10 @@ static int dots(const WCHAR *s)
 {
     return s[0] == '.' && (!s[1] || (s[1] == '.' && !s[2]));
 }
+extern int lx_join(WCHAR *,size_t,const WCHAR *,size_t,const WCHAR *,size_t);
 static HRESULT join(WCHAR *out, const WCHAR *dir, const WCHAR *leaf)
 {
-    return StringCchPrintfW(out, N, L"%s%s%s", dir, dir[wcslen(dir) - 1] == '\\' ? L"" : L"\\", leaf);
+    return lx_join(out,N,dir,wcslen(dir),leaf,wcslen(leaf)) ? S_OK : E_INVALIDARG;
 }
 static U bytes(WIN32_FIND_DATAW *d)
 {
@@ -775,50 +776,6 @@ done:
     IShellFolder_Release(folder);
     CoTaskMemFree(root);
 }
-static void copyPaths(void)
-{
-    size_t len = 1;
-    for (int i = selected(); i >= 0; i = ListView_GetNextItem(list, i, LVNI_SELECTED))
-        len += wcslen(cwd) + wcslen(view[i]->name) + 3;
-    if (len == 1)
-        len = wcslen(cwd) + 1;
-    HGLOBAL block = GlobalAlloc(GMEM_MOVEABLE, len * 2);
-    if (!block)
-        return;
-    WCHAR *p = GlobalLock(block);
-    if (!p)
-    {
-        GlobalFree(block);
-        return;
-    }
-    if (selected() < 0)
-        wcscpy(p, cwd);
-    else
-        for (int i = selected(); i >= 0; i = ListView_GetNextItem(list, i, LVNI_SELECTED))
-        {
-            if (i != selected())
-            {
-                *p++ = 13;
-                *p++ = 10;
-            }
-            wcscpy(p, cwd);
-            p += wcslen(p);
-            if (p[-1] != '\\')
-                *p++ = '\\';
-            wcscpy(p, view[i]->name);
-            p += wcslen(p);
-        }
-    GlobalUnlock(block);
-    if (OpenClipboard(win))
-    {
-        EmptyClipboard();
-        if (SetClipboardData(CF_UNICODETEXT, block))
-            block = NULL;
-        CloseClipboard();
-    }
-    if (block)
-        GlobalFree(block);
-}
 static void searchTree(void)
 {
     if(tagsQuery(query)){issue(UI(674));return;}
@@ -880,19 +837,18 @@ static void searchTree(void)
 }
 extern int lx_shortcut(int key,int modifiers,int focus,int repeated,int searching,int loading);
 extern int lx_toolbar(unsigned button,int searching);
-extern int lx_resolve_action(int code,int searching,int multiple);
 static void toolsAction(int code);
-int lx_create_attempt(int k)
+int lx_folder_name(int k,WCHAR *path)
 {
-    WCHAR path[N];
     if (k == 1) cp(editName, UI(110));
     else fmt(editName, UI(258), k);
-    if (FAILED(join(path, cwd, editName))) return -1;
-    if (!CreateDirectoryW(path, NULL)) return GetLastError() == ERROR_ALREADY_EXISTS ? 0 : -1;
+    return SUCCEEDED(join(path,cwd,editName));
+}
+void lx_folder_created(const WCHAR *path)
+{
     rememberNew(path);
     SetWindowTextW(filter, L"");
     post(4);
-    return 1;
 }
 void lx_create_error(void)
 {
@@ -900,231 +856,97 @@ void lx_create_error(void)
     issue(UI(259));
 }
 
-void lx_action(int code)
-{
-    code = lx_resolve_action(code,searchMode,code==32 && ListView_GetSelectedCount(list)>1);
-    if(code == -1){issue(UI(265));return;}
-    if(code>=250 && code<=256){thumbSetting(code);return;}
-    if(code==210){toolsAction(code);return;}
-    if(code>=211 && code<=229){tagsAction(code);return;}
-    if(code>=230 && code<=249){themeAction(code);return;}
-    if(code>=200 && code<=202){themeSave(code-200);return;}
-    if(code==203){welcome();return;}
-    if(code>=90 && code<=98) { languageSave(win,code-90); return; }
-    if(code>=80 && code<=89) {toolsAction(code);return;}
-    int i = selected();
-    if (code == 60 || code == 61)
-    {
-        galleryMode(code == 61);
-        layout();
-        InvalidateRect(buttons[15], NULL, TRUE);
-        SetFocus(list);
-        return;
-    }
-    if (code == 70)
-    {
-        qOpen();
-        return;
-    }
-    if (code == 71)
-    {
-        shelfAdd();
-        return;
-    }
-    if (code == 72)
-    {
-        shelfOpen();
-        return;
-    }
-    if (code == 51)
-    {
-        if (i >= 0 && i < visible)
-            previewOpen();
-        return;
-    }
-    if (code == 53)
-    {
-        terminalHere(cwd);
-        return;
-    }
-    if (code == 57)
-    {
-        folderMenu();
-        return;
-    }
-    if (code == 58)
-    {
-        extraMenu();
-        return;
-    }
-    if (code == 59)
-    {
-        focusEdit(addr);
-        return;
-    }
-    if (code == 52)
-    {
-        undoLast();
-        InvalidateRect(buttons[8], NULL, TRUE);
-        return;
-    }
-    if (code == 49)
-    {
+int lx_ui_searching(void) { return searchMode; }
+int lx_ui_multiple_rows(void) { return ListView_GetSelectedCount(list)>1; }
+int lx_ui_current_row(void) { int i=selected();return i>=0 && i<visible ? i : -1; }
+void lx_ui_alert_user(int value) { issue(UI(value)); }
+void lx_ui_set_status(int value) { SetWindowTextW(status,UI(value)); }
+void lx_ui_thumb_options(int value) { thumbSetting(value); }
+void lx_ui_use_tools(int value) { toolsAction(value); }
+void lx_ui_use_tag(int value) { tagsAction(value); }
+void lx_ui_theme_options(int value) { themeAction(value); }
+void lx_ui_save_theme(int value) { themeSave(value); }
+void lx_ui_show_welcome(void) { welcome(); }
+void lx_ui_save_language(int value) { languageSave(win,value); }
+void lx_ui_show_gallery(int value) { galleryMode(value);layout();InvalidateRect(buttons[15],NULL,TRUE);SetFocus(list); }
+void lx_ui_open_quick(void) { qOpen(); }
+void lx_ui_stage_files(void) { shelfAdd(); }
+void lx_ui_show_shelf(void) { shelfOpen(); }
+void lx_ui_show_preview(void) { previewOpen(); }
+void lx_ui_open_terminal(void) { terminalHere(cwd); }
+void lx_ui_show_folders(void) { folderMenu(); }
+void lx_ui_show_extras(void) { extraMenu(); }
+void lx_ui_edit_address(void) { focusEdit(addr); }
+void lx_ui_undo_last_batch(void) { undoLast();InvalidateRect(buttons[8],NULL,TRUE); }
+void lx_ui_new_window(void) {
         WCHAR exe[N], arg[N];
         DWORD n = GetModuleFileNameW(NULL, exe, N);
         if (n && n < N && SUCCEEDED(fmt(arg, L"\"%s%s\"", cwd, cwd[wcslen(cwd) - 1] == '\\' ? L"\\" : L"")))
             ShellExecuteW(win, L"open", exe, arg, NULL, SW_SHOWNORMAL);
-        return;
-    }
-    if (code == -2 || code == -3)
-    {
-        if (code == -2 && i >= 0)
-        {
-            WCHAR full[N];
-            if (SUCCEEDED(join(full, cwd, view[i]->name)))
-            {
-                PIDLIST_ABSOLUTE pid = ILCreateFromPathW(full);
-                if (pid)
-                {
-                    SHOpenFolderAndSelectItems(pid, 0, NULL, 0);
-                    ILFree(pid);
-                }
-            }
-        }
-        else
-            SetWindowTextW(status, UI(256));
-        return;
-    }
-    if (code == 55)
-    {
-        if (i >= 0)
-            archiveCreate();
-        else
-            issue(UI(257));
-        return;
-    }
-    if ((code == 54 || code == 56) && i >= 0 && i < visible)
-    {
-        WCHAR p[N];
-        if (SUCCEEDED(join(p, cwd, view[i]->name)))
-        {
-            if (code == 54 && (view[i]->attr & DIR))
-                terminalHere(p);
-            if (code == 56 && !(view[i]->attr & DIR) && archiveType(p))
-                archiveExtract(p);
-        }
-        return;
-    }
-    if (code == 47)
-    {
-        searchTree();
-        return;
-    }
-    if (code == 31)
-        shell(NULL);
-    if (code == 32 && i >= 0)
-        ListView_EditLabel(list, i);
-    if (code == 33)
-        shell("copy");
-    if (code == 34)
-        shell("cut");
-    if (code == 35)
-        pasteSelection();
-    if (code == 36 && i >= 0)
-        recycleSelection();
-    if (code == 37)
-        copyPaths();
-    if (code == 38)
-        shell("properties");
-    if (code == 39)
-        ShellExecuteW(win, L"explore", cwd, NULL, NULL, SW_SHOWNORMAL);
-    if (code == 45)
-    {
-        busy = 1;
-        shell("drag");
-        busy = 0;
-    }
-    if (code == 46)
-        togglePin();
-    if (code == 48)
-        MessageBoxW(
-            win,
-            UI(261),
-            UI(262), MB_OK);
 }
-U lx_path(int code, WCHAR *out)
+void lx_ui_reveal_item(int value) {
+    WCHAR full[N];
+    if(FAILED(join(full,cwd,view[value]->name)))return;
+    PIDLIST_ABSOLUTE pid=ILCreateFromPathW(full);
+    if(pid){
+        SHOpenFolderAndSelectItems(pid,0,NULL,0);
+        ILFree(pid);
+    }
+}
+void lx_ui_pack_files(void) { archiveCreate(); }
+int lx_ui_selected_folder(int value) { return !!(view[value]->attr & DIR); }
+void lx_ui_terminal_at(int value) { WCHAR path[N];if(SUCCEEDED(join(path,cwd,view[value]->name)))terminalHere(path); }
+void lx_ui_unpack_file(int value) { WCHAR path[N];if(SUCCEEDED(join(path,cwd,view[value]->name)) && archiveType(path))archiveExtract(path); }
+void lx_ui_search_tree(void) { searchTree(); }
+void lx_ui_shell_menu(void) { shell(NULL); }
+void lx_ui_edit_name_at(int value) { ListView_EditLabel(list,value); }
+void lx_ui_shell_copy(void) { shell("copy"); }
+void lx_ui_shell_cut(void) { shell("cut"); }
+void lx_ui_transfer_files(int value) { mainSelection(value); }
+void lx_ui_properties(void) { shell("properties"); }
+void lx_ui_explore_here(void) { ShellExecuteW(win,L"explore",cwd,NULL,NULL,SW_SHOWNORMAL); }
+void lx_ui_drag_files(void) { busy=1;shell("drag");busy=0; }
+void lx_ui_pin_here(void) { togglePin(); }
+void lx_ui_show_help(void) { MessageBoxW(win,UI(261),UI(262),MB_OK); }
+HWND lx_address(void){return addr;}
+int lx_seed(int code,WCHAR *out,size_t cap)
 {
-    WCHAR path[N] = L"";
-    *out = 0;
-    if (code == 0)
-    {
-        int n = 0;
-        WCHAR **v = CommandLineToArgvW(GetCommandLineW(), &n);
-        if(vDesktop) {
-            if(FAILED(SHGetFolderPathW(NULL,CSIDL_DESKTOPDIRECTORY,NULL,0,path)))cp(path,places[0]);
+    if(cap!=N)return 0;
+    switch(code){
+    case 0:{
+        if(vDesktop && SUCCEEDED(SHGetFolderPathW(NULL,CSIDL_DESKTOPDIRECTORY,NULL,0,out)))return 1;
+        if(vDesktop || vDialog)return SUCCEEDED(StringCchCopyW(out,cap,places[0]));
+        int n=0;
+        WCHAR **v=CommandLineToArgvW(GetCommandLineW(),&n);
+        if(v && n>1){
+            BOOL ok=SUCCEEDED(StringCchCopyW(out,cap,v[1]));
+            LocalFree(v);
+            return ok;
         }
-        else if(vDialog) cp(path,places[0]);
-        else if (n > 1)
-            cp(path, v[1]);
-        else
-            GetEnvironmentVariableW(L"USERPROFILE", path, N);
         LocalFree(v);
+        DWORD len=GetEnvironmentVariableW(L"USERPROFILE",out,N);
+        return len && len<cap;
     }
-    if (code == 10)
-        cp(path, places[0]);
-    if (code == 3)
-    {
-        cp(path, cwd);
-        PathRemoveFileSpecW(path);
+    case 10:return SUCCEEDED(StringCchCopyW(out,cap,places[0]));
+    case 3:return SUCCEEDED(StringCchCopyW(out,cap,cwd));
+    case 8:case 28:return SUCCEEDED(StringCchCopyW(out,cap,crumbTarget));
+    case 7:{
+        int k=(int)SendMessageW(side,LB_GETCURSEL,0,0);
+        return k>=0 && k<placeCount && SUCCEEDED(StringCchCopyW(out,cap,places[k]));
     }
-    if (code == 8 || code == 28)
-        cp(path, crumbTarget);
-    if (code == 6)
-    {
-        WCHAR typed[N];
-        GetWindowTextW(addr, typed, N);
-        PathUnquoteSpacesW(typed);
-        if (ExpandEnvironmentStringsW(typed, path, N) > N)
-            return 0;
-        if (PathIsRelativeW(path))
-        {
-            cp(typed, path);
-            if (FAILED(join(path, cwd, typed)))
-                return 0;
-        }
+    case 5:case 22:{
+        int i=selected();
+        if(i<0 || i>=visible || FAILED(join(out,cwd,view[i]->name)))return 0;
+        return (view[i]->attr&DIR)?1:2;
     }
-    if (code == 7)
-    {
-        int k = (int)SendMessageW(side, LB_GETCURSEL, 0, 0);
-        if (k >= 0 && k < placeCount)
-            cp(path, places[k]);
+    default:return 0;
     }
-    if (code == 5 || code == 22)
-    {
-        int i = selected();
-        if (i < 0 || i >= visible || FAILED(join(path, cwd, view[i]->name)))
-            return 0;
-        if (!(view[i]->attr & DIR))
-        {
-            if(code==5 && vDialog){vTransfer();return 0;}
-            if (code == 5 && archiveType(path))
-            {
-                archiveBrowse(path);
-                return 0;
-            }
-            if (code == 5 && (INT_PTR)ShellExecuteW(win, L"open", path, NULL, cwd, SW_SHOWNORMAL) <= 32)
-                issue(UI(264));
-            return 0;
-        }
-    }
-    if (!*path)
-        return 0;
-    DWORD len = GetFullPathNameW(path, N, out, NULL);
-    if (!len || len >= N)
-        return 0;
-    while (len > 3 && out[len - 1] == '\\')
-        out[--len] = 0;
-    return len;
+}
+void lx_open_file(const WCHAR *path)
+{
+    if(vDialog)vTransfer();
+    else if(archiveType(path))archiveBrowse(path);
+    else if((INT_PTR)ShellExecuteW(win,L"open",path,NULL,cwd,SW_SHOWNORMAL)<=32)issue(UI(264));
 }
 void lx_tab(int i, const WCHAR *path, int mode)
 {
@@ -1215,22 +1037,16 @@ static void cell(NMLVDISPINFOW *info)
     }
     StringCchCopyW(it->pszText, it->cchTextMax, buf);
 }
+extern int lx_rename_single(const WCHAR *,size_t,const WCHAR *,size_t,const WCHAR *,size_t);
+void lx_remember_rename(const WCHAR *from,const WCHAR *to){rememberRename(from,to);}
 static void renameItem(NMLVDISPINFOW *info)
 {
-    int i = info->item.iItem;
-    WCHAR *name = info->item.pszText;
-    if (!name || !*name || i < 0 || i >= visible)
-        return;
-    WCHAR from[N], to[N];
-    size_t n = wcslen(name);
-    if (!lx_rename_valid(name, n) ||
-        FAILED(join(from, cwd, view[i]->name)) || FAILED(join(to, cwd, name)) || !MoveFileW(from, to))
-    {
-        issue(UI(269));
-        return;
-    }
-    rememberRename(from, to);
-    post(4);
+    int i=info->item.iItem;
+    WCHAR *name=info->item.pszText;
+    if(!name || !*name || i<0 || i>=visible)return;
+    const WCHAR *old=view[i]->name;
+    if(lx_rename_single(cwd,wcslen(cwd),old,wcslen(old),name,wcslen(name)))post(4);
+    else issue(UI(269));
 }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
