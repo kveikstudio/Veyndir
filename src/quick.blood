@@ -1,0 +1,11 @@
+namespace veyndir
+
+// Folder names precede incidental matches in a parent folder. A pure
+// substring match in the whole path still qualifies for the result list.
+@export("lx_path_rank")
+pub fn path_rank(name_match: i32, name_len: u32, term_len: u32) -> i32 {
+    if name_match == 0 && name_len == term_len { return 0 }
+    if name_match == 0 { return 1 }
+    if name_match > 0 { return 2 }
+    3
+}

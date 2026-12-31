@@ -1,0 +1,55 @@
+namespace veyndir
+
+// Interpret a size expression once, not once per file. A zero result
+// leaves the whole query available for ordinary filename matching.
+@export("lx_threshold")
+pub fn threshold(text: [u16]) -> u64 {
+    if text.len() < 2 || (text[0] != 60 && text[0] != 62) { return 0 }
+    let i = 1u64
+    let amount = 0u64
+    while i < text.len() && text[i] >= 48 && text[i] <= 57 {
+        if amount > 999999999 { return 0 }
+        amount = amount * 10 + (text[i] - 48).to_u64()
+        i += 1
+    }
+    if i == 1 { return 0 }
+    while i < text.len() && text[i] == 32 { i += 1 }
+    let unit = 1u64
+    if i < text.len() {
+        let c = text[i] | 32
+        if c == 107 { unit = 1024 }
+        else if c == 109 { unit = 1048576 }
+        else if c == 103 { unit = 1073741824 }
+        else if c == 116 { unit = 1099511627776 }
+        else if c != 98 { return 0 }
+        i += 1
+        if unit > 1 {
+            if i < text.len() && (text[i] | 32) == 105 { i += 1 }
+            if i < text.len() && (text[i] | 32) == 98 { i += 1 }
+        }
+    }
+    if i != text.len() || amount > 9000000000000000000u64 / unit { return 0 }
+    amount * unit + 1
+}
+
+// For size ordering, unknown sizes always stay at the end.
+@export("lx_rank")
+pub fn rank(key: i32, desc: i32, a: u64, b: u64, attr_a: u32, attr_b: u32, state_a: i32, state_b: i32) -> i32 {
+    if key != 1 {
+        if (attr_a & 16) != (attr_b & 16) { return if (attr_a & 16) != 0 { -1 } else { 1 } }
+    } else {
+        let unknown_a = state_a == 1 || state_a == 3
+        let unknown_b = state_b == 1 || state_b == 3
+        if unknown_a != unknown_b { return if unknown_a { 1 } else { -1 } }
+        if a != b { return if (a > b) == (desc == 0) { 1 } else { -1 } }
+    }
+    0
+}
+
+@export("lx_match_size")
+pub fn match_size(bound: u64, larger: i32, bytes: u64, state: i32) -> i32 {
+    if state == 1 || state == 3 || bound == 0 { return 0 }
+    if larger == 1 && bytes > bound - 1 { return 1 }
+    if larger == 0 && state == 0 && bytes < bound - 1 { return 1 }
+    0
+}

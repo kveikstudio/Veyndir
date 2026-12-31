@@ -1,0 +1,140 @@
+namespace veyndir
+
+// All paths stay UTF-16, including when moved between history and tabs.
+extern service Ui {
+    fn start() -> i32 = "lx_start"
+    fn event() -> i32 = "lx_event"
+    fn path(action: i32, @ptr mut out: [u16]) -> u64 = "lx_path"
+    fn load(@ptr path: [u16], flags: i32) -> i32 = "lx_load"
+    fn tab(index: i32, @ptr path: [u16], mode: i32) = "lx_tab"
+    fn action(code: i32) = "lx_action"
+    fn sort(column: i32, descending: i32) = "lx_sort"
+    fn session(count: i32, active: i32) -> i32 = "lx_session_begin"
+    fn readTab(@ptr mut out: [u16]) -> i32 = "lx_session_read"
+    fn activeTab() -> i32 = "lx_session_selected"
+    fn saveTab(@ptr path: [u16], tiles: i32) = "lx_session_write"
+}
+
+struct Tab {
+    path: Vec<u16>
+    tiles: bool = false
+    back: Vec<Vec<u16>> = []
+    forward: Vec<Vec<u16>> = []
+}
+
+fn target(code: i32) -> Vec<u16> needs { Ui } {
+    let buf = Vec.filled<u16>(32768, 0)
+    let n = Ui.path(code, mut buf)
+    let result = Vec.with_capacity<u16>(n + 1)
+    for i in 0..n { result.push(buf[i]) }
+    result.push(0)
+    result
+}
+
+fn navigate(mut t: Tab, code: i32, flags: i32) needs { Ui } {
+    if code == 1 && t.back.is_empty() { return }
+    if code == 2 && t.forward.is_empty() { return }
+    let next = if code == 1 { t.back[t.back.len()-1].clone() }
+        else if code == 2 { t.forward[t.forward.len()-1].clone() }
+        else if code == 4 { t.path.clone() }
+        else { target(code) }
+    if next.len() <= 1 || Ui.load(next, if code == 4 { flags + 4 } else { flags }) == 0 { return }
+    if code == 1 {
+        let _ = try { t.back.pop()? } catch { NotFound => return }
+        t.forward.push(t.path.clone())
+    } else if code != 4 {
+        if t.back.len() >= 128 { t.back.clear() }
+        t.back.push(t.path.clone())
+        if code == 2 { let _ = try { t.forward.pop()? } catch { NotFound => return } }
+        else { t.forward.clear() }
+    }
+    t.path = next
+}
+
+fn run() -> u8 needs { Ui } {
+    let mode = Ui.start()
+    if mode == 0 { return 1 }
+    if mode == 2 { return 0 }
+    let tabs = Vec.new<Tab>()
+    let flags: i32 = 3
+    let closed = Vec.new<Vec<u16>>()
+    let index = 0u64
+    let restored = Ui.session(0, 0).to_u64()
+    if restored > 0 {
+        let buf = Vec.filled<u16>(32768, 0)
+        for i in 0..restored {
+            let meta = Ui.readTab(mut buf).to_u64()
+            if meta == 0 { tabs.clear(); break }
+            let n = meta / 2 + 1
+            let path = Vec.with_capacity<u16>(n)
+            for j in 0..n { path.push(buf[j]) }
+            tabs.push(Tab { path, tiles: meta % 2 == 1 })
+        }
+    }
+    if tabs.is_empty() {
+        tabs.push(Tab { path: target(0), tiles: mode == 3 })
+    } else { index = Ui.activeTab().to_u64() }
+    if Ui.load(tabs[index].path, flags) == 0 {
+        tabs[index].path = target(10)
+        let _ = Ui.load(tabs[index].path, flags)
+    }
+    for i in 0..tabs.len() { Ui.tab(i.to_i32(), tabs[i].path, 1) }
+    if tabs.len() > 1 { Ui.tab(index.to_i32(), tabs[index].path, 0) }
+    if tabs[index].tiles { Ui.action(61) }
+    let col: i32 = 0
+    let desc: i32 = 0
+    while true {
+        let code = Ui.event()
+        if code <= 0 { break }
+        let last = index
+        if code == 20 || code == 22 || code == 26 || code == 28 {
+            if code == 26 && closed.is_empty() { continue }
+            let path = if code == 22 || code == 28 { target(code) } else if code == 26 { closed[closed.len()-1].clone() } else { tabs[index].path.clone() }
+            if path.len() <= 1 || Ui.load(path, flags) == 0 { continue }
+            if code == 26 { let _ = try { closed.pop()? } catch { NotFound => continue } }
+            index = tabs.len()
+            tabs.push(Tab { path })
+            Ui.tab(index.to_i32(), tabs[index].path, 1)
+        } else if code == 21 {
+            if tabs.len() == 1 { break }
+            if closed.len() >= 20 { closed.clear() }
+            closed.push(tabs[index].path.clone())
+            Ui.tab(index.to_i32(), tabs[index].path, 2)
+            let remaining = Vec.new<Tab>()
+            for i in 0..tabs.len() { if i != index { remaining.push(tabs[i].clone()) } }
+            tabs = remaining
+            if index >= tabs.len() { index -= 1 }
+            let _ = Ui.load(tabs[index].path, flags)
+        } else if code >= 1000 || code == 23 || code == 27 {
+            let i = if code == 23 { (index + 1) % tabs.len() } else if code == 27 { (index + tabs.len() - 1) % tabs.len() } else { (code - 1000).to_u64() }
+            if i < tabs.len() && Ui.load(tabs[i].path, flags) != 0 { index = i }
+        } else if code == 50 {
+            tabs[index].tiles = !tabs[index].tiles
+            Ui.action(if tabs[index].tiles { 61 } else { 60 })
+        } else if code >= 40 && code <= 44 {
+            let key = code - 40
+            if col == key { desc = 1 - desc } else { desc = if key == 1 || key == 3 { 1 } else { 0 } }
+            col = key
+            Ui.sort(col, desc)
+        } else if code == 24 || code == 25 {
+            flags = flags ^ (if code == 24 { 1 } else { 2 })
+            navigate(mut tabs[index], 4, flags)
+        } else if code < 20 {
+            navigate(mut tabs[index], code, flags)
+        } else { Ui.action(code) }
+        if index != last || code == 21 { Ui.action(if tabs[index].tiles { 61 } else { 60 }) }
+        Ui.tab(index.to_i32(), tabs[index].path, 0)
+    }
+    let first = if tabs.len() <= 32 || index < 16 { 0u64 }
+        else if index + 16 >= tabs.len() { tabs.len() - 32 }
+        else { index - 16 }
+    let limit = if tabs.len() > 32 { first + 32 } else { tabs.len() }
+    if Ui.session((limit - first).to_i32(), (index - first).to_i32()) > 0 {
+        for i in first..limit { Ui.saveTab(tabs[i].path, if tabs[i].tiles { 1 } else { 0 }) }
+    }
+    0
+}
+
+pub fn main() -> u8 { provide { Ui } { run() } }
+
+

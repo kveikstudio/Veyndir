@@ -1,0 +1,38 @@
+namespace veyndir
+
+// Each background worker walks its own subtree. No file contents
+// are opened. Ignore junctions and mark inaccessible paths as partial.
+extern service Disk {
+    fn open(job: u64) -> u64 = "lx_open"
+    fn next(cursor: u64) -> i32 = "lx_next"
+    fn size(cursor: u64) -> u64 = "lx_size"
+    fn down(cursor: u64) = "lx_down"
+    fn close(cursor: u64) = "lx_close"
+    fn stale(job: u64) -> i32 = "lx_stale"
+    fn partial(job: u64) = "lx_partial"
+    fn searching(job: u64) -> i32 = "lx_searching"
+    fn collect(cursor: u64, kind: i32) = "lx_collect"
+}
+
+fn walk(job: u64, depth: u32) -> u64 needs { Disk } {
+    if depth >= 160 { Disk.partial(job); return 0 }
+    let it = Disk.open(job)
+    if it == 0 { Disk.partial(job); return 0 }
+    let total = 0u64
+    let search = Disk.searching(job) != 0
+    while Disk.stale(job) == 0 {
+        let kind = Disk.next(it)
+        if kind == 0 { break }
+        if search && kind != 3 { Disk.collect(it, kind) }
+        if kind == 1 { total += Disk.size(it) }
+        else if kind == 2 {
+            Disk.down(it)
+            total += walk(job, depth + 1)
+        } else { Disk.partial(job) }
+    }
+    Disk.close(it)
+    total
+}
+
+@export("lx_measure")
+pub fn measure(job: u64) -> u64 { provide { Disk } { walk(job, 0) } }

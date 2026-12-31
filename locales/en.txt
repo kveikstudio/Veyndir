@@ -1,0 +1,394 @@
+0|%s%s    ·    %d entries
+3|Logical sizes  ·  Largest entries first
+4|Calculating sizes …
+5|No known sizes above 0 bytes
+6|Other
+8|%s%d pending   ·   %d incomplete or skipped%s
+9|Loading folder   ·   
+10|   ·   Hidden items excluded at this level
+11|Enter / Double-click   Open folder or select file      ·      Backspace   Up      ·      Esc   Close
+12|Exit search first.
+13|Enable folder sizes for analysis?
+16|Veyndir   ·   Storage usage
+18|Excerpt  ·  128 KiB
+19|Folder
+20|File unavailable
+21|Online only  ·  Skipping download for preview
+23|Page %u / %u    ·    PgUp / PgDn
+24|Properties
+25|Text excerpt
+26|Archive contents
+29|No preview available
+31|Preview unavailable
+36|Space to close
+37|Loading preview …
+41|Video unavailable
+45|Preview
+59|Open a supported Windows Open or Save dialog first. Custom dialogs and folder pickers are unsupported.
+61|Could not start selection.
+62|The original file dialog is no longer available.
+63|Select a single file or folder.
+65|Replace the file name in the Windows dialog with this path?\n\n%.1200s\n\nConfirm Open or Save in that dialog.
+66|Veyndir · Send path
+67|The dialog rejected the path. Copy it with Ctrl+Shift+C.
+70| · Ctrl+Alt+V
+72|Open Veyndir
+73|Release Win+E
+74|Disable dialog helper
+75|Disable all Veyndir shortcuts
+77|The helper is already running. Use Settings to switch.
+79|Veyndir · Shortcuts
+80|Shortcut unavailable. It may already be in use.
+81|A shortcut is already in use. Check the system tray.
+82|Use Win+E for Veyndir and start at every sign-in?\n\nThe tray helper checks only the shortcut and records no input. Disable it here or in the system tray.
+83|Enable Ctrl+Alt+V for Windows file dialogs and start at every sign-in?\n\nIn supported Open or Save dialogs the shortcut opens Veyndir to select a path. The helper stays in the system tray.
+84|Veyndir · Windows integration
+85|Could not change the shortcut. Check the system tray and other shortcuts.
+88|Could not start the helper.
+89|Open the Desktop folder in a borderless Veyndir workspace now and at every sign-in?\n\nCtrl+Alt+D toggles the workspace between front and back. Alt+F4 closes it until the next sign-in. The Windows desktop and taskbar stay in place.
+91|Could not open the workspace.
+97|The file dialog is no longer available.
+106|Back
+107|Forward
+108|Up
+109|Refresh
+110|New folder
+111|Undo
+112|Terminal
+113|ZIP
+114|More
+115|Deep search
+116|Pin
+117|Help
+118|Gallery
+119|Quick path
+120|Shelf
+122|QUICK ACCESS
+124|Ctrl+P
+126|Details
+128|Address
+129|New tab (Ctrl+T)
+130|Close tab (Ctrl+W)
+131|Switch view (Ctrl+G)
+135|Veyndir · Start selected Windows features at sign-in
+136|Could not safely update the startup shortcut. Check Windows Startup and the installation path.
+137|Move %d item%s to the Recycle Bin?
+139|Some items could not be recycled or recorded for undo. Check the folder and the Recycle Bin.
+140|The clipboard is busy.
+141|Paste incomplete. Check source, destination and permissions. Review changed destinations.
+142|%u of %u transferred. %u skipped or incomplete.%s
+143| Some changes cannot be undone.
+144|Veyndir  ·  Paste
+145|  Nothing to undo
+146|Rename
+147|Create folder
+148|Copy
+149|Move
+150|Move to Recycle Bin
+151|Undo “%s”? (%d item%s)\n\n%.600s%s
+152|\n\nCopies including current folder contents will go to the Recycle Bin.
+153|\n\nCopies will go to the Recycle Bin.
+154|Veyndir  ·  Undo
+155|Could not safely undo this step. The item may have changed, the folder may contain files or the name may be taken.\n\nRemove this step from history to access earlier steps?
+161|%s   ·   %d matches   ·   %d files   ·   %d skipped   ·   %d errors
+162|Searching
+163|Limit reached
+164|Cancelled
+165|Done
+166|Search
+167|Could not start search.
+168|Stop
+169|Content search requires a local drive.
+171|Missing tools\\bgrep.exe.
+173|Veyndir · Search file contents
+174|Find text in this folder and its subfolders
+176|Local files up to 64 MiB   ·   500 matches max, 100 per file   ·   Double-click to show location
+177|File
+178|Line
+179|Text
+180|  Shelf: %d added, %d total%s%s
+181|   ·   Duplicates skipped
+182|   ·   Unavailable items skipped
+183|  Select files or folders and press Ctrl+Space.
+184|This item is missing or has been replaced. Remove it from the shelf and add it again if needed.
+185|This item is already in the destination folder. Remove it from the shelf or choose another destination.
+186|The selection includes the destination folder. Open a different destination.
+187|A folder on the shelf already contains this item. Remove one of the two from the shelf.
+188|Review shelf
+189|Move %d items from the shelf here?\n\n%s\n\nOriginals will leave their current folders. For conflicting names you can keep both or skip items.
+190|Move shelf items
+191|The selection changed. Review it again.
+192|The destination folder is missing or has been replaced. Reopen the intended folder and the shelf.
+193|Check destination
+194|Low memory. Selection retained.
+195|\n\nUndo unavailable for %d transferred items.
+196|%d transferred, %d still on the shelf.%s%s
+197|\n\nSkipped or incomplete items remain available for retry.
+198|Shelf   ·   %d
+199|Ctrl+Space adds the selection. Remove and Clear leave files unchanged.
+200|Destination
+201|PATH   ·   COPY AND MOVE APPLY TO THE ENTIRE SHELF
+203|Veyndir  ·  Shelf
+205|Name
+206|Type
+207|Source path
+208|Remove
+209|Clear
+210|Close
+211|Move here
+212|Copy here
+225|Shortcut
+226|     ·     %d selected   %s%s
+227|  %d items%s     ·     %s
+228|Reading folder …
+229|Folder partially loaded
+230|Calculating folder sizes …
+231|Space  Preview       ·       Ctrl+L  Address
+232|Folder sizes off
+233|  %s   ·   %d matches%s    ·    Esc exits search
+234|Searching …
+235|Subfolders
+236|  (incomplete)
+239|Folder unavailable or access denied.
+241| · Path selection
+242| · Workspace
+243|Copy path
+244|Batch rename\tF2
+245|Rename\tF2
+246|Open in new tab
+247|Open terminal in this folder
+248|Preview\tSpace
+249|Add to shelf\tCtrl+Space
+250|Save selection as ZIP
+251|Extract archive
+252|  Windows could not run the command.
+253|  Enter a search term and press Ctrl+Shift+F
+256|  Press Esc to return. Right-click to show location.
+257|Select files or folders first.
+258|New folder (%d)
+259|Could not create folder.
+261|F9    Second pane · F8    Compare folders · F7    Storage usage\nCtrl+F2    Batch rename · Ctrl+Alt+F    Search file contents\nCtrl+P    Quick path · Ctrl+Enter    New tab\nCtrl+Space    Add to shelf · Ctrl+Shift+Space    Open shelf\nSpace    Toggle preview · Arrow keys to browse\nCtrl+G    Gallery or details · Ctrl+Z    Undo\nCtrl+Alt+T    Terminal · Ctrl+Shift+T    Reopen tab\nZIP and RAR: Double-click to browse, right-click to extract.\n\nCtrl+L    Edit address\nCtrl+F    Filter current folder\nCtrl+Shift+F    Search subfolders with filter\nFilters:  ext:pdf, >100MB, <1GiB, :folders, :files\nSearch by name, extension or file size, up to 4,096 results.\nRight-click a match to show its location. Esc exits search.\n\nCtrl+D    Pin or unpin location\nCtrl+T / Ctrl+W    Create or close tab\nCtrl+Tab    Next tab\nCtrl+Enter    Open folder in new tab\nAlt+← / → / ↑    Back, forward, parent folder\nCtrl+H    Hidden files\nF5    Refresh\n\nF2    Rename\nCtrl+Shift+N    New folder\nCtrl+Shift+C    Copy paths\nAlt+Enter    Properties\n\n…  Calculating     ≥  Partial total     —  Unavailable\nFolder sizes use logical file sizes. Links are skipped.
+262|Veyndir   ·   Quick help
+264|Could not open file.
+265|Exit search with Esc first.
+269|Rename failed. Check the name and permissions.
+270|Archive operation in progress. Please wait.
+271|Places
+273|Cannot pin this path.
+274|Ten places are already pinned.
+275|Could not save this location.
+276|Desktop
+277|Downloads
+278|Documents
+279|Pictures
+280|Music
+281|Videos
+282|Drive   %c:
+286|Filter   ·   Ctrl+F
+289|Size
+290|Modified
+291|Cloud
+292|Send path
+293|Ctrl+Alt+D is in use. Open the workspace from the taskbar.
+295|  Select all is available after loading.
+315|Title
+316|Subject
+317|Author
+318|Keywords
+319|Comment
+322|\r\nLegacy Office format · Document properties only
+360|TRUE
+361|FALSE
+364|Sheet
+365|Slide
+367|\r\n\r\n… Preview truncated or incomplete.
+374|Open with Veyndir
+376|Could not safely read the current default for folders.
+377|Restore the previous default for folders?
+378|Another app is now the default. Remove the old Veyndir entry and keep the new default?
+379|Set Veyndir as the default for file system folders for your Windows account?\n\nWindows and some apps use their own commands. This setting leaves Win+E, drives, file dialogs and the desktop unchanged.\n\nTurn this off here before moving or deleting Veyndir.
+380|Veyndir  ·  Open folders
+381|Could not fully update the default for folders. Check the menu again.
+383|Also selected
+384|At destination
+386|Veyndir  ·  Name conflicts
+387|%s    ·    %u %s in %u %s
+388|conflict
+389|conflicts
+390|item
+391|items
+392|Source
+393|Already taken
+394|If keeping both
+395|Applies to all conflicts. Existing files stay unchanged.
+396|Cancel
+397|Skip conflicts
+398|Keep both
+403|Could not remove the saved session.
+404|Could not create session file.
+411|Enter a full folder path.
+412|Could not open path.
+413|Could not load the second folder.
+414|Could not read the entire folder.
+415|Path too long.
+416|Close deep search first.
+417|Select an item on the left.
+418|Select an item on the right.
+419|Open two different folders.
+420|Copy incomplete. Check source and destination.
+421|%u of %u copied.%s
+422| Limited undo available.
+423|Veyndir  ·  Copy
+425|Second folder
+428|← Copy left
+429|Copy right →
+443|Invalid
+444|Taken
+445|Duplicate
+446|Check %d of %d names
+447|Renaming %d of %d
+448|Ready
+449|Unchanged
+451|Veyndir  ·  Batch rename
+452|Replace with
+453|Name pattern
+454|{name} Name after replacement     {n} Number     {n:03} 001, 002, …     Extensions are preserved.
+455|Original
+456|Status
+457|Select items to rename in the folder.
+458|Renamed %d of %d. Stopped because source or destination is unavailable or locked.%s
+459| Press Ctrl+Z to undo completed changes.
+460|Could not safely read selection.
+461|Recent and pinned
+462|%d folders%s
+463|   ·   Searching …
+464|   ·   Incomplete results
+467|FOLDER PREVIEW
+468|No matching folders
+469|Select a folder
+470|Loading contents …
+471|%d folders    ·    %d files%s
+472|    (excerpt)
+473|↑ ↓   Select          Enter   Open          Ctrl+Enter   New tab          Esc   Close
+475|Quick path    ·    Path or abbreviation like trvl vid
+476|%d entries   ·   %s
+477|Archive partially readable
+478|Enter opens folders   ·   Backspace goes back
+479|This file is encrypted.
+480|Extract the entire archive to a new folder next to it?
+481|Extract only selected entries with their folder paths to a new folder next to the archive?
+482|Veyndir · Extract
+483|↑  Back
+484|Reading entries …
+485|Extract selection
+486|Extract all
+487|Cannot read archive.
+488|Locked
+489|The archive must be available locally.
+492|Cannot open archive.
+494|%s%ld checked    ·    %d differences    ·    %d unchecked
+495|Partial view (limit reached)    ·    
+496|Comparing folders …    %ld entries
+497|Left only
+498|Right only
+499|Different type
+500|Newer on left
+501|Newer on right
+502|Different size
+503|Unchecked
+505|Veyndir  ·  Compare folders
+506|Comparing folders …
+507|Right
+508|Left
+509|Relative path
+510|Result
+511|Compares names, types, sizes and modification times. File contents are excluded.
+512|Select a second folder to compare
+513|Insufficient memory for comparison.
+514|Select two accessible local folders.
+515|Comparison window unavailable.
+516|Could not start comparison.
+517|  Drop here to pin  ·  Folders stay in place
+518|  Already in the sidebar
+519|  Pin local or accessible folders only
+520|  %u folders pinned%s%s
+521|  ·  All ten slots taken
+522|  ·  Files or duplicates skipped
+523|  All ten slots taken. Use Ctrl+D to unpin a folder.
+524|  Could not save favorites.
+525|  No eligible folders selected.
+530|Loading video …
+532|%d:%02d    ·    Muted
+534|Video preview
+536|Online only
+537|Partly local
+538|Pinned
+539|Synced
+540|Cloud folder
+546|Could not start a terminal in this folder.
+547|Open terminal here\tCtrl+Alt+T
+548|New tab\tCtrl+T
+549|New folder\tCtrl+Shift+N
+550|Paste\tCtrl+V
+551|Copy folder path
+552|Undo\tCtrl+Z
+553|Details\tCtrl+G
+554|Gallery\tCtrl+G
+555|Show hidden items\tCtrl+H
+556|Folder sizes
+557|Refresh\tF5
+558|Second pane\tF9
+559|Compare folders\tF8
+560|Storage usage\tF7
+561|Search file contents\tCtrl+Alt+F
+562|Batch rename\tCtrl+F2
+563|Properties\tAlt+Enter
+564|Show in Windows Explorer
+565|Reopen closed tab\tCtrl+Shift+T
+566|Restore last session
+567|Use Veyndir as default for folders
+568|Win+E for Veyndir
+569|File dialog helper\tCtrl+Alt+V
+570|Desktop workspace\tCtrl+Alt+D
+571|Settings
+572|Quick help\tF1
+576|Cannot read archive. Check format, password protection or Windows codec.
+577|(unknown name)
+579|Empty archive
+580|\r\nPartially unreadable.
+581|\r\nMore entries hidden.
+588|Archive
+591|Archive operation cancelled. Destination incomplete. Check password protection, file names and free space. Extraction limits are 100,000 entries and 64 GiB.
+592|Archive operation failed. Check format, permissions and Windows archive support.
+593|Archive operation complete. Links and special file types were skipped.
+594|  Done   ·   %s
+595|Archive operation already in progress.
+596|  Creating ZIP …
+597|  Extracting archive …
+598|Could not start archive operation.
+599|Invalid selection. Try again in the source folder.
+600|Language
+601|Automatic (Windows)
+602|The language will change at the next launch.
+603|Could not save language.
+604|Home
+605|Appearance
+606|Use Windows setting
+607|Light
+608|Dark
+609|Getting started
+610|Welcome to Veyndir
+611|Ctrl+P   Find a folder, select with ↑ ↓ and press Enter.
+612|Space   Preview a file. Browse with ← →.
+613|Ctrl+T   New tab     ·     Ctrl+G   Gallery
+614|Collect files and folders with Ctrl+Space. At the destination, press Ctrl+Shift+Space to open the shelf and copy or move everything together. The shelf clears when you close Veyndir.
+615|Open Veyndir with Win+E (optional, starts at sign-in)
+616|Get started
+617|Could not save appearance.
+618|Skip
+619|Next
+620|+  Add to shelf
+621|Shelf   ·   empty
+622|✓   Veyndir.ico is on the shelf
+623|Practice with sample data. Your files stay unchanged.
+624|Find these options under … → Settings. Win+E requires a separate confirmation.

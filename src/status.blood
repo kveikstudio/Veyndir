@@ -1,0 +1,15 @@
+namespace veyndir
+
+// Decode Windows file attributes and CF_PLACEHOLDER_STATE metadata only.
+// Absence of the IN_SYNC flag does not prove a running sync or an error.
+@export("lx_cloud")
+pub fn cloud(attr: u32, state: u32) -> i32 {
+    if (attr & 0x00441000) != 0 { return 1 }
+    if state == 0xffffffff { return 0 }
+    if (state & 16) != 0 { return 2 }
+    if (attr & 0x00080000) != 0 { return 3 }
+    if (state & 8) != 0 { return 4 }
+    if (state & 2) != 0 { return 5 }
+    if (state & 1) != 0 || (attr & 0x00100000) != 0 { return 6 }
+    0
+}

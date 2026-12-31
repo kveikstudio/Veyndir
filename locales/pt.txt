@@ -1,0 +1,394 @@
+0|%s%s    ·    %d itens
+3|Tamanhos lógicos  ·  Maiores itens
+4|Calculando tamanhos …
+5|Nenhum tamanho conhecido acima de 0 byte
+6|Outros
+8|%s%d pendentes   ·   %d incompletos ou ignorados%s
+9|Carregando pasta   ·   
+10|   ·   Itens ocultos omitidos neste nível
+11|Enter / Clique duplo   Abrir pasta ou selecionar arquivo      ·      Backspace   Subir      ·      Esc   Fechar
+12|Saia da pesquisa primeiro.
+13|Ativar os tamanhos das pastas para a análise?
+16|Veyndir   ·   Análise de espaço
+18|Trecho  ·  128 KiB
+19|Pasta
+20|Arquivo indisponível
+21|Somente online  ·  A prévia não baixa o arquivo
+23|Página %u / %u    ·    PgUp / PgDn
+24|Propriedades
+25|Trecho de texto
+26|Conteúdo do arquivo compactado
+29|Nenhuma prévia disponível
+31|Prévia indisponível
+36|Espaço para fechar
+37|Carregando prévia …
+41|Vídeo indisponível
+45|Prévia
+59|Abra primeiro uma janela compatível do Windows para abrir ou salvar arquivos. Janelas próprias de aplicativos e seletores de pastas não são compatíveis.
+61|Não foi possível iniciar a seleção.
+62|A janela de arquivo original não está mais disponível.
+63|Selecione apenas um arquivo ou uma pasta.
+65|Substituir o nome do arquivo na janela do Windows por este caminho?\n\n%.1200s\n\nConfirme a abertura ou o salvamento nessa janela.
+66|Veyndir · Enviar caminho
+67|A janela não aceitou o caminho. Use Ctrl+Shift+C para copiá-lo.
+70| · Ctrl+Alt+V
+72|Abrir Veyndir
+73|Liberar Win+E
+74|Desativar assistente de janelas
+75|Desativar todos os atalhos do Veyndir
+77|O assistente já está em execução. Use as configurações para fazer a alteração.
+79|Veyndir · Atalhos
+80|Atalho indisponível. Talvez já esteja em uso.
+81|Um atalho já estava em uso. Verifique a área de notificação.
+82|Usar Win+E para o Veyndir e iniciar a cada entrada no Windows?\n\nO assistente na área de notificação só verifica o atalho e não registra o que você digita. Desative-o aqui ou na área de notificação.
+83|Ativar Ctrl+Alt+V nas janelas de arquivo do Windows e iniciar a cada entrada no sistema?\n\nNas janelas compatíveis de abrir ou salvar, o atalho abre o Veyndir para selecionar um caminho. O assistente permanece na área de notificação.
+84|Veyndir · Integração com o Windows
+85|Não foi possível alterar o atalho. Verifique a área de notificação e os outros atalhos.
+88|Não foi possível iniciar o assistente.
+89|Abrir a pasta Área de Trabalho em um painel sem bordas do Veyndir agora e a cada entrada no Windows?\n\nCtrl+Alt+D traz o painel para a frente ou o envia para trás. Alt+F4 fecha o painel até a próxima entrada. A área de trabalho e a barra de tarefas do Windows permanecem disponíveis.
+91|Não foi possível abrir o painel.
+97|A janela de arquivo não está mais disponível.
+106|Voltar
+107|Avançar
+108|Subir
+109|Atualizar
+110|Nova pasta
+111|Desfazer
+112|Terminal
+113|ZIP
+114|Mais
+115|Pesquisar
+116|Fixar
+117|Ajuda
+118|Galeria
+119|Ir à pasta
+120|Bandeja
+122|ACESSO RÁPIDO
+124|Ctrl+P
+126|Detalhes
+128|Endereço
+129|Nova guia (Ctrl+T)
+130|Fechar guia (Ctrl+W)
+131|Alternar exibição (Ctrl+G)
+135|Veyndir · Iniciar funções selecionadas ao entrar no Windows
+136|Não foi possível atualizar o atalho de inicialização com segurança. Verifique a inicialização do Windows e o caminho de instalação.
+137|Mover %d elemento%s para a Lixeira?
+139|Alguns itens não puderam ser movidos para a Lixeira ou registrados para desfazer. Verifique a pasta e a Lixeira.
+140|A área de transferência está ocupada.
+141|Colagem incompleta. Verifique a origem, o destino e as permissões. Confira novamente os destinos alterados.
+142|%u de %u transferidos. %u ignorados ou incompletos.%s
+143| Algumas alterações não podem ser desfeitas.
+144|Veyndir  ·  Colar
+145|  Nada para desfazer.
+146|Renomear
+147|Criar pasta
+148|Copiar
+149|Mover
+150|Mover para a Lixeira
+151|Desfazer “%s”? (%d elemento%s)\n\n%.600s%s
+152|\n\nAs cópias, incluindo o conteúdo atual das pastas, irão para a Lixeira.
+153|\n\nAs cópias irão para a Lixeira.
+154|Veyndir  ·  Desfazer
+155|Não foi possível desfazer a ação com segurança. O item pode ter mudado, a pasta pode conter arquivos ou o nome de destino pode estar em uso.\n\nRemover esta ação do histórico para acessar as anteriores?
+161|%s   ·   %d resultados   ·   %d arquivos   ·   %d ignorados   ·   %d erros
+162|Pesquisando
+163|Limite atingido
+164|Cancelado
+165|Concluído
+166|Pesquisar
+167|Não foi possível iniciar a pesquisa.
+168|Parar
+169|A pesquisa de conteúdo só está disponível em unidades locais.
+171|tools\\bgrep.exe não encontrado.
+173|Veyndir · Pesquisar conteúdo de arquivos
+174|Procurar texto nesta pasta e nas subpastas
+176|Arquivos locais até 64 MiB   ·   Até 500 resultados, 100 por arquivo   ·   Clique duas vezes para ver o local
+177|Arquivo
+178|Linha
+179|Texto
+180|  Bandeja: %d adicionados, %d no total%s%s
+181|   ·   Duplicatas ignoradas
+182|   ·   Itens indisponíveis ignorados
+183|  Selecione arquivos ou pastas e pressione Ctrl+Espaço.
+184|O item está indisponível ou foi substituído. Remova-o da bandeja e adicione-o novamente se necessário.
+185|O item já está na pasta de destino. Remova-o da bandeja ou escolha outro destino.
+186|A seleção inclui a pasta de destino. Abra outra pasta de destino.
+187|Uma pasta na bandeja já contém este item. Remova um dos dois da bandeja.
+188|Revisar bandeja
+189|Mover %d itens da bandeja para cá?\n\n%s\n\nOs originais sairão das pastas atuais. Em caso de conflito de nomes, você pode manter ambos ou ignorar itens.
+190|Mover itens da bandeja
+191|A seleção mudou. Confira novamente.
+192|A pasta de destino está indisponível ou foi substituída. Reabra a pasta desejada e a bandeja.
+193|Verificar destino
+194|Memória insuficiente. A seleção será mantida.
+195|\n\nNão é possível desfazer a transferência de %d itens.
+196|%d transferidos, %d ainda na bandeja.%s%s
+197|\n\nItens ignorados ou incompletos permanecem na bandeja para uma nova tentativa.
+198|Bandeja   ·   %d
+199|Ctrl+Espaço adiciona a seleção. Remover e Limpar preservam os arquivos.
+200|Destino
+201|CAMINHO   ·   COPIAR E MOVER SE APLICAM A TODA A BANDEJA
+203|Veyndir  ·  Bandeja
+205|Nome
+206|Tipo
+207|Caminho de origem
+208|Remover
+209|Limpar
+210|Fechar
+211|Mover para cá
+212|Copiar para cá
+225|Atalho
+226|     ·     %d selecionados   %s%s
+227|  %d itens%s     ·     %s
+228|Lendo pasta …
+229|Pasta carregada em parte
+230|Calculando tamanhos das pastas …
+231|Espaço  Prévia       ·       Ctrl+L  Endereço
+232|Tamanhos das pastas desativados
+233|  %s   ·   %d resultados%s    ·    Esc encerra a pesquisa
+234|Pesquisando …
+235|Subpastas
+236|  (incompleto)
+239|Pasta indisponível ou acesso negado.
+241| · Seleção de caminho
+242| · Painel da área de trabalho
+243|Copiar caminho
+244|Renomear em lote\tF2
+245|Renomear\tF2
+246|Abrir em nova guia
+247|Abrir terminal nesta pasta
+248|Prévia\tEspaço
+249|Adicionar à bandeja\tCtrl+Espaço
+250|Salvar seleção como ZIP
+251|Extrair arquivo
+252|  O Windows não conseguiu executar o comando.
+253|  Digite um termo e pressione Ctrl+Shift+F
+256|  Esc volta à exibição normal. Clique com o botão direito para ver o local.
+257|Primeiro selecione arquivos ou pastas.
+258|Nova pasta (%d)
+259|Não foi possível criar a pasta.
+261|F9    Segundo painel · F8    Comparar pastas · F7    Uso do espaço\nCtrl+F2    Renomear em lote · Ctrl+Alt+F    Pesquisar conteúdo\nCtrl+P    Ir à pasta · Ctrl+Enter    Nova guia\nCtrl+Espaço    Adicionar à bandeja · Ctrl+Shift+Espaço    Abrir bandeja\nEspaço    Abrir ou fechar prévia · Setas para navegar\nCtrl+G    Galeria ou detalhes · Ctrl+Z    Desfazer\nCtrl+Alt+T    Terminal · Ctrl+Shift+T    Reabrir guia\nZIP e RAR: clique duplo para ver, botão direito para extrair.\n\nCtrl+L    Editar endereço\nCtrl+F    Filtrar pasta atual\nCtrl+Shift+F    Pesquisar nas subpastas com o filtro\nFiltros:  ext:pdf, >100MB, <1GiB, :folders, :files\nBusca por nome, extensão ou tamanho, até 4.096 resultados.\nBotão direito mostra o local. Esc encerra a pesquisa.\n\nCtrl+D    Fixar ou desafixar local\nCtrl+T / Ctrl+W    Criar ou fechar guia\nCtrl+Tab    Próxima guia\nCtrl+Enter    Abrir pasta em nova guia\nAlt+← / → / ↑    Voltar, avançar, subir um nível\nCtrl+H    Arquivos ocultos\nF5    Atualizar\n\nF2    Renomear\nCtrl+Shift+N    Nova pasta\nCtrl+Shift+C    Copiar caminhos\nAlt+Enter    Propriedades\n\n…  Calculando     ≥  Soma parcial     —  Não calculado\nAs pastas usam tamanhos lógicos dos arquivos. Atalhos são ignorados.
+262|Veyndir   ·   Ajuda rápida
+264|Não foi possível abrir o arquivo.
+265|Encerre a pesquisa com Esc primeiro.
+269|Falha ao renomear. Confira o nome e as permissões.
+270|Aguarde a conclusão da operação com o arquivo compactado.
+271|Locais
+273|Não é possível fixar este caminho.
+274|Já há dez locais fixados.
+275|Não foi possível salvar o local.
+276|Área de Trabalho
+277|Downloads
+278|Documentos
+279|Imagens
+280|Músicas
+281|Vídeos
+282|Unidade   %c:
+286|Filtrar   ·   Ctrl+F
+289|Tamanho
+290|Modificado
+291|Nuvem
+292|Usar caminho
+293|Ctrl+Alt+D já está em uso. Acesse o painel pela barra de tarefas.
+295|  Selecione tudo após o carregamento.
+315|Título
+316|Assunto
+317|Autor
+318|Palavras-chave
+319|Comentário
+322|\r\nFormato antigo do Office · Apenas propriedades do documento
+360|VERDADEIRO
+361|FALSO
+364|Planilha
+365|Slide
+367|\r\n\r\n… Prévia abreviada ou incompleta.
+374|Abrir com Veyndir
+376|Não foi possível identificar com segurança o aplicativo padrão para pastas.
+377|Restaurar a configuração anterior para abrir pastas?
+378|Outro aplicativo é o padrão agora. Remover a entrada antiga do Veyndir e manter o novo padrão?
+379|Definir o Veyndir como padrão para abrir pastas do sistema de arquivos na sua conta do Windows?\n\nO Windows e alguns aplicativos usam comandos próprios para abrir pastas. Win+E, unidades, janelas de arquivo e a área de trabalho permanecem inalterados.\n\nDesative esta opção antes de mover ou excluir o Veyndir.
+380|Veyndir  ·  Abrir pastas
+381|A alteração do aplicativo padrão para pastas ficou incompleta. Confira a opção no menu.
+383|Também selecionado
+384|No destino
+386|Veyndir  ·  Conflitos de nomes
+387|%s    ·    %u %s em %u %s
+388|conflito de nome
+389|conflitos de nomes
+390|item
+391|itens
+392|Origem
+393|Nome em uso
+394|Ao manter ambos
+395|A escolha vale para todos os conflitos. Os arquivos existentes serão preservados.
+396|Cancelar
+397|Ignorar conflitos
+398|Manter ambos
+403|Não foi possível remover a sessão salva.
+404|Não foi possível criar o arquivo da sessão.
+411|Digite o caminho completo da pasta.
+412|Não foi possível abrir o caminho.
+413|Não foi possível carregar a segunda pasta.
+414|Não foi possível ler a pasta inteira.
+415|Caminho muito longo.
+416|Encerre a busca profunda primeiro.
+417|Selecione algo à esquerda.
+418|Selecione algo à direita.
+419|Abra duas pastas diferentes.
+420|Cópia incompleta. Verifique a origem e o destino.
+421|%u de %u copiados.%s
+422| Só é possível desfazer parte das ações.
+423|Veyndir  ·  Copiar
+425|Segunda pasta
+428|← Copiar à esquerda
+429|Copiar à direita →
+443|Inválido
+444|Em uso
+445|Duplicado
+446|Verificar %d de %d nomes
+447|%d de %d serão renomeados
+448|Pronto
+449|Sem alteração
+451|Veyndir  ·  Renomear em lote
+452|Substituir por
+453|Padrão de nome
+454|{name} Nome após a troca     {n} Número     {n:03} 001, 002, …     As extensões são mantidas.
+455|Anterior
+456|Status
+457|Na pasta, selecione os itens que deseja renomear.
+458|%d de %d renomeados. Operação interrompida. Origem ou destino indisponível ou bloqueado.%s
+459| Use Ctrl+Z para desfazer as alterações concluídas.
+460|Não foi possível ler a seleção com segurança.
+461|Recentes e fixados
+462|%d pastas%s
+463|   ·   Pesquisando …
+464|   ·   Resultados incompletos
+467|PRÉVIA DA PASTA
+468|Nenhuma pasta encontrada
+469|Selecionar pasta
+470|Carregando conteúdo …
+471|%d pastas    ·    %d arquivos%s
+472|    (trecho)
+473|↑ ↓   Selecionar          Enter   Abrir          Ctrl+Enter   Nova guia          Esc   Fechar
+475|Ir à pasta    ·    Caminho ou abreviação como vgm fot
+476|%d itens   ·   %s
+477|Arquivo compactado parcialmente legível
+478|Enter abre a pasta   ·   Backspace volta
+479|O arquivo está criptografado.
+480|Extrair todo o conteúdo em uma nova pasta ao lado do arquivo compactado?
+481|Extrair só a seleção, mantendo as subpastas, em uma nova pasta ao lado do arquivo compactado?
+482|Veyndir · Extrair
+483|↑  Voltar
+484|Lendo itens …
+485|Extrair seleção
+486|Extrair tudo
+487|Não foi possível ler o arquivo compactado.
+488|Bloqueado
+489|O arquivo compactado precisa estar disponível localmente.
+492|Não foi possível abrir o arquivo compactado.
+494|%s%ld verificados    ·    %d diferenças    ·    %d sem verificação
+495|Exibição parcial (limite atingido)    ·    
+496|Comparando pastas …    %ld itens
+497|Só à esquerda
+498|Só à direita
+499|Tipo diferente
+500|Mais novo à esquerda
+501|Mais novo à direita
+502|Tamanho diferente
+503|Não verificado
+505|Veyndir  ·  Comparar pastas
+506|Comparando pastas …
+507|Direita
+508|Esquerda
+509|Caminho relativo
+510|Resultado
+511|A comparação verifica nome, tipo, tamanho e data de modificação. O conteúdo dos arquivos não é verificado.
+512|Selecione a segunda pasta para comparar
+513|Memória insuficiente para comparar.
+514|Escolha duas pastas locais acessíveis.
+515|Janela de comparação indisponível.
+516|Não foi possível iniciar a comparação.
+517|  Solte aqui para fixar  ·  As pastas ficam no local original
+518|  Já está na barra lateral
+519|  Fixe apenas pastas locais ou acessíveis
+520|  %u pastas fixadas%s%s
+521|  ·  Dez posições ocupadas
+522|  ·  Arquivos ou duplicatas ignorados
+523|  As dez posições estão ocupadas. Use Ctrl+D para desafixar uma pasta.
+524|  Não foi possível salvar os favoritos.
+525|  Nenhuma pasta válida selecionada.
+530|Carregando vídeo …
+532|%d:%02d    ·    Sem som
+534|Prévia de vídeo
+536|Somente online
+537|Parte local
+538|Fixado
+539|Sincronizado
+540|Pasta na nuvem
+546|Não foi possível iniciar o terminal nesta pasta.
+547|Abrir terminal aqui\tCtrl+Alt+T
+548|Nova guia\tCtrl+T
+549|Nova pasta\tCtrl+Shift+N
+550|Colar\tCtrl+V
+551|Copiar caminho da pasta
+552|Desfazer\tCtrl+Z
+553|Detalhes\tCtrl+G
+554|Galeria\tCtrl+G
+555|Mostrar itens ocultos\tCtrl+H
+556|Tamanhos das pastas
+557|Atualizar\tF5
+558|Segundo painel\tF9
+559|Comparar pastas\tF8
+560|Uso do espaço\tF7
+561|Pesquisar conteúdo de arquivos\tCtrl+Alt+F
+562|Renomear em lote\tCtrl+F2
+563|Propriedades\tAlt+Enter
+564|Mostrar no Explorador de Arquivos
+565|Reabrir guia fechada\tCtrl+Shift+T
+566|Restaurar última sessão
+567|Veyndir como padrão para pastas
+568|Win+E para o Veyndir
+569|Assistente de janelas de arquivo\tCtrl+Alt+V
+570|Painel da área de trabalho\tCtrl+Alt+D
+571|Configurações
+572|Ajuda rápida\tF1
+576|Arquivo compactado ilegível. Verifique o formato, a proteção por senha ou o codec do Windows.
+577|(nome desconhecido)
+579|Arquivo compactado vazio
+580|\r\nLeitura incompleta.
+581|\r\nOutros itens ocultos.
+588|Arquivo compactado
+591|Operação cancelada. O novo destino está incompleto. Verifique a proteção por senha, os nomes dos arquivos e o espaço livre. Limites de extração: 100.000 itens e 64 GiB.
+592|Falha na operação. Verifique o formato, as permissões e o suporte do Windows a arquivos compactados.
+593|Operação concluída. Atalhos e tipos de arquivo especiais foram ignorados.
+594|  Concluído   ·   %s
+595|Já há uma operação em andamento com um arquivo compactado.
+596|  Criando ZIP …
+597|  Extraindo arquivo …
+598|Não foi possível iniciar a operação com o arquivo compactado.
+599|Seleção inválida. Tente novamente na pasta de origem.
+600|Idioma
+601|Automático (Windows)
+602|O idioma será aplicado na próxima inicialização.
+603|Não foi possível salvar o idioma.
+604|Início
+605|Aparência
+606|Seguir o Windows
+607|Claro
+608|Escuro
+609|Primeiros passos
+610|Boas-vindas ao Veyndir
+611|Ctrl+P   Busque uma pasta, escolha com ↑ ↓ e pressione Enter.
+612|Espaço   Prévia. Navegue com ← →.
+613|Ctrl+T   Nova aba     ·     Ctrl+G   Galeria
+614|Use Ctrl+Espaço para reunir arquivos e pastas. No destino, abra a bandeja com Ctrl+Shift+Espaço para copiar ou mover tudo. A bandeja é esvaziada ao fechar o Veyndir.
+615|Abrir o Veyndir com Win+E (opcional, inicia no login)
+616|Começar
+617|Não foi possível salvar o tema.
+618|Pular
+619|Avançar
+620|+  Adicionar à bandeja
+621|Bandeja vazia
+622|✓   Veyndir.ico está na bandeja
+623|Exercício com exemplos. Seus arquivos ficam intactos.
+624|Opções em … → Configurações. Win+E exige confirmação.

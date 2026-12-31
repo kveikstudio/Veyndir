@@ -1,0 +1,394 @@
+0|%s%s    ·    %d elementi
+3|Dimensioni logiche  ·  Elementi più grandi
+4|Calcolo dimensioni …
+5|Nessuna dimensione nota superiore a 0 byte
+6|Altri
+8|%s%d in attesa   ·   %d incompleti o ignorati%s
+9|Caricamento cartella   ·   
+10|   ·   Elementi nascosti esclusi a questo livello
+11|Invio / Doppio clic   Apri cartella o seleziona file      ·      Backspace   Su      ·      Esc   Chiudi
+12|Prima esci dalla ricerca.
+13|Attivare il calcolo delle dimensioni delle cartelle per l’analisi?
+16|Veyndir   ·   Analisi dello spazio
+18|Estratto  ·  128 KiB
+19|Cartella
+20|File non disponibile
+21|Solo online  ·  Nessun download per l’anteprima
+23|Pagina %u / %u    ·    Pag ↑ ↓
+24|Proprietà
+25|Estratto di testo
+26|Contenuto archivio
+29|Nessuna anteprima disponibile
+31|Anteprima non disponibile
+36|Spazio per chiudere
+37|Caricamento anteprima …
+41|Video non disponibile
+45|Anteprima
+59|Apri prima una finestra di Windows supportata per aprire o salvare un file. Le finestre personalizzate delle app e quelle per la sola scelta di cartelle non sono supportate.
+61|Impossibile avviare la selezione.
+62|La finestra di dialogo originale non è più disponibile.
+63|Seleziona un solo file o una sola cartella.
+65|Sostituire il nome del file nella finestra di Windows con questo percorso?\n\n%.1200s\n\nDovrai confermare tu l’apertura o il salvataggio in quella finestra.
+66|Veyndir · Invia percorso
+67|La finestra non accetta il percorso. Puoi copiarlo con Ctrl+Maiusc+C.
+70| · Ctrl+Alt+V
+72|Apri Veyndir
+73|Libera Win+E
+74|Disattiva l’assistente finestre
+75|Disattiva tutte le scorciatoie di Veyndir
+77|L’assistente è già in esecuzione. Modifica le opzioni nelle impostazioni.
+79|Veyndir · Scorciatoie
+80|Scorciatoia non disponibile. Potrebbe essere già in uso.
+81|Una scorciatoia era già in uso. Controlla l’area di notifica.
+82|Usare Win+E per Veyndir e avviare l’assistente a ogni accesso?\n\nL’assistente nell’area di notifica controlla solo la scorciatoia e non registra ciò che digiti. Puoi disattivarlo qui o nell’area di notifica.
+83|Attivare Ctrl+Alt+V per le finestre di dialogo dei file di Windows e avviare l’assistente a ogni accesso?\n\nNelle finestre Apri o Salva supportate, la scorciatoia apre Veyndir per scegliere un percorso. L’assistente rimane nell’area di notifica.
+84|Veyndir · Integrazione con Windows
+85|Impossibile cambiare la scorciatoia. Controlla l’area di notifica e le altre scorciatoie.
+88|Impossibile avviare l’assistente.
+89|Aprire la cartella Desktop in un’area di lavoro di Veyndir senza bordi ora e a ogni accesso?\n\nCtrl+Alt+D porta l’area di lavoro in primo piano o la rimanda sullo sfondo. Alt+F4 la chiude fino al prossimo accesso. Il desktop e la barra delle applicazioni di Windows restano disponibili.
+91|Impossibile aprire l’area di lavoro.
+97|La finestra di dialogo dei file non è più disponibile.
+106|Indietro
+107|Avanti
+108|Su
+109|Aggiorna
+110|Nuova cartella
+111|Annulla
+112|Terminale
+113|ZIP
+114|Altro
+115|Ricerca
+116|Fissa
+117|Guida
+118|Galleria
+119|Percorso
+120|Raccolta
+122|ACCESSO RAPIDO
+124|Ctrl+P
+126|Dettagli
+128|Indirizzo
+129|Nuova scheda (Ctrl+T)
+130|Chiudi scheda (Ctrl+W)
+131|Cambia vista (Ctrl+G)
+135|Veyndir · Avvia le funzioni di Windows selezionate all’accesso
+136|Impossibile aggiornare in sicurezza il collegamento di avvio automatico. Controlla l’avvio automatico di Windows e il percorso di installazione.
+137|Spostare nel Cestino gli elementi selezionati (%d%s)?
+139|Non è stato possibile spostare tutti gli elementi nel Cestino o registrarli per l’annullamento. Controlla la cartella e il Cestino.
+140|Gli Appunti sono occupati.
+141|Incolla non completato. Controlla origine, destinazione e autorizzazioni. Ricontrolla le destinazioni modificate.
+142|Trasferiti %u di %u. Elementi ignorati o incompleti: %u.%s
+143| Alcune modifiche non possono essere annullate.
+144|Veyndir  ·  Incolla
+145|  Nessuna azione da annullare.
+146|Rinomina
+147|Crea cartella
+148|Copia
+149|Sposta
+150|Sposta nel Cestino
+151|Annullare «%s»? (Elementi: %d%s)\n\n%.600s%s
+152|\n\nLe copie saranno spostate nel Cestino insieme al contenuto attuale delle cartelle.
+153|\n\nLe copie saranno spostate nel Cestino.
+154|Veyndir  ·  Annulla
+155|Impossibile annullare l’operazione in sicurezza. L’elemento potrebbe essere cambiato, la cartella potrebbe non essere vuota o il nome di destinazione potrebbe essere già in uso.\n\nRimuovere l’operazione dalla cronologia per poter annullare quelle precedenti?
+161|%s   ·   %d risultati   ·   %d file   ·   %d ignorati   ·   %d errori
+162|Ricerca in corso
+163|Limite raggiunto
+164|Annullata
+165|Completata
+166|Cerca
+167|Impossibile avviare la ricerca.
+168|Ferma
+169|La ricerca nei contenuti è disponibile solo sulle unità locali.
+171|Manca tools\\bgrep.exe.
+173|Veyndir · Cerca nei file
+174|Cerca testo in questa cartella e nelle sottocartelle
+176|File locali fino a 64 MiB   ·   Max 500 risultati, 100 per file   ·   Doppio clic per vedere la posizione
+177|File
+178|Riga
+179|Testo
+180|  Raccolta: %d aggiunti, %d in totale%s%s
+181|   ·   Duplicati ignorati
+182|   ·   Elementi non disponibili ignorati
+183|  Seleziona file o cartelle e premi Ctrl+Spazio.
+184|L’elemento non è più disponibile o è stato sostituito. Rimuovilo dalla raccolta e, se necessario, aggiungilo di nuovo.
+185|L’elemento si trova già nella cartella di destinazione. Rimuovilo dalla raccolta o scegli un’altra destinazione.
+186|La selezione include la cartella di destinazione. Apri un’altra cartella di destinazione.
+187|Una cartella della raccolta contiene già questo elemento. Rimuovi uno dei due dalla raccolta.
+188|Verifica raccolta
+189|Spostare qui gli elementi della raccolta (%d)?\n\n%s\n\nGli originali lasceranno le cartelle attuali. In caso di nomi uguali puoi conservare entrambi gli elementi o ignorare i conflitti.
+190|Sposta raccolta
+191|La selezione è cambiata. Verificala di nuovo.
+192|La cartella di destinazione non è più disponibile o è stata sostituita. Riapri la cartella desiderata e la raccolta.
+193|Verifica destinazione
+194|Memoria insufficiente. La selezione viene mantenuta.
+195|\n\nImpossibile annullare il trasferimento di %d elementi.
+196|%d trasferiti, %d ancora nella raccolta.%s%s
+197|\n\nGli elementi ignorati o incompleti restano nella raccolta per riprovare.
+198|Raccolta   ·   %d
+199|Ctrl+Spazio aggiunge la selezione. Rimuovi e Svuota lasciano intatti i file.
+200|Destinazione
+201|PERCORSO   ·   COPIA E SPOSTA SI APPLICANO ALL’INTERA RACCOLTA
+203|Veyndir  ·  Raccolta
+205|Nome
+206|Tipo
+207|Percorso di origine
+208|Rimuovi
+209|Svuota
+210|Chiudi
+211|Sposta qui
+212|Copia qui
+225|Collegamento
+226|     ·     %d selezionati   %s%s
+227|  %d elementi%s     ·     %s
+228|Lettura cartella …
+229|Cartella caricata in parte
+230|Calcolo dimensioni cartelle …
+231|Spazio  Anteprima       ·       Ctrl+L  Indirizzo
+232|Dimensioni cartelle disattivate
+233|  %s   ·   %d risultati%s    ·    Esc per chiudere la ricerca
+234|Ricerca in corso …
+235|Sottocartelle
+236|  (incompleto)
+239|Cartella non disponibile o accesso negato.
+241| · Scelta percorso
+242| · Area di lavoro
+243|Copia percorso
+244|Rinomina in blocco\tF2
+245|Rinomina\tF2
+246|Apri in una nuova scheda
+247|Apri il terminale in questa cartella
+248|Anteprima\tSpazio
+249|Aggiungi alla raccolta\tCtrl+Spazio
+250|Salva selezione come ZIP
+251|Estrai archivio
+252|  Windows non ha potuto eseguire il comando.
+253|  Digita cosa cercare e premi Ctrl+Maiusc+F
+256|  Esc per tornare alla vista normale. Clic destro per vedere la posizione.
+257|Seleziona prima file o cartelle.
+258|Nuova cartella (%d)
+259|Impossibile creare la cartella.
+261|F9    Secondo riquadro · F8    Confronta cartelle · F7    Spazio usato\nCtrl+F2    Rinomina in blocco · Ctrl+Alt+F    Cerca nei file\nCtrl+P    Percorso rapido · Ctrl+Invio    Nuova scheda\nCtrl+Spazio    Aggiungi alla raccolta · Ctrl+Maiusc+Spazio    Apri raccolta\nSpazio    Apri o chiudi anteprima · Frecce per scorrere\nCtrl+G    Galleria o dettagli · Ctrl+Z    Annulla\nCtrl+Alt+T    Terminale · Ctrl+Maiusc+T    Riapri scheda\nZIP e RAR: doppio clic per sfogliare, clic destro per estrarre.\n\nCtrl+L    Modifica indirizzo\nCtrl+F    Filtra cartella corrente\nCtrl+Maiusc+F    Cerca nelle sottocartelle con il filtro\nFiltri:  ext:pdf, >100MB, <1GiB, :folders, :files\nRicerca per nome, estensione o dimensione, fino a 4.096 risultati.\nClic destro su un risultato per vederne la posizione. Esc per uscire.\n\nCtrl+D    Fissa o rimuovi posizione\nCtrl+T / Ctrl+W    Crea o chiudi scheda\nCtrl+Tab    Scheda successiva\nCtrl+Invio    Apri cartella in una nuova scheda\nAlt+← / → / ↑    Indietro, avanti, cartella superiore\nCtrl+H    File nascosti\nF5    Aggiorna\n\nF2    Rinomina\nCtrl+Maiusc+N    Nuova cartella\nCtrl+Maiusc+C    Copia percorsi\nAlt+Invio    Proprietà\n\n…  Calcolo in corso     ≥  Totale parziale     —  Non calcolato\nLe cartelle mostrano le dimensioni logiche dei file. I collegamenti sono ignorati.
+262|Veyndir   ·   Guida rapida
+264|Impossibile aprire il file.
+265|Esci prima dalla ricerca con Esc.
+269|Impossibile rinominare. Controlla il nome e le autorizzazioni.
+270|Operazione sull’archivio ancora in corso. Attendi.
+271|Posizioni
+273|Impossibile fissare questo percorso.
+274|Hai già fissato dieci posizioni.
+275|Impossibile salvare la posizione.
+276|Desktop
+277|Download
+278|Documenti
+279|Immagini
+280|Musica
+281|Video
+282|Unità   %c:
+286|Filtra   ·   Ctrl+F
+289|Dimensione
+290|Modifica
+291|Cloud
+292|Usa percorso
+293|Ctrl+Alt+D è già in uso. Puoi aprire l’area di lavoro dalla barra delle applicazioni.
+295|  Seleziona tutto sarà disponibile al termine della lettura.
+315|Titolo
+316|Oggetto
+317|Autore
+318|Parole chiave
+319|Commento
+322|\r\nVecchio formato Office · Solo proprietà del documento
+360|VERO
+361|FALSO
+364|Foglio
+365|Diapositiva
+367|\r\n\r\n… Anteprima abbreviata o incompleta.
+374|Apri con Veyndir
+376|Impossibile determinare in sicurezza l’app predefinita per le cartelle.
+377|Ripristinare l’impostazione precedente per le cartelle?
+378|Ora l’app predefinita è un’altra. Rimuovere la vecchia voce di Veyndir e mantenere la nuova impostazione?
+379|Impostare Veyndir come app predefinita per le cartelle del file system per il tuo account Windows?\n\nWindows e alcune app usano comandi di apertura propri. Win+E, le unità, le finestre di dialogo dei file e il desktop rimangono invariati.\n\nDisattiva qui l’opzione prima di spostare o eliminare Veyndir.
+380|Veyndir  ·  Apri cartelle
+381|Modifica dell’app predefinita per le cartelle incompleta. Ricontrolla la voce nel menu.
+383|Anche nella selezione
+384|Nella destinazione
+386|Veyndir  ·  Conflitti di nome
+387|%s    ·    %u %s su %u %s
+388|conflitto
+389|conflitti
+390|elemento
+391|elementi
+392|Origine
+393|Nome in uso
+394|Con «Mantieni entrambi»
+395|La scelta vale per tutti i conflitti. I file esistenti restano invariati.
+396|Annulla
+397|Ignora conflitti
+398|Mantieni entrambi
+403|Impossibile rimuovere la sessione salvata.
+404|Impossibile creare il file di sessione.
+411|Inserisci il percorso completo di una cartella.
+412|Impossibile aprire il percorso.
+413|Impossibile caricare la seconda cartella.
+414|Impossibile leggere l’intera cartella.
+415|Percorso troppo lungo.
+416|Chiudi prima la ricerca estesa.
+417|Seleziona qualcosa a sinistra.
+418|Seleziona qualcosa a destra.
+419|Apri due cartelle diverse.
+420|Copia incompleta. Controlla origine e destinazione.
+421|Copiati %u di %u.%s
+422| Solo alcune modifiche sono annullabili.
+423|Veyndir  ·  Copia
+425|Seconda cartella
+428|← Copia a sinistra
+429|Copia a destra →
+443|Non valido
+444|In uso
+445|Duplicato
+446|Verifica %d nomi su %d
+447|Da rinominare: %d di %d
+448|Pronto
+449|Invariato
+451|Veyndir  ·  Rinomina in blocco
+452|Sostituisci con
+453|Modello di nome
+454|{name} Nome dopo la sostituzione     {n} Numero     {n:03} 001, 002, …     Le estensioni restano invariate.
+455|Attuale
+456|Stato
+457|Seleziona nella cartella gli elementi da rinominare.
+458|Rinominati %d di %d. Operazione interrotta. Origine o destinazione non più disponibile o bloccata.%s
+459| Premi Ctrl+Z per annullare le modifiche già eseguite.
+460|Impossibile leggere la selezione in sicurezza.
+461|Recenti e fissati
+462|%d cartelle%s
+463|   ·   Ricerca in corso …
+464|   ·   Risultati incompleti
+467|ANTEPRIMA CARTELLA
+468|Nessuna cartella corrispondente
+469|Scegli una cartella
+470|Caricamento contenuto …
+471|%d cartelle    ·    %d file%s
+472|    (estratto)
+473|↑ ↓   Seleziona          Invio   Apri          Ctrl+Invio   Nuova scheda          Esc   Chiudi
+475|Percorso rapido    ·    Percorso o sigla come vgg fot
+476|%d elementi   ·   %s
+477|Archivio leggibile solo in parte
+478|Invio apre la cartella   ·   Backspace torna indietro
+479|Il file è crittografato.
+480|Estrarre l’intero archivio in una nuova cartella accanto all’archivio?
+481|Estrarre solo la selezione con il relativo percorso in una nuova cartella accanto all’archivio?
+482|Veyndir · Estrazione
+483|↑  Indietro
+484|Lettura elementi …
+485|Estrai selezione
+486|Estrai tutto
+487|Impossibile leggere l’archivio.
+488|Bloccato
+489|L’archivio deve essere disponibile in locale.
+492|Impossibile aprire l’archivio.
+494|%s%ld verificati    ·    %d differenze    ·    %d non verificati
+495|Vista parziale (limite raggiunto)    ·    
+496|Confronto cartelle …    %ld elementi
+497|Solo a sinistra
+498|Solo a destra
+499|Tipo diverso
+500|Più recente a sinistra
+501|Più recente a destra
+502|Dimensione diversa
+503|Non verificato
+505|Veyndir  ·  Confronta cartelle
+506|Confronto cartelle …
+507|Destra
+508|Sinistra
+509|Percorso relativo
+510|Risultato
+511|Il confronto verifica nome, tipo, dimensione e data di modifica. Il contenuto dei file è escluso.
+512|Scegli la seconda cartella da confrontare
+513|Memoria insufficiente per il confronto.
+514|Scegli due cartelle locali accessibili.
+515|Finestra di confronto non disponibile.
+516|Impossibile avviare il confronto.
+517|  Rilascia qui per fissare  ·  Le cartelle restano al loro posto
+518|  Già nella barra laterale
+519|  Fissa solo cartelle locali o raggiungibili
+520|  Cartelle fissate: %u%s%s
+521|  ·  Tutti i dieci posti occupati
+522|  ·  File o duplicati ignorati
+523|  Tutti i dieci posti sono occupati. Premi Ctrl+D per rimuovere una cartella fissata.
+524|  Impossibile salvare i preferiti.
+525|  Nessuna cartella adatta selezionata.
+530|Caricamento video …
+532|%d:%02d    ·    Audio disattivato
+534|Anteprima video
+536|Solo online
+537|In parte locale
+538|Fissato
+539|Sincronizzato
+540|Cartella cloud
+546|Impossibile avviare il terminale in questa cartella.
+547|Apri qui il terminale\tCtrl+Alt+T
+548|Nuova scheda\tCtrl+T
+549|Nuova cartella\tCtrl+Maiusc+N
+550|Incolla\tCtrl+V
+551|Copia percorso cartella
+552|Annulla\tCtrl+Z
+553|Dettagli\tCtrl+G
+554|Galleria\tCtrl+G
+555|Mostra elementi nascosti\tCtrl+H
+556|Dimensioni cartelle
+557|Aggiorna\tF5
+558|Secondo riquadro\tF9
+559|Confronta cartelle\tF8
+560|Spazio usato\tF7
+561|Cerca nei file\tCtrl+Alt+F
+562|Rinomina in blocco\tCtrl+F2
+563|Proprietà\tAlt+Invio
+564|Mostra in Esplora file
+565|Riapri scheda chiusa\tCtrl+Maiusc+T
+566|Ripristina ultima sessione
+567|Veyndir predefinito per le cartelle
+568|Win+E per Veyndir
+569|Assistente finestre file\tCtrl+Alt+V
+570|Area di lavoro desktop\tCtrl+Alt+D
+571|Impostazioni
+572|Guida rapida\tF1
+576|Archivio illeggibile. Controlla formato, protezione con password o codec di Windows.
+577|(nome sconosciuto)
+579|Archivio vuoto
+580|\r\nLettura incompleta.
+581|\r\nAltri elementi nascosti.
+588|Archivio
+591|Operazione interrotta. La nuova destinazione è incompleta. Controlla la protezione con password, i nomi dei file e lo spazio libero. Limiti di estrazione: 100.000 elementi e 64 GiB.
+592|Operazione sull’archivio non riuscita. Controlla formato, autorizzazioni e supporto degli archivi in Windows.
+593|Operazione completata. I collegamenti e i tipi di file speciali sono stati ignorati.
+594|  Fatto   ·   %s
+595|È già in corso un’operazione sull’archivio.
+596|  Creazione ZIP …
+597|  Estrazione archivio …
+598|Impossibile avviare l’operazione sull’archivio.
+599|Selezione non valida. Riprova nella cartella di origine.
+600|Lingua
+601|Automatica (Windows)
+602|La nuova lingua sarà attiva al prossimo avvio.
+603|Impossibile salvare la lingua.
+604|Home
+605|Aspetto
+606|Come Windows
+607|Chiaro
+608|Scuro
+609|Introduzione
+610|Benvenuto in Veyndir
+611|Ctrl+P   Cerca una cartella, seleziona con ↑ ↓ e premi Invio.
+612|Spazio   Anteprima. Sfoglia con ← →.
+613|Ctrl+T   Nuova scheda     ·     Ctrl+G   Galleria
+614|Raccogli file e cartelle con Ctrl+Spazio. Nella destinazione apri la raccolta con Ctrl+Maiusc+Spazio per copiare o spostare tutto. La raccolta si svuota alla chiusura di Veyndir.
+615|Apri Veyndir con Win+E (facoltativo, avvio all’accesso)
+616|Inizia
+617|Impossibile salvare il tema.
+618|Salta
+619|Avanti
+620|+  Aggiungi alla raccolta
+621|Raccolta vuota
+622|✓   Veyndir.ico nella raccolta
+623|Esempio di prova. I file restano invariati.
+624|Opzioni disponibili in … → Impostazioni. Win+E richiede conferma.

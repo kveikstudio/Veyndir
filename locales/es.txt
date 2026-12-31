@@ -1,0 +1,394 @@
+0|%s%s    ·    %d elementos
+3|Tamaños lógicos  ·  Elementos más grandes
+4|Calculando tamaños …
+5|No se conocen tamaños superiores a 0 bytes
+6|Otros
+8|%s%d pendientes   ·   %d incompletos u omitidos%s
+9|Cargando carpeta   ·   
+10|   ·   Se excluyen los elementos ocultos de este nivel
+11|Intro / Doble clic   Abrir carpeta o seleccionar archivo      ·      Retroceso   Subir      ·      Esc   Cerrar
+12|Sal primero de la búsqueda.
+13|¿Activar los tamaños de las carpetas para el análisis?
+16|Veyndir   ·   Uso del espacio
+18|Fragmento  ·  128 KiB
+19|Carpeta
+20|Archivo no disponible
+21|Solo en línea  ·  La vista previa no descarga el archivo
+23|Página %u / %u    ·    Re Pág / Av Pág
+24|Propiedades
+25|Fragmento de texto
+26|Contenido del archivo comprimido
+29|Sin vista previa
+31|Vista previa no disponible
+36|Espacio para cerrar
+37|Cargando vista previa …
+41|Vídeo no disponible
+45|Vista previa
+59|Abre primero un cuadro de diálogo de Windows compatible para abrir o guardar archivos. No se admiten diálogos propios de las aplicaciones ni selectores de carpetas.
+61|No se pudo iniciar la selección.
+62|El diálogo de archivo original ya no está disponible.
+63|Selecciona un solo archivo o carpeta.
+65|¿Reemplazar el nombre del archivo en el diálogo de Windows por esta ruta?\n\n%.1200s\n\nConfirma allí si quieres abrir o guardar el archivo.
+66|Veyndir · Enviar ruta
+67|El diálogo no acepta la ruta. Puedes copiarla con Ctrl+Mayús+C.
+70| · Ctrl+Alt+V
+72|Abrir Veyndir
+73|Liberar Win+E
+74|Desactivar el asistente de diálogos
+75|Desactivar todos los atajos de Veyndir
+77|El asistente ya está en ejecución. Cámbialo en Configuración.
+79|Veyndir · Atajos
+80|Atajo no disponible. Es posible que ya esté en uso.
+81|Un atajo ya estaba en uso. Revisa el área de notificación.
+82|¿Usar Win+E para Veyndir y activar el asistente al iniciar sesión?\n\nEl asistente del área de notificación solo comprueba el atajo y no registra lo que escribes. Puedes desactivarlo aquí o en el área de notificación.
+83|¿Activar Ctrl+Alt+V para los diálogos de archivo de Windows al iniciar sesión?\n\nEn los diálogos compatibles para abrir o guardar archivos, el atajo abre Veyndir para elegir una ruta. El asistente permanece en el área de notificación.
+84|Veyndir · Integración con Windows
+85|No se pudo cambiar el atajo. Revisa el área de notificación y los demás atajos.
+88|No se pudo iniciar el asistente.
+89|¿Abrir la carpeta Escritorio en un área de trabajo de Veyndir sin bordes ahora y cada vez que inicies sesión?\n\nCtrl+Alt+D la trae al frente o la envía al fondo. Alt+F4 la cierra hasta el próximo inicio de sesión. Se conservan el escritorio y la barra de tareas de Windows.
+91|No se pudo abrir el área de trabajo.
+97|El diálogo de archivo ya no está disponible.
+106|Atrás
+107|Adelante
+108|Subir
+109|Actualizar
+110|Nueva carpeta
+111|Deshacer
+112|Terminal
+113|ZIP
+114|Más
+115|Búsqueda
+116|Anclar
+117|Ayuda
+118|Galería
+119|Ruta rápida
+120|Bandeja
+122|ACCESO RÁPIDO
+124|Ctrl+P
+126|Detalles
+128|Dirección
+129|Nueva pestaña (Ctrl+T)
+130|Cerrar pestaña (Ctrl+W)
+131|Cambiar vista (Ctrl+G)
+135|Veyndir · Activar las funciones de Windows elegidas al iniciar sesión
+136|No se pudo actualizar de forma segura el acceso directo de inicio. Comprueba el inicio de Windows y la ruta de instalación.
+137|¿Mover %d elemento%s a la papelera de reciclaje?
+139|Algunos elementos no se pudieron mover a la papelera o registrar para deshacer la acción. Revisa la carpeta y la papelera de reciclaje.
+140|El portapapeles está ocupado.
+141|No se completó el pegado. Revisa el origen, el destino y los permisos. Vuelve a comprobar los destinos modificados.
+142|Se transfirieron %u de %u. Elementos omitidos o incompletos: %u.%s
+143| Algunos cambios no se pueden deshacer.
+144|Veyndir  ·  Pegar
+145|  No hay acciones que deshacer.
+146|Cambiar nombre
+147|Crear carpeta
+148|Copiar
+149|Mover
+150|Mover a la papelera de reciclaje
+151|¿Deshacer «%s»? (%d elemento%s)\n\n%.600s%s
+152|\n\nLas copias, incluido el contenido actual de las carpetas, se moverán a la papelera de reciclaje.
+153|\n\nLas copias se moverán a la papelera de reciclaje.
+154|Veyndir  ·  Deshacer
+155|No se pudo deshacer la acción de forma segura. Puede que el elemento haya cambiado, que la carpeta no esté vacía o que el nombre de destino ya esté en uso.\n\n¿Quitar esta acción del historial para poder deshacer las anteriores?
+161|%s   ·   %d coincidencias   ·   %d archivos   ·   %d omitidos   ·   %d errores
+162|Buscando
+163|Límite alcanzado
+164|Cancelado
+165|Listo
+166|Buscar
+167|No se pudo iniciar la búsqueda.
+168|Detener
+169|La búsqueda de contenido solo está disponible en unidades locales.
+171|Falta tools\\bgrep.exe.
+173|Veyndir · Buscar en archivos
+174|Buscar texto en esta carpeta y sus subcarpetas
+176|Archivos locales de hasta 64 MiB   ·   Máx. 500 resultados, 100 por archivo   ·   Doble clic para ver la ubicación
+177|Archivo
+178|Línea
+179|Texto
+180|  Bandeja: %d añadidos, %d en total%s%s
+181|   ·   Se omitieron duplicados
+182|   ·   Se omitieron elementos no disponibles
+183|  Selecciona archivos o carpetas y pulsa Ctrl+Espacio.
+184|Este elemento ya no está disponible o se ha reemplazado. Quítalo de la bandeja y vuelve a añadirlo si lo necesitas.
+185|Este elemento ya está en la carpeta de destino. Quítalo de la bandeja o elige otro destino.
+186|La selección incluye la carpeta de destino. Abre otra carpeta de destino.
+187|Una carpeta de la bandeja ya contiene este elemento. Quita uno de los dos de la bandeja.
+188|Revisar bandeja
+189|¿Mover aquí %d elementos de la bandeja?\n\n%s\n\nLos originales saldrán de sus carpetas actuales. Si hay nombres repetidos, puedes conservar ambos elementos u omitirlos.
+190|Mover elementos de la bandeja
+191|La selección ha cambiado. Revísala de nuevo.
+192|La carpeta de destino ya no está disponible o se ha reemplazado. Vuelve a abrir la carpeta deseada y la bandeja.
+193|Revisar destino
+194|Memoria insuficiente. Se conserva la selección.
+195|\n\nNo se puede deshacer la transferencia de %d elementos.
+196|%d transferidos, %d aún en la bandeja.%s%s
+197|\n\nLos elementos omitidos o incompletos permanecen en la bandeja para volver a intentarlo.
+198|Bandeja   ·   %d
+199|Ctrl+Espacio añade la selección. Quitar y Vaciar no modifican los archivos.
+200|Destino
+201|RUTA   ·   COPIAR Y MOVER SE APLICAN A TODA LA BANDEJA
+203|Veyndir  ·  Bandeja
+205|Nombre
+206|Tipo
+207|Ruta de origen
+208|Quitar
+209|Vaciar
+210|Cerrar
+211|Mover aquí
+212|Copiar aquí
+225|Acceso directo
+226|     ·     %d seleccionados   %s%s
+227|  %d elementos%s     ·     %s
+228|Leyendo carpeta …
+229|Carpeta cargada parcialmente
+230|Calculando tamaños de carpetas …
+231|Espacio  Vista previa       ·       Ctrl+L  Dirección
+232|Tamaños de carpetas desactivados
+233|  %s   ·   %d resultados%s    ·    Esc para salir de la búsqueda
+234|Buscando …
+235|Subcarpetas
+236|  (incompleto)
+239|La carpeta no está disponible o se ha denegado el acceso.
+241| · Selección de ruta
+242| · Área de trabajo
+243|Copiar ruta
+244|Renombrar en lote\tF2
+245|Cambiar nombre\tF2
+246|Abrir en una pestaña nueva
+247|Abrir terminal en esta carpeta
+248|Vista previa\tEspacio
+249|Añadir a la bandeja\tCtrl+Espacio
+250|Guardar selección como ZIP
+251|Extraer archivo
+252|  Windows no pudo ejecutar el comando.
+253|  Escribe un término y pulsa Ctrl+Mayús+F
+256|  Esc para volver a la vista normal. Clic derecho para ver la ubicación.
+257|Selecciona primero archivos o carpetas.
+258|Nueva carpeta (%d)
+259|No se pudo crear la carpeta.
+261|F9    Segundo panel · F8    Comparar carpetas · F7    Uso del espacio\nCtrl+F2    Renombrar en lote · Ctrl+Alt+F    Buscar en archivos\nCtrl+P    Ruta rápida · Ctrl+Intro    Nueva pestaña\nCtrl+Espacio    Añadir a la bandeja · Ctrl+Mayús+Espacio    Abrir bandeja\nEspacio    Abrir o cerrar vista previa · Flechas para navegar\nCtrl+G    Galería o detalles · Ctrl+Z    Deshacer\nCtrl+Alt+T    Terminal · Ctrl+Mayús+T    Reabrir pestaña\nZIP y RAR: doble clic para ver el contenido, clic derecho para extraer.\n\nCtrl+L    Editar dirección\nCtrl+F    Filtrar carpeta actual\nCtrl+Mayús+F    Buscar en subcarpetas con el filtro\nFiltros:  ext:pdf, >100MB, <1GiB, :folders, :files\nBusca por nombre, extensión o tamaño, hasta 4096 resultados.\nClic derecho para ver la ubicación. Esc para salir de la búsqueda.\n\nCtrl+D    Anclar o desanclar ubicación\nCtrl+T / Ctrl+W    Crear o cerrar pestaña\nCtrl+Tab    Pestaña siguiente\nCtrl+Intro    Abrir carpeta en otra pestaña\nAlt+← / → / ↑    Atrás, adelante, carpeta superior\nCtrl+H    Archivos ocultos\nF5    Actualizar\n\nF2    Cambiar nombre\nCtrl+Mayús+N    Nueva carpeta\nCtrl+Mayús+C    Copiar rutas\nAlt+Intro    Propiedades\n\n…  Calculando     ≥  Suma parcial     —  Sin calcular\nSe suman los tamaños lógicos de los archivos. Se omiten los enlaces.
+262|Veyndir   ·   Ayuda rápida
+264|No se pudo abrir el archivo.
+265|Sal primero de la búsqueda con Esc.
+269|No se pudo cambiar el nombre. Revisa el nombre y los permisos.
+270|Hay una operación de compresión o extracción en curso. Espera un momento.
+271|Ubicaciones
+273|No se puede anclar esta ruta.
+274|Ya hay diez ubicaciones ancladas.
+275|No se pudo guardar la ubicación.
+276|Escritorio
+277|Descargas
+278|Documentos
+279|Imágenes
+280|Música
+281|Vídeos
+282|Unidad   %c:
+286|Filtrar   ·   Ctrl+F
+289|Tamaño
+290|Modificado
+291|Nube
+292|Usar ruta
+293|Ctrl+Alt+D ya está en uso. Puedes abrir el área de trabajo desde la barra de tareas.
+295|  Podrás seleccionar todo al terminar la lectura.
+315|Título
+316|Asunto
+317|Autor
+318|Palabras clave
+319|Comentario
+322|\r\nFormato antiguo de Office · Solo propiedades del documento
+360|VERDADERO
+361|FALSO
+364|Hoja
+365|Diapositiva
+367|\r\n\r\n… Vista previa recortada o incompleta.
+374|Abrir con Veyndir
+376|No se pudo consultar de forma segura la aplicación predeterminada para carpetas.
+377|¿Restaurar la configuración anterior para las carpetas?
+378|Ahora hay otra aplicación predeterminada. ¿Quitar la entrada anterior de Veyndir y conservar la nueva aplicación?
+379|¿Usar Veyndir como aplicación predeterminada para abrir carpetas del sistema de archivos en tu cuenta de Windows?\n\nWindows y algunas aplicaciones usan sus propios comandos para abrir carpetas. Win+E, las unidades, los diálogos de archivo y el escritorio seguirán igual.\n\nDesactiva aquí esta opción antes de mover o eliminar Veyndir.
+380|Veyndir  ·  Abrir carpetas
+381|No se pudo completar el cambio de aplicación predeterminada para carpetas. Revisa la opción del menú.
+383|También seleccionado
+384|En el destino
+386|Veyndir  ·  Conflictos de nombres
+387|%s    ·    %u %s en %u %s
+388|conflicto de nombres
+389|conflictos de nombres
+390|elemento
+391|elementos
+392|Origen
+393|Ya existe
+394|Si conservas ambos
+395|La elección se aplica a todos los conflictos. Los archivos existentes se conservan intactos.
+396|Cancelar
+397|Omitir conflictos
+398|Conservar ambos
+403|No se pudo eliminar la sesión guardada.
+404|No se pudo crear el archivo de sesión.
+411|Introduce la ruta completa de una carpeta.
+412|No se pudo abrir la ruta.
+413|No se pudo cargar la segunda carpeta.
+414|No se pudo leer toda la carpeta.
+415|Ruta demasiado larga.
+416|Cierra primero la búsqueda en subcarpetas.
+417|Selecciona algo a la izquierda.
+418|Selecciona algo a la derecha.
+419|Abre dos carpetas distintas.
+420|Copia incompleta. Revisa el origen y el destino.
+421|Se copiaron %u de %u.%s
+422| Solo se pueden deshacer algunos cambios.
+423|Veyndir  ·  Copiar
+425|Segunda carpeta
+428|← Copiar a la izquierda
+429|Copiar a la derecha →
+443|No válido
+444|En uso
+445|Duplicado
+446|Revisar %d de %d nombres
+447|Se renombrarán %d de %d
+448|Listo
+449|Sin cambios
+451|Veyndir  ·  Renombrar en lote
+452|Reemplazar por
+453|Patrón de nombre
+454|{name} Nombre tras reemplazar     {n} Número     {n:03} 001, 002, …     Se conservan las extensiones.
+455|Anterior
+456|Estado
+457|Selecciona en la carpeta los elementos que quieras renombrar.
+458|Se renombraron %d de %d. Operación detenida. El origen o el destino no está disponible o está bloqueado.%s
+459| Pulsa Ctrl+Z para deshacer los cambios realizados.
+460|No se pudo leer la selección de forma segura.
+461|Recientes y anclados
+462|%d carpetas%s
+463|   ·   Buscando …
+464|   ·   Resultados incompletos
+467|VISTA PREVIA DE CARPETA
+468|No hay carpetas coincidentes
+469|Seleccionar carpeta
+470|Cargando contenido …
+471|%d carpetas    ·    %d archivos%s
+472|    (fragmento)
+473|↑ ↓   Seleccionar          Intro   Abrir          Ctrl+Intro   Nueva pestaña          Esc   Cerrar
+475|Ruta rápida    ·    Ruta o abreviatura como vjs fot
+476|%d elementos   ·   %s
+477|Archivo comprimido parcialmente legible
+478|Intro abre la carpeta   ·   Retroceso vuelve atrás
+479|El archivo está cifrado.
+480|¿Extraer todo en una carpeta nueva junto al archivo comprimido?
+481|¿Extraer solo la selección con su ruta en una carpeta nueva junto al archivo comprimido?
+482|Veyndir · Extraer
+483|↑  Atrás
+484|Leyendo elementos …
+485|Extraer selección
+486|Extraer todo
+487|No se puede leer el archivo comprimido.
+488|Bloqueado
+489|El archivo comprimido debe estar disponible en el equipo.
+492|No se puede abrir el archivo comprimido.
+494|%s%ld comprobados    ·    %d diferencias    ·    %d sin comprobar
+495|Vista parcial (límite alcanzado)    ·    
+496|Comparando carpetas …    %ld elementos
+497|Solo izquierda
+498|Solo derecha
+499|Tipo distinto
+500|Más reciente a la izquierda
+501|Más reciente a la derecha
+502|Tamaño distinto
+503|Sin comprobar
+505|Veyndir  ·  Comparar carpetas
+506|Comparando carpetas …
+507|Derecha
+508|Izquierda
+509|Ruta relativa
+510|Resultado
+511|Se comparan el nombre, el tipo, el tamaño y la fecha de modificación. Se omite el contenido de los archivos.
+512|Elige la segunda carpeta para comparar
+513|Memoria insuficiente para comparar.
+514|Elige dos carpetas locales accesibles.
+515|Ventana de comparación no disponible.
+516|No se pudo iniciar la comparación.
+517|  Suelta aquí para anclar  ·  Las carpetas permanecen en su ubicación
+518|  Ya está en la barra lateral
+519|  Solo se pueden anclar carpetas locales o accesibles
+520|  %u carpetas ancladas%s%s
+521|  ·  Diez espacios ocupados
+522|  ·  Se omitieron archivos o duplicados
+523|  Ya hay diez carpetas ancladas. Usa Ctrl+D para desanclar una.
+524|  No se pudieron guardar los favoritos.
+525|  No se seleccionaron carpetas válidas.
+530|Cargando vídeo …
+532|%d:%02d    ·    Sin sonido
+534|Vista previa de vídeo
+536|Solo en línea
+537|Parcialmente local
+538|Anclado
+539|Sincronizado
+540|Carpeta en la nube
+546|No se pudo abrir la terminal en esta carpeta.
+547|Abrir terminal aquí\tCtrl+Alt+T
+548|Nueva pestaña\tCtrl+T
+549|Nueva carpeta\tCtrl+Mayús+N
+550|Pegar\tCtrl+V
+551|Copiar ruta de carpeta
+552|Deshacer\tCtrl+Z
+553|Detalles\tCtrl+G
+554|Galería\tCtrl+G
+555|Mostrar ocultos\tCtrl+H
+556|Tamaños de carpetas
+557|Actualizar\tF5
+558|Segundo panel\tF9
+559|Comparar carpetas\tF8
+560|Uso del espacio\tF7
+561|Buscar en archivos\tCtrl+Alt+F
+562|Renombrar en lote\tCtrl+F2
+563|Propiedades\tAlt+Intro
+564|Mostrar en el Explorador de Windows
+565|Reabrir pestaña cerrada\tCtrl+Mayús+T
+566|Restaurar última sesión
+567|Veyndir predeterminado para carpetas
+568|Win+E para Veyndir
+569|Asistente de diálogos\tCtrl+Alt+V
+570|Área de trabajo del escritorio\tCtrl+Alt+D
+571|Configuración
+572|Ayuda rápida\tF1
+576|Archivo comprimido ilegible. Revisa el formato, la protección por contraseña y el códec de Windows.
+577|(nombre desconocido)
+579|Archivo comprimido vacío
+580|\r\nNo se pudo leer por completo.
+581|\r\nHay más elementos ocultos.
+588|Archivo
+591|Operación cancelada. El destino nuevo está incompleto. Revisa la protección por contraseña, los nombres de archivo y el espacio libre. Límites de extracción: 100 000 elementos y 64 GiB.
+592|Falló la operación. Revisa el formato, los permisos y la compatibilidad de Windows con el archivo comprimido.
+593|Operación completada. Se omitieron enlaces y tipos de archivo especiales.
+594|  Listo   ·   %s
+595|Ya hay una operación de compresión o extracción en curso.
+596|  Creando ZIP …
+597|  Extrayendo archivo …
+598|No se pudo iniciar la operación con el archivo comprimido.
+599|Selección no válida. Vuelve a intentarlo en la carpeta de origen.
+600|Idioma
+601|Automático (Windows)
+602|El idioma cambiará al volver a iniciar Veyndir.
+603|No se pudo guardar el idioma.
+604|Inicio
+605|Apariencia
+606|Seguir a Windows
+607|Claro
+608|Oscuro
+609|Primeros pasos
+610|Te damos la bienvenida a Veyndir
+611|Ctrl+P   Busca una carpeta, elige con ↑ ↓ y pulsa Intro.
+612|Espacio   Vista previa. Navega con ← →.
+613|Ctrl+T   Nueva pestaña     ·     Ctrl+G   Galería
+614|Añade archivos y carpetas con Ctrl+Espacio. En el destino, abre la bandeja con Ctrl+Mayús+Espacio para copiar o mover todo. La bandeja se vacía al cerrar Veyndir.
+615|Abrir Veyndir con Win+E (opcional, arranca al iniciar sesión)
+616|Empezar
+617|No se pudo guardar el tema.
+618|Omitir
+619|Siguiente
+620|+  Añadir a la bandeja
+621|Bandeja vacía
+622|✓   Veyndir.ico en la bandeja
+623|Práctica con ejemplos. Tus archivos quedan intactos.
+624|Puedes cambiar estas opciones en … → Configuración. Win+E requiere confirmación.

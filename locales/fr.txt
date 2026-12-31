@@ -1,0 +1,394 @@
+0|%s%s    ·    %d éléments
+3|Tailles logiques  ·  Éléments les plus volumineux
+4|Calcul des tailles…
+5|Aucune taille connue supérieure à 0 octet
+6|Autres
+8|%s%d en attente   ·   %d incomplets ou ignorés%s
+9|Chargement du dossier   ·   
+10|   ·   Éléments masqués exclus à ce niveau
+11|Entrée / double-clic   Ouvrir le dossier ou sélectionner le fichier      ·      Retour arrière   Remonter      ·      Échap   Fermer
+12|Quittez d’abord la recherche.
+13|Activer le calcul de la taille des dossiers pour l’analyse ?
+16|Veyndir   ·   Espace disque
+18|Extrait  ·  128 Kio
+19|Dossier
+20|Fichier indisponible
+21|En ligne uniquement  ·  Aucun téléchargement pour l’aperçu
+23|Page %u / %u    ·    Page ↑ ↓
+24|Propriétés
+25|Extrait du texte
+26|Contenu de l’archive
+29|Aucun aperçu disponible
+31|Aperçu indisponible
+36|Espace pour fermer
+37|Chargement de l’aperçu…
+41|Vidéo indisponible
+45|Aperçu
+59|Ouvrez d’abord une boîte de dialogue Windows compatible pour ouvrir ou enregistrer un fichier. Les boîtes de dialogue personnalisées et les sélecteurs de dossiers ne sont pas pris en charge.
+61|Impossible de lancer la sélection.
+62|La boîte de dialogue d’origine n’est plus disponible.
+63|Sélectionnez un seul fichier ou dossier.
+65|Remplacer le nom de fichier dans la boîte de dialogue Windows par ce chemin ?\n\n%.1200s\n\nVous devrez y confirmer l’ouverture ou l’enregistrement.
+66|Veyndir · Transmettre le chemin
+67|La boîte de dialogue refuse ce chemin. Copiez-le avec Ctrl+Maj+C.
+70| · Ctrl+Alt+V
+72|Ouvrir Veyndir
+73|Libérer Win+E
+74|Désactiver l’aide aux dialogues
+75|Désactiver tous les raccourcis Veyndir
+77|L’assistant est déjà actif. Modifiez les options dans les paramètres.
+79|Veyndir · Raccourcis
+80|Raccourci indisponible. Il est peut-être déjà utilisé.
+81|Un raccourci est déjà utilisé. Vérifiez la zone de notification.
+82|Utiliser Win+E pour Veyndir et lancer l’assistant à chaque ouverture de session ?\n\nL’assistant de la zone de notification vérifie uniquement le raccourci et n’enregistre aucune saisie. Vous pouvez le désactiver ici ou dans la zone de notification.
+83|Activer Ctrl+Alt+V dans les boîtes de dialogue de fichiers Windows et lancer l’assistant à chaque ouverture de session ?\n\nDans les fenêtres d’ouverture ou d’enregistrement compatibles, ce raccourci ouvre Veyndir pour choisir un chemin. L’assistant reste dans la zone de notification.
+84|Veyndir · Intégration à Windows
+85|Impossible de modifier le raccourci. Vérifiez la zone de notification et les autres raccourcis.
+88|Impossible de lancer l’assistant.
+89|Ouvrir le dossier Bureau dans un espace de travail Veyndir sans bordure maintenant et à chaque ouverture de session ?\n\nCtrl+Alt+D le fait passer au premier plan ou à l’arrière-plan. Alt+F4 le ferme jusqu’à la prochaine session. Le Bureau Windows et la barre des tâches restent en place.
+91|Impossible d’ouvrir l’espace de travail.
+97|La boîte de dialogue de fichiers n’est plus disponible.
+106|Précédent
+107|Suivant
+108|Remonter
+109|Actualiser
+110|Créer dossier
+111|Annuler
+112|Terminal
+113|ZIP
+114|Plus
+115|Rechercher
+116|Épingler
+117|Aide
+118|Galerie
+119|Accès direct
+120|Panier
+122|ACCÈS RAPIDE
+124|Ctrl+P
+126|Détails
+128|Adresse
+129|Nouvel onglet (Ctrl+T)
+130|Fermer l’onglet (Ctrl+W)
+131|Changer de vue (Ctrl+G)
+135|Veyndir · Activer les fonctions Windows choisies à l’ouverture de session
+136|Impossible de mettre à jour le raccourci de démarrage en toute sécurité. Vérifiez le démarrage de Windows et le chemin d’installation.
+137|Mettre %d élément%s à la Corbeille ?
+139|Certains éléments n’ont pas pu être mis à la Corbeille ou consignés pour annulation. Vérifiez le dossier et la Corbeille.
+140|Le Presse-papiers est occupé.
+141|Collage incomplet. Vérifiez la source, la destination et les droits d’accès. Revérifiez les destinations modifiées.
+142|%u sur %u transférés. %u ignorés ou incomplets.%s
+143| Certaines modifications ne peuvent pas être annulées.
+144|Veyndir  ·  Coller
+145|  Aucune action à annuler.
+146|Renommer
+147|Créer un dossier
+148|Copier
+149|Déplacer
+150|Mettre à la Corbeille
+151|Annuler « %s » ? (%d élément%s)\n\n%.600s%s
+152|\n\nLes copies, y compris le contenu actuel des dossiers, seront mises à la Corbeille.
+153|\n\nLes copies seront mises à la Corbeille.
+154|Veyndir  ·  Annuler
+155|Annulation impossible en toute sécurité. L’élément a peut-être changé, le dossier contient encore des fichiers ou le nom est déjà pris.\n\nRetirer cette action de l’historique pour accéder aux actions précédentes ?
+161|%s   ·   %d résultats   ·   %d fichiers   ·   %d ignorés   ·   %d erreurs
+162|Recherche en cours
+163|Limite atteinte
+164|Annulé
+165|Terminé
+166|Rechercher
+167|Impossible de lancer la recherche.
+168|Arrêter
+169|La recherche dans les fichiers nécessite un lecteur local.
+171|Le fichier tools\\bgrep.exe est introuvable.
+173|Veyndir · Rechercher dans les fichiers
+174|Rechercher du texte dans ce dossier et ses sous-dossiers
+176|Fichiers locaux jusqu’à 64 Mio   ·   500 résultats max., 100 par fichier   ·   Double-clic pour voir l’emplacement
+177|Fichier
+178|Ligne
+179|Texte
+180|  Panier · %d ajoutés, %d au total%s%s
+181|   ·   Doublons ignorés
+182|   ·   Éléments indisponibles ignorés
+183|  Sélectionnez des fichiers ou dossiers et appuyez sur Ctrl+Espace.
+184|Cet élément est indisponible ou a été remplacé. Retirez-le du panier et ajoutez-le à nouveau si besoin.
+185|Cet élément est déjà dans le dossier cible. Retirez-le du panier ou choisissez une autre destination.
+186|Le dossier cible fait partie de la sélection. Ouvrez un autre dossier cible.
+187|Un dossier du panier contient déjà cet élément. Retirez l’un des deux du panier.
+188|Vérifier le panier
+189|Déplacer ici les %d éléments du panier ?\n\n%s\n\nLes originaux quitteront leurs dossiers actuels. En cas de conflit de noms, vous pourrez conserver les deux ou ignorer les éléments concernés.
+190|Déplacer le contenu du panier
+191|La sélection a changé. Vérifiez-la à nouveau.
+192|Le dossier cible est indisponible ou a été remplacé. Rouvrez le dossier souhaité et le panier.
+193|Vérifier la destination
+194|Mémoire insuffisante. Sélection conservée.
+195|\n\nAnnulation impossible pour %d éléments transférés.
+196|%d transférés, %d encore dans le panier.%s%s
+197|\n\nLes éléments ignorés ou incomplets restent dans le panier pour un nouvel essai.
+198|Panier   ·   %d
+199|Ctrl+Espace ajoute la sélection. Retirer et Vider laissent les fichiers intacts.
+200|Destination
+201|CHEMIN   ·   COPIER ET DÉPLACER S’APPLIQUENT À TOUT LE PANIER
+203|Veyndir  ·  Panier
+205|Nom
+206|Type
+207|Chemin d’origine
+208|Retirer
+209|Vider
+210|Fermer
+211|Déplacer ici
+212|Copier ici
+225|Raccourci
+226|     ·     %d sélectionnés   %s%s
+227|  %d éléments%s     ·     %s
+228|Lecture du dossier…
+229|Dossier partiellement chargé
+230|Calcul de la taille des dossiers…
+231|Espace  Aperçu       ·       Ctrl+L  Adresse
+232|Taille des dossiers désactivée
+233|  %s   ·   %d résultats%s    ·    Échap pour quitter la recherche
+234|Recherche en cours…
+235|Sous-dossiers
+236|  (incomplet)
+239|Dossier indisponible ou accès refusé.
+241| · Choix du chemin
+242| · Espace de travail
+243|Copier le chemin
+244|Renommer par lot\tF2
+245|Renommer\tF2
+246|Ouvrir dans un nouvel onglet
+247|Ouvrir le terminal dans ce dossier
+248|Aperçu\tEspace
+249|Ajouter au panier\tCtrl+Espace
+250|Compresser la sélection en ZIP
+251|Extraire l’archive
+252|  Windows n’a pas pu exécuter la commande.
+253|  Saisissez un terme et appuyez sur Ctrl+Maj+F
+256|  Échap pour revenir à la vue normale. Clic droit pour voir l’emplacement.
+257|Sélectionnez d’abord des fichiers ou des dossiers.
+258|Nouveau dossier (%d)
+259|Impossible de créer le dossier.
+261|F9    Second volet · F8    Comparer les dossiers · F7    Espace disque\nCtrl+F2    Renommer par lot · Ctrl+Alt+F    Rechercher dans les fichiers\nCtrl+P    Accès rapide · Ctrl+Entrée    Nouvel onglet\nCtrl+Espace    Ajouter au panier · Ctrl+Maj+Espace    Ouvrir le panier\nEspace    Afficher ou fermer l’aperçu · Flèches pour parcourir\nCtrl+G    Galerie ou détails · Ctrl+Z    Annuler\nCtrl+Alt+T    Terminal · Ctrl+Maj+T    Rouvrir un onglet\nZIP et RAR · Double-clic pour explorer, clic droit pour extraire.\n\nCtrl+L    Modifier l’adresse\nCtrl+F    Filtrer le dossier actuel\nCtrl+Maj+F    Appliquer le filtre aux sous-dossiers\nFiltres    ext:pdf, >100MB, <1GiB, :folders, :files\nRecherche par nom, extension ou taille, jusqu’à 4 096 résultats.\nClic droit pour voir l’emplacement. Échap pour quitter la recherche.\n\nCtrl+D    Épingler ou détacher un emplacement\nCtrl+T / Ctrl+W    Créer ou fermer un onglet\nCtrl+Tab    Onglet suivant\nCtrl+Entrée    Ouvrir le dossier dans un nouvel onglet\nAlt+← / → / ↑    Précédent, suivant, dossier parent\nCtrl+H    Fichiers masqués\nF5    Actualiser\n\nF2    Renommer\nCtrl+Maj+N    Nouveau dossier\nCtrl+Maj+C    Copier les chemins\nAlt+Entrée    Propriétés\n\n…  Calcul en cours     ≥  Total partiel     —  Non calculé\nLa taille des dossiers correspond à la taille logique des fichiers. Les liens sont ignorés.
+262|Veyndir   ·   Aide rapide
+264|Impossible d’ouvrir le fichier.
+265|Quittez d’abord la recherche avec Échap.
+269|Échec du renommage. Vérifiez le nom et les autorisations.
+270|Opération sur une archive en cours. Veuillez patienter.
+271|Emplacements
+273|Impossible d’épingler ce chemin.
+274|Dix emplacements sont déjà épinglés.
+275|Impossible d’enregistrer l’emplacement.
+276|Bureau
+277|Téléchargements
+278|Documents
+279|Images
+280|Musique
+281|Vidéos
+282|Lecteur   %c:
+286|Filtrer   ·   Ctrl+F
+289|Taille
+290|Modifié le
+291|Cloud
+292|Utiliser ce chemin
+293|Ctrl+Alt+D est déjà utilisé. Accédez à l’espace de travail via la barre des tâches.
+295|  Tout sélectionner sera disponible après la lecture.
+315|Titre
+316|Objet
+317|Auteur
+318|Mots-clés
+319|Commentaire
+322|\r\nAncien format Office · Propriétés du document uniquement
+360|VRAI
+361|FAUX
+364|Feuille
+365|Diapositive
+367|\r\n\r\n… Aperçu tronqué ou incomplet.
+374|Ouvrir avec Veyndir
+376|Impossible de déterminer l’application par défaut des dossiers en toute sécurité.
+377|Rétablir le réglage précédent pour les dossiers ?
+378|Une autre application est désormais utilisée par défaut. Supprimer l’ancienne entrée Veyndir et garder le nouveau réglage ?
+379|Utiliser Veyndir par défaut pour ouvrir les dossiers du système de fichiers de votre compte Windows ?\n\nWindows et certaines applications ont leurs propres commandes d’ouverture. Win+E, les lecteurs, les boîtes de dialogue de fichiers et le Bureau restent inchangés.\n\nDésactivez cette option ici avant de déplacer ou supprimer Veyndir.
+380|Veyndir  ·  Ouvrir les dossiers
+381|Modification incomplète du réglage par défaut des dossiers. Revérifiez l’option du menu.
+383|Aussi sélectionné
+384|À destination
+386|Veyndir  ·  Conflits de noms
+387|%s    ·    %u %s sur %u %s
+388|conflit de noms
+389|conflits de noms
+390|élément
+391|éléments
+392|Source
+393|Déjà utilisé
+394|Si les deux sont conservés
+395|Ce choix vaut pour tous les conflits. Les fichiers existants restent intacts.
+396|Annuler
+397|Ignorer les conflits
+398|Garder les deux
+403|Impossible de supprimer la session enregistrée.
+404|Impossible de créer le fichier de session.
+411|Saisissez le chemin complet d’un dossier.
+412|Impossible d’ouvrir ce chemin.
+413|Impossible de charger le second dossier.
+414|Lecture incomplète du dossier.
+415|Chemin trop long.
+416|Fermez d’abord la recherche étendue.
+417|Sélectionnez un élément à gauche.
+418|Sélectionnez un élément à droite.
+419|Ouvrez deux dossiers différents.
+420|Copie incomplète. Vérifiez la source et la destination.
+421|%u sur %u copiés.%s
+422| Annulation partielle uniquement.
+423|Veyndir  ·  Copier
+425|Second dossier
+428|← Copier à gauche
+429|Copier à droite →
+443|Invalide
+444|Déjà pris
+445|Doublon
+446|%d noms sur %d à vérifier
+447|%d sur %d seront renommés
+448|Prêt
+449|Inchangé
+451|Veyndir  ·  Renommer par lot
+452|Remplacer par
+453|Modèle de nom
+454|{name} Nom après remplacement     {n} Numéro     {n:03} 001, 002, …     Extensions conservées.
+455|Nom actuel
+456|État
+457|Dans le dossier, sélectionnez les éléments à renommer.
+458|%d sur %d renommés. Opération arrêtée. Source ou destination indisponible ou verrouillée.%s
+459| Ctrl+Z annule les modifications effectuées.
+460|Impossible de lire la sélection en toute sécurité.
+461|Dossiers récents et épinglés
+462|%d dossiers%s
+463|   ·   Recherche en cours…
+464|   ·   Résultats incomplets
+467|APERÇU DU DOSSIER
+468|Aucun dossier correspondant
+469|Choisir un dossier
+470|Chargement du contenu…
+471|%d dossiers    ·    %d fichiers%s
+472|    (extrait)
+473|↑ ↓   Sélectionner          Entrée   Ouvrir          Ctrl+Entrée   Nouvel onglet          Échap   Fermer
+475|Accès rapide    ·    Chemin ou abréviation, par ex. vac vid
+476|%d éléments   ·   %s
+477|Archive partiellement lisible
+478|Entrée pour ouvrir un dossier   ·   Retour arrière pour revenir
+479|Le fichier est chiffré.
+480|Extraire toute l’archive dans un nouveau dossier à côté de l’archive ?
+481|Extraire uniquement la sélection avec son arborescence dans un nouveau dossier à côté de l’archive ?
+482|Veyndir · Extraire
+483|↑  Retour
+484|Lecture des éléments…
+485|Extraire la sélection
+486|Tout extraire
+487|Impossible de lire l’archive.
+488|Verrouillé
+489|L’archive doit être disponible localement.
+492|Impossible d’ouvrir l’archive.
+494|%s%ld vérifiés    ·    %d différences    ·    %d non vérifiés
+495|Vue partielle (limite atteinte)    ·    
+496|Comparaison des dossiers…    %ld éléments
+497|À gauche uniquement
+498|À droite uniquement
+499|Type différent
+500|Plus récent à gauche
+501|Plus récent à droite
+502|Taille différente
+503|Non vérifié
+505|Veyndir  ·  Comparer les dossiers
+506|Comparaison des dossiers…
+507|Droite
+508|Gauche
+509|Chemin relatif
+510|Résultat
+511|La comparaison porte sur le nom, le type, la taille et la date de modification. Le contenu des fichiers est ignoré.
+512|Choisir le second dossier à comparer
+513|Mémoire insuffisante pour la comparaison.
+514|Choisissez deux dossiers locaux accessibles.
+515|Fenêtre de comparaison indisponible.
+516|Impossible de lancer la comparaison.
+517|  Déposer ici pour épingler  ·  Les dossiers restent en place
+518|  Déjà dans la barre latérale
+519|  Épinglez uniquement des dossiers locaux ou accessibles
+520|  %u dossiers épinglés%s%s
+521|  ·  Les dix places sont prises
+522|  ·  Fichiers ou doublons ignorés
+523|  Les dix places sont prises. Utilisez Ctrl+D pour détacher un dossier.
+524|  Impossible d’enregistrer les favoris.
+525|  Aucun dossier valide sélectionné.
+530|Chargement de la vidéo…
+532|%d:%02d    ·    Muet
+534|Aperçu vidéo
+536|En ligne uniquement
+537|En partie local
+538|Épinglé
+539|Synchronisé
+540|Dossier cloud
+546|Impossible de lancer le terminal dans ce dossier.
+547|Ouvrir le terminal ici\tCtrl+Alt+T
+548|Nouvel onglet\tCtrl+T
+549|Nouveau dossier\tCtrl+Maj+N
+550|Coller\tCtrl+V
+551|Copier le chemin du dossier
+552|Annuler\tCtrl+Z
+553|Détails\tCtrl+G
+554|Galerie\tCtrl+G
+555|Afficher les éléments masqués\tCtrl+H
+556|Taille des dossiers
+557|Actualiser\tF5
+558|Second volet\tF9
+559|Comparer les dossiers\tF8
+560|Espace disque\tF7
+561|Rechercher dans les fichiers\tCtrl+Alt+F
+562|Renommer par lot\tCtrl+F2
+563|Propriétés\tAlt+Entrée
+564|Afficher dans l’Explorateur Windows
+565|Rouvrir l’onglet fermé\tCtrl+Maj+T
+566|Restaurer la dernière session
+567|Ouvrir les dossiers avec Veyndir par défaut
+568|Win+E pour Veyndir
+569|Aide aux dialogues de fichiers\tCtrl+Alt+V
+570|Espace de travail du Bureau\tCtrl+Alt+D
+571|Paramètres
+572|Aide rapide\tF1
+576|Archive illisible. Vérifiez le format, la protection par mot de passe ou le codec Windows.
+577|(nom inconnu)
+579|Archive vide
+580|\r\nLecture incomplète.
+581|\r\nAutres éléments masqués.
+588|Archive
+591|Opération interrompue. La nouvelle destination est incomplète. Vérifiez la protection par mot de passe, les noms de fichiers et l’espace libre. Limites d’extraction de 100 000 éléments et 64 Gio.
+592|Échec de l’opération sur l’archive. Vérifiez le format, les autorisations et la prise en charge des archives par Windows.
+593|Opération terminée. Les liens et les types de fichiers spéciaux ont été ignorés.
+594|  Terminé   ·   %s
+595|Une opération sur une archive est déjà en cours.
+596|  Création du ZIP…
+597|  Extraction de l’archive…
+598|Impossible de lancer l’opération sur l’archive.
+599|Sélection invalide. Réessayez dans le dossier source.
+600|Langue
+601|Automatique (Windows)
+602|La langue changera au prochain démarrage.
+603|Impossible d’enregistrer la langue.
+604|Accueil
+605|Apparence
+606|Suivre Windows
+607|Clair
+608|Sombre
+609|Premiers pas
+610|Bienvenue dans Veyndir
+611|Ctrl+P   Cherchez un dossier, sélectionnez avec ↑ ↓ puis appuyez sur Entrée.
+612|Espace   Aperçu du fichier. Parcourez avec ← →.
+613|Ctrl+T   Nouvel onglet     ·     Ctrl+G   Galerie
+614|Avec Ctrl+Espace, ajoutez des fichiers et dossiers au panier. À destination, ouvrez le panier avec Ctrl+Maj+Espace pour tout copier ou déplacer. Le panier se vide à la fermeture de Veyndir.
+615|Ouvrir Veyndir avec Win+E (facultatif, démarrage à la connexion)
+616|Commencer
+617|Impossible d’enregistrer le thème.
+618|Passer
+619|Suivant
+620|+  Ajouter au panier
+621|Panier vide
+622|✓   Veyndir.ico est dans le panier
+623|Exercice sur des exemples. Vos fichiers restent intacts.
+624|Retrouvez ces options dans … → Paramètres. Win+E demande une confirmation.

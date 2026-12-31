@@ -1,0 +1,394 @@
+0|%s%s    ·    %d Einträge
+3|Logische Größen  ·  Größte Einträge
+4|Größen werden ermittelt …
+5|Keine Größen über 0 Byte bekannt
+6|Weitere
+8|%s%d offen   ·   %d unvollständig oder ausgelassen%s
+9|Ordner wird geladen   ·   
+10|   ·   Versteckte Einträge auf dieser Ebene ausgeblendet
+11|Enter / Doppelklick   Ordner öffnen oder Datei markieren      ·      Rücktaste   Nach oben      ·      Esc   Schließen
+12|Bitte zuerst die Suche verlassen.
+13|Ordnergrößen für die Analyse einschalten?
+16|Veyndir   ·   Speicheranalyse
+18|Auszug  ·  128 KiB
+19|Ordner
+20|Datei nicht verfügbar
+21|Nur online  ·  Kein Download für die Vorschau
+23|Seite %u / %u    ·    Bild ↑ ↓
+24|Eigenschaften
+25|Textauszug
+26|Archivinhalt
+29|Keine Vorschau verfügbar
+31|Vorschau nicht verfügbar
+36|Leertaste zum Schließen
+37|Vorschau wird geladen …
+41|Video nicht verfügbar
+45|Vorschau
+59|Öffne zuerst ein unterstütztes Windows-Fenster zum Öffnen oder Speichern. Eigene Dialoge von Apps und reine Ordnerdialoge werden nicht unterstützt.
+61|Auswahl konnte nicht gestartet werden.
+62|Der ursprüngliche Dateidialog ist nicht mehr verfügbar.
+63|Bitte nur eine Datei oder einen Ordner markieren.
+65|Dateiname im Windows-Dialog durch diesen Pfad ersetzen?\n\n%.1200s\n\nÖffnen oder Speichern bestätigst du dort selbst.
+66|Veyndir · Pfad übergeben
+67|Der Dialog nimmt den Pfad nicht an. Mit Strg+Umschalt+C kannst du ihn kopieren.
+70| · Strg+Alt+V
+72|Veyndir öffnen
+73|Win+E freigeben
+74|Dialoghilfe beenden
+75|Alle Veyndir-Kürzel beenden
+77|Der Helfer läuft schon. Bitte über die Einstellungen umschalten.
+79|Veyndir · Kürzel
+80|Kürzel nicht verfügbar. Möglicherweise ist es bereits belegt.
+81|Ein Kürzel war bereits belegt. Prüfe den Infobereich.
+82|Win+E für Veyndir verwenden und bei jeder Anmeldung starten?\n\nDer Helfer im Infobereich prüft nur das Kürzel und speichert keine Eingaben. Hier oder im Infobereich schaltest du es wieder aus.
+83|Strg+Alt+V für Windows-Dateidialoge aktivieren und bei jeder Anmeldung starten?\n\nIm unterstützten Öffnen- oder Speichern-Dialog öffnet das Kürzel Veyndir zur Pfadauswahl. Der Helfer bleibt im Infobereich.
+84|Veyndir · Windows-Integration
+85|Kürzel konnte nicht geändert werden. Prüfe den Infobereich und andere Tastenkürzel.
+88|Der Helfer konnte nicht gestartet werden.
+89|Den Desktop-Ordner als rahmenlose Veyndir-Arbeitsfläche jetzt und bei jeder Anmeldung öffnen?\n\nStrg+Alt+D holt die Ansicht nach vorne oder legt sie zurück. Alt+F4 schließt sie bis zur nächsten Anmeldung. Windows-Desktop und Taskleiste bleiben erhalten.
+91|Arbeitsfläche konnte nicht geöffnet werden.
+97|Der Dateidialog ist nicht mehr verfügbar.
+106|Zurück
+107|Vor
+108|Hoch
+109|Aktualisieren
+110|Neuer Ordner
+111|Rückgängig
+112|Terminal
+113|ZIP
+114|Mehr
+115|Tiefensuche
+116|Anheften
+117|Hilfe
+118|Galerie
+119|Schnellpfad
+120|Ablage
+122|SCHNELLZUGRIFF
+124|Strg+P
+126|Details
+128|Adresse
+129|Neuer Tab (Strg+T)
+130|Tab schließen (Strg+W)
+131|Ansicht wechseln (Strg+G)
+135|Veyndir · Gewählte Windows-Funktionen bei der Anmeldung starten
+136|Die Autostart-Verknüpfung konnte nicht sicher aktualisiert werden. Prüfe den Windows-Autostart und den Installationspfad.
+137|%d Element%s in den Papierkorb verschieben?
+139|Nicht alle Elemente konnten in den Papierkorb verschoben oder für Rückgängig erfasst werden. Bitte prüfe den Ordner und den Papierkorb.
+140|Die Zwischenablage ist belegt.
+141|Einfügen nicht abgeschlossen. Prüfe Quelle, Ziel und Zugriffsrechte. Geänderte Ziele bitte erneut prüfen.
+142|%u von %u übertragen. %u übersprungen oder nicht abgeschlossen.%s
+143| Nicht alle Änderungen sind im Rückgängig-Verlauf verfügbar.
+144|Veyndir  ·  Einfügen
+145|  Keine Aktion zum Rückgängigmachen.
+146|Umbenennen
+147|Ordner erstellen
+148|Kopieren
+149|Verschieben
+150|In den Papierkorb verschieben
+151|„%s“ rückgängig machen? (%d Element%s)\n\n%.600s%s
+152|\n\nDie Kopien einschließlich der aktuellen Ordnerinhalte werden in den Papierkorb verschoben.
+153|\n\nDie Kopien werden in den Papierkorb verschoben.
+154|Veyndir  ·  Rückgängig
+155|Der Schritt konnte nicht sicher zurückgenommen werden. Möglicherweise hat sich das Element geändert, der Ordner ist nicht leer oder der Zielname ist bereits belegt.\n\nDiesen Schritt aus dem Verlauf entfernen und ältere Schritte freigeben?
+161|%s   ·   %d Treffer   ·   %d Dateien   ·   %d ausgelassen   ·   %d Fehler
+162|Suche läuft
+163|Limit erreicht
+164|Abgebrochen
+165|Fertig
+166|Suchen
+167|Suche konnte nicht starten.
+168|Stopp
+169|Die Inhaltssuche ist nur für lokale Laufwerke verfügbar.
+171|tools\\bgrep.exe fehlt.
+173|Veyndir · Dateiinhalte durchsuchen
+174|Text in diesem Ordner und seinen Unterordnern suchen
+176|Lokale Dateien bis 64 MiB   ·   Max. 500 Treffer, 100 je Datei   ·   Doppelklick zeigt den Speicherort
+177|Datei
+178|Zeile
+179|Text
+180|  Ablage: %d hinzugefügt, %d insgesamt%s%s
+181|   ·   Duplikate übersprungen
+182|   ·   Nicht verfügbare Einträge ausgelassen
+183|  Dateien oder Ordner auswählen und Strg+Leertaste drücken.
+184|Dieser Eintrag ist nicht mehr verfügbar oder wurde ersetzt. Entferne ihn aus der Ablage und füge ihn bei Bedarf erneut hinzu.
+185|Dieser Eintrag liegt bereits im Zielordner. Entferne ihn aus der Ablage oder wähle ein anderes Ziel.
+186|Der Zielordner ist selbst Teil der Auswahl. Öffne einen anderen Zielordner.
+187|Dieser Eintrag ist bereits in einem gesammelten Ordner enthalten. Entferne einen der beiden Einträge aus der Ablage.
+188|Ablage prüfen
+189|%d Einträge aus der Ablage hierher verschieben?\n\n%s\n\nDie Originale verlassen ihre bisherigen Ordner. Bei Namenskonflikten kannst du beide behalten oder Einträge überspringen.
+190|Ablage verschieben
+191|Die Auswahl hat sich geändert. Bitte nochmals prüfen.
+192|Der Zielordner ist nicht mehr verfügbar oder wurde ersetzt. Öffne den gewünschten Ordner und die Ablage erneut.
+193|Ziel prüfen
+194|Zu wenig Speicher. Die Auswahl bleibt erhalten.
+195|\n\nFür %d übertragene Einträge ist Rückgängig nicht verfügbar.
+196|%d übertragen, %d noch in der Ablage.%s%s
+197|\n\nÜbersprungene oder nicht abgeschlossene Einträge bleiben für einen weiteren Versuch erhalten.
+198|Ablage   ·   %d
+199|Strg+Leertaste fügt die Auswahl hinzu. Entfernen und Leeren ändern keine Dateien.
+200|Ziel
+201|PFAD   ·   KOPIEREN UND VERSCHIEBEN GELTEN FÜR DIE GESAMTE ABLAGE
+203|Veyndir  ·  Ablage
+205|Name
+206|Typ
+207|Ursprungspfad
+208|Entfernen
+209|Leeren
+210|Schließen
+211|Hierher verschieben
+212|Hierher kopieren
+225|Verknüpfung
+226|     ·     %d ausgewählt   %s%s
+227|  %d Elemente%s     ·     %s
+228|Ordner wird eingelesen …
+229|Ordner unvollständig geladen
+230|Ordnergrößen werden berechnet …
+231|Leertaste  Vorschau       ·       Strg+L  Adresse
+232|Ordnergrößen aus
+233|  %s   ·   %d Treffer%s    ·    Esc beendet die Suche
+234|Suche läuft …
+235|Unterordner
+236|  (unvollständig)
+239|Der Ordner ist nicht verfügbar oder der Zugriff wurde verweigert.
+241| · Pfadauswahl
+242| · Arbeitsfläche
+243|Pfad kopieren
+244|Mehrere umbenennen\tF2
+245|Umbenennen\tF2
+246|In neuem Tab öffnen
+247|Terminal in diesem Ordner öffnen
+248|Vorschau\tLeertaste
+249|Zur Ablage hinzufügen\tStrg+Leertaste
+250|Auswahl als ZIP speichern
+251|Archiv entpacken
+252|  Windows konnte den Befehl nicht ausführen.
+253|  Suchbegriff eingeben und Strg+Umschalt+F drücken
+256|  Mit Esc zur normalen Ansicht zurückkehren. Rechtsklick zeigt den Speicherort.
+257|Bitte zuerst Dateien oder Ordner auswählen.
+258|Neuer Ordner (%d)
+259|Ordner konnte nicht erstellt werden.
+261|F9    Zweiter Bereich · F8    Ordner vergleichen · F7    Speicherbelegung\nStrg+F2    Serienumbenennung · Strg+Alt+F    Dateiinhalte suchen\nStrg+P    Schnellpfad · Strg+Enter    Neuer Tab\nStrg+Leertaste    In die Ablage · Strg+Umschalt+Leertaste    Ablage öffnen\nLeertaste    Vorschau öffnen / schließen · Pfeiltasten zum Blättern\nStrg+G    Galerie oder Details · Strg+Z    Rückgängig\nStrg+Alt+T    Terminal · Strg+Umschalt+T    Tab wiederherstellen\nZIP und RAR: Doppelklick für Inhalt, Rechtsklick zum Entpacken.\n\nStrg+L    Adresse bearbeiten\nStrg+F    Aktuellen Ordner filtern\nStrg+Umschalt+F    Mit Filter in Unterordnern suchen\nFilter:  ext:pdf, >100MB, <1GiB, :ordner, :dateien\nSuche:  Dateiname, Endung oder Dateigröße, bis 4.096 Treffer.\nRechtsklick auf Treffer zeigt den Speicherort. Esc beendet die Suche.\n\nStrg+D    Ort anheften oder lösen\nStrg+T / Strg+W    Tab erstellen oder schließen\nStrg+Tab    Nächster Tab\nStrg+Enter    Ordner im neuen Tab\nAlt+← / → / ↑    Zurück, vor, übergeordneter Ordner\nStrg+H    Versteckte Dateien\nF5    Neu einlesen\n\nF2    Umbenennen\nStrg+Umschalt+N    Neuer Ordner\nStrg+Umschalt+C    Pfade kopieren\nAlt+Enter    Eigenschaften\n\n…  Berechnung läuft     ≥  Teilsumme     —  Nicht berechnet\nOrdnergrößen sind logische Dateigrößen. Verknüpfungen werden übersprungen.
+262|Veyndir   ·   Kurzhilfe
+264|Die Datei konnte nicht geöffnet werden.
+265|Beende zuerst die Suche mit Esc.
+269|Umbenennen fehlgeschlagen. Prüfe den Namen und die Berechtigungen.
+270|Ein Archivvorgang läuft noch. Bitte kurz warten.
+271|Orte
+273|Dieser Pfad kann nicht angeheftet werden.
+274|Es sind bereits zehn Orte angeheftet.
+275|Der Ort konnte nicht gespeichert werden.
+276|Desktop
+277|Downloads
+278|Dokumente
+279|Bilder
+280|Musik
+281|Videos
+282|Laufwerk   %c:
+286|Filtern   ·   Strg+F
+289|Größe
+290|Geändert
+291|Cloud
+292|Pfad übernehmen
+293|Strg+Alt+D ist belegt. Du kannst die Arbeitsfläche über die Taskleiste aufrufen.
+295|  Alle auswählen ist nach dem Einlesen verfügbar.
+315|Titel
+316|Betreff
+317|Autor
+318|Stichwörter
+319|Kommentar
+322|\r\nÄlteres Office-Format · Nur Dokumenteigenschaften
+360|WAHR
+361|FALSCH
+364|Blatt
+365|Folie
+367|\r\n\r\n… Vorschau gekürzt oder unvollständig.
+374|Mit Veyndir öffnen
+376|Der aktuelle Ordnerstandard kann nicht sicher gelesen werden.
+377|Für Ordner wieder die vorherige Einstellung verwenden?
+378|Eine andere Anwendung ist jetzt Standard. Veyndirs alten Eintrag entfernen und den neuen Standard beibehalten?
+379|Veyndir für dein Windows-Konto als Standard für Dateisystemordner eintragen?\n\nWindows und manche Anwendungen verwenden eigene Öffnen-Befehle. Win+E, Laufwerke, Dateidialoge und der Desktop bleiben unverändert.\n\nVor dem Verschieben oder Löschen von Veyndir hier wieder ausschalten.
+380|Veyndir  ·  Ordner öffnen
+381|Der Ordnerstandard konnte nicht vollständig geändert werden. Prüfe den Menüeintrag erneut.
+383|Auch gewählt
+384|Im Ziel
+386|Veyndir  ·  Namenskonflikte
+387|%s    ·    %u %s bei %u %s
+388|Namenskonflikt
+389|Namenskonflikte
+390|Eintrag
+391|Einträgen
+392|Quelle
+393|Bereits belegt
+394|Bei „Beide behalten“
+395|Die Wahl gilt für alle Konflikte. Vorhandene Dateien bleiben unverändert.
+396|Abbrechen
+397|Konflikte überspringen
+398|Beide behalten
+403|Die gespeicherte Sitzung konnte nicht entfernt werden.
+404|Die Sitzungsdatei konnte nicht angelegt werden.
+411|Bitte einen vollständigen Ordnerpfad eingeben.
+412|Der Pfad konnte nicht geöffnet werden.
+413|Der zweite Ordner konnte nicht geladen werden.
+414|Dieser Ordner konnte nicht vollständig gelesen werden.
+415|Pfad zu lang.
+416|Bitte erst die Tiefensuche schließen.
+417|Links etwas auswählen.
+418|Rechts etwas auswählen.
+419|Bitte zwei verschiedene Ordner öffnen.
+420|Kopie nicht abgeschlossen. Bitte Quelle und Ziel prüfen.
+421|%u von %u kopiert.%s
+422| Rückgängig ist nur eingeschränkt verfügbar.
+423|Veyndir  ·  Kopieren
+425|Zweiter Ordner
+428|← Links kopieren
+429|Rechts kopieren →
+443|Ungültig
+444|Belegt
+445|Doppelt
+446|%d von %d Namen prüfen
+447|%d von %d werden umbenannt
+448|Bereit
+449|Wie bisher
+451|Veyndir  ·  Mehrfach umbenennen
+452|Ersetzen durch
+453|Namensmuster
+454|{name} Name nach Ersetzung     {n} Nummer     {n:03} 001, 002, …     Dateiendungen bleiben erhalten.
+455|Bisher
+456|Status
+457|Bitte im Ordner die umzubenennenden Einträge auswählen.
+458|%d von %d umbenannt. Vorgang gestoppt. Quelle oder Ziel nicht mehr verfügbar oder gesperrt.%s
+459| Mit Strg+Z lassen sich die erfolgten Änderungen zurücknehmen.
+460|Die Auswahl konnte nicht sicher gelesen werden.
+461|Zuletzt besucht und angeheftet
+462|%d Ordner%s
+463|   ·   Suche läuft …
+464|   ·   Ergebnisse unvollständig
+467|ORDNERVORSCHAU
+468|Keine passenden Ordner
+469|Ordner auswählen
+470|Inhalt wird geladen …
+471|%d Ordner    ·    %d Dateien%s
+472|    (Auszug)
+473|↑ ↓   Auswählen          Enter   Öffnen          Strg+Enter   Neuer Tab          Esc   Schließen
+475|Schnellpfad    ·    Pfad oder Kürzel wie rs vid
+476|%d Einträge   ·   %s
+477|Archiv nur teilweise lesbar
+478|Enter öffnet Ordner   ·   Rücktaste geht zurück
+479|Die Datei ist verschlüsselt.
+480|Das gesamte Archiv in einen neuen Ordner neben dem Archiv entpacken?
+481|Nur die Auswahl mit ihrem Ordnerpfad in einen neuen Ordner neben dem Archiv entpacken?
+482|Veyndir · Entpacken
+483|↑  Zurück
+484|Einträge werden gelesen …
+485|Auswahl entpacken
+486|Alles entpacken
+487|Archiv kann nicht gelesen werden.
+488|Gesperrt
+489|Das Archiv muss lokal verfügbar sein.
+492|Das Archiv kann nicht geöffnet werden.
+494|%s%ld geprüft    ·    %d Unterschiede    ·    %d ungeprüft
+495|Teilansicht (Limit erreicht)    ·    
+496|Ordner werden verglichen …    %ld Einträge
+497|Nur links
+498|Nur rechts
+499|Anderer Typ
+500|Links neuer
+501|Rechts neuer
+502|Andere Größe
+503|Ungeprüft
+505|Veyndir  ·  Ordner vergleichen
+506|Ordner werden verglichen …
+507|Rechts
+508|Links
+509|Relativer Pfad
+510|Ergebnis
+511|Verglichen werden Name, Typ, Größe und Änderungszeit. Dateiinhalte bleiben ungeprüft.
+512|Zweiten Ordner für den Vergleich auswählen
+513|Zu wenig Speicher für den Vergleich.
+514|Bitte zwei lokal verfügbare, zugängliche Ordner wählen.
+515|Vergleichsfenster nicht verfügbar.
+516|Vergleich konnte nicht gestartet werden.
+517|  Hier ablegen zum Anheften  ·  Ordner bleiben am bisherigen Ort
+518|  Bereits in der Seitenleiste
+519|  Nur lokale oder erreichbare Ordner anheften
+520|  %u Ordner angeheftet%s%s
+521|  ·  Alle zehn Plätze belegt
+522|  ·  Dateien oder Duplikate übersprungen
+523|  Alle zehn Plätze sind belegt. Mit Strg+D einen angehefteten Ordner lösen.
+524|  Die Favoriten konnten nicht gespeichert werden.
+525|  Keine geeigneten Ordner ausgewählt.
+530|Video wird geladen …
+532|%d:%02d    ·    Stumm
+534|Videovorschau
+536|Nur online
+537|Teilweise lokal
+538|Angeheftet
+539|Synchronisiert
+540|Cloud-Ordner
+546|Terminal konnte nicht in diesem Ordner gestartet werden.
+547|Terminal hier öffnen\tStrg+Alt+T
+548|Neuer Tab\tStrg+T
+549|Neuer Ordner\tStrg+Umschalt+N
+550|Einfügen\tStrg+V
+551|Ordnerpfad kopieren
+552|Rückgängig\tStrg+Z
+553|Details\tStrg+G
+554|Galerie\tStrg+G
+555|Ausgeblendete anzeigen\tStrg+H
+556|Ordnergrößen
+557|Aktualisieren\tF5
+558|Zweiter Bereich\tF9
+559|Ordner vergleichen\tF8
+560|Speicherbelegung\tF7
+561|Dateiinhalte suchen\tStrg+Alt+F
+562|Mehrere umbenennen\tStrg+F2
+563|Eigenschaften\tAlt+Enter
+564|Im Windows-Explorer anzeigen
+565|Geschlossenen Tab öffnen\tStrg+Umschalt+T
+566|Letzte Sitzung wiederherstellen
+567|Veyndir als Standard für Ordner
+568|Win+E für Veyndir
+569|Dateidialoghilfe\tStrg+Alt+V
+570|Desktop-Arbeitsfläche\tStrg+Alt+D
+571|Einstellungen
+572|Kurzhilfe\tF1
+576|Archiv nicht lesbar. Format, Kennwortschutz oder Windows-Codec prüfen.
+577|(unbekannter Name)
+579|Leeres Archiv
+580|\r\nNicht vollständig lesbar.
+581|\r\nWeitere Einträge ausgeblendet.
+588|Archiv
+591|Archivvorgang abgebrochen. Das neue Ziel ist unvollständig. Prüfe Kennwortschutz, Dateinamen und freien Speicher. Grenzen beim Entpacken: 100.000 Einträge und 64 GiB.
+592|Archivvorgang fehlgeschlagen. Prüfe Format, Berechtigungen und die Windows-Archivunterstützung.
+593|Archivvorgang abgeschlossen. Verknüpfungen und spezielle Dateitypen wurden übersprungen.
+594|  Fertig   ·   %s
+595|Ein Archivvorgang läuft bereits.
+596|  ZIP wird erstellt …
+597|  Archiv wird entpackt …
+598|Archivvorgang konnte nicht gestartet werden.
+599|Die Auswahl ist ungültig. Bitte im Quellordner erneut versuchen.
+600|Sprache
+601|Automatisch (Windows)
+602|Die Sprache gilt ab dem nächsten Start.
+603|Sprache konnte nicht gespeichert werden.
+604|Start
+605|Design
+606|Wie Windows
+607|Hell
+608|Dunkel
+609|Einführung
+610|Willkommen bei Veyndir
+611|Strg+P   Ordner finden, mit ↑ ↓ wählen und mit Enter öffnen.
+612|Leertaste   Vorschau öffnen. Mit ← → blättern.
+613|Strg+T   Neuer Tab     ·     Strg+G   Galerie
+614|Mit Strg+Leertaste sammelst du Dateien und Ordner. Öffne am Ziel mit Strg+Umschalt+Leertaste die Ablage und kopiere oder verschiebe alles zusammen. Beim Schließen von Veyndir wird die Ablage geleert.
+615|Win+E mit Veyndir öffnen (optional, startet bei Anmeldung)
+616|Los geht’s
+617|Design konnte nicht gespeichert werden.
+618|Überspringen
+619|Weiter
+620|+  Zur Ablage
+621|Ablage   ·   leer
+622|✓   Veyndir.ico liegt in der Ablage
+623|Übung mit Beispieldaten. Deine Dateien bleiben unverändert.
+624|Die Optionen findest du später unter … → Einstellungen. Win+E wird erst nach Bestätigung aktiviert.
