@@ -1,4 +1,4 @@
-#include "language.h"
+#include "../language.h"
 #pragma once
 // The shortcut is both the per-user preference and the Windows login entry.
 // Change only a verified link for this exact executable. Never rewrite a foreign link.

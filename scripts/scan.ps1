@@ -2,12 +2,13 @@ $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 $d="$pwd/.build/probe"
 New-Item $d -ItemType Directory -Force | Out-Null
-Copy-Item *.h,*.ico,package.blood,veyndir.manifest,src,build.cmd $d -Recurse -Force
-Copy-Item scripts/scan-probe.h "$d/shots.h" -Force
-(Get-Content native.c -Raw).Replace('flags = options & 3;', 'flags = GetEnvironmentVariableW(L"SCAN_OFF",NULL,0)?1:3;').Replace('win, 4, 50','win, 4, 10')|Set-Content "$d/native.c"
-(Get-Content build.cmd -Raw).Replace('%CD%\.build\',"$pwd\.build\")|Set-Content "$d/build.cmd" -Encoding ascii
+Copy-Item native,assets,package.blood,src $d -Recurse -Force
+New-Item "$d/scripts" -ItemType Directory -Force | Out-Null
+Copy-Item scripts/scan-probe.h "$d/native/shots.h" -Force
+(Get-Content native/native.c -Raw).Replace('flags = options & 3;', 'flags = GetEnvironmentVariableW(L"SCAN_OFF",NULL,0)?1:3;').Replace('win, 4, 50','win, 4, 10')|Set-Content "$d/native/native.c"
+(Get-Content scripts/build.cmd -Raw).Replace('%CD%\.build\',"$pwd\.build\")|Set-Content "$d/scripts/build.cmd" -Encoding ascii
 Set-Location $d
-./build.cmd shots
+./scripts/build.cmd shots
 if($LASTEXITCODE){throw 'build'}
 'Enabled,Phase,WallMs,CpuMs,PeakPrivate,PeakWS,Private,WS,Bytes'|Set-Content scan.csv -Encoding ascii
 $dir=[IO.Directory]::CreateTempSubdirectory("VeyndirScan-").FullName

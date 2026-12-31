@@ -56,36 +56,63 @@ static void paintBase(HWND h, HDC dc)
     box(dc, (RECT){s + px(16), px(142), r.right - px(16), px(143)}, edge, 0);
     box(dc, (RECT){s, r.bottom - px(39), r.right, r.bottom - px(38)}, edge, 0);
 }
-static void layout(void)
+// Use the same geometry for initial creation and resizing. In particular,
+// avoid creating 25 tiny controls and repainting each at its final size.
+typedef struct { int x,y,w,h; } Bounds;
+typedef struct {
+    Bounds tabs,side,addr,pathBar,filter,list,status,vPick,buttons[18];
+    int width;
+} FrameLayout;
+static void measureFrame(FrameLayout *frame)
 {
     RECT r;
     GetClientRect(win, &r);
     int w = r.right, h = r.bottom, s = px(198), x = s + px(14);
-    MoveWindow(tabs, x, px(6), w - x - px(90), px(40), TRUE);
-    MoveWindow(buttons[0], w - px(84), px(7), px(35), px(33), TRUE);
-    MoveWindow(buttons[1], w - px(46), px(7), px(35), px(33), TRUE);
+    frame->tabs = (Bounds){x, px(6), w - x - px(90), px(40)};
+    frame->buttons[0] = (Bounds){w - px(84), px(7), px(35), px(33)};
+    frame->buttons[1] = (Bounds){w - px(46), px(7), px(35), px(33)};
     for (int i = 2; i < 6; i++)
-        MoveWindow(buttons[i], x + (i - 2) * px(37), px(58), px(34), px(34), TRUE);
+        frame->buttons[i] = (Bounds){x + (i - 2) * px(37), px(58), px(34), px(34)};
     int aw = max(px(80), w - s - px(514));
-    MoveWindow(addr, s + px(177), px(65), aw, px(22), TRUE);
-    MoveWindow(pathBar, s + px(177), px(59), aw, px(32), TRUE);
-    MoveWindow(filter, w - px(282), px(65), px(135), px(22), TRUE);
-    MoveWindow(buttons[12], w - px(129), px(57), px(112), px(36), TRUE);
-    MoveWindow(buttons[13], s - px(44), px(49), px(32), px(32), TRUE);
-    MoveWindow(buttons[16], px(10), px(8), s - px(20), px(36), TRUE);
-    MoveWindow(buttons[17], px(10), h - px(53), s - px(20), px(42), TRUE);
-    MoveWindow(buttons[14], w - px(48), h - px(35), px(32), px(30), TRUE);
+    frame->addr = (Bounds){s + px(177), px(65), aw, px(22)};
+    frame->pathBar = (Bounds){s + px(177), px(59), aw, px(32)};
+    frame->filter = (Bounds){w - px(282), px(65), px(135), px(22)};
+    frame->buttons[12] = (Bounds){w - px(129), px(57), px(112), px(36)};
+    frame->buttons[13] = (Bounds){s - px(44), px(49), px(32), px(32)};
+    frame->buttons[16] = (Bounds){px(10), px(8), s - px(20), px(36)};
+    frame->buttons[17] = (Bounds){px(10), h - px(53), s - px(20), px(42)};
+    frame->buttons[14] = (Bounds){w - px(48), h - px(35), px(32), px(30)};
     int widths[] = {151, 119, 111, 108, 76, 45};
     for (int i = 6; i < 12; i++)
     {
-        MoveWindow(buttons[i], x, px(101), px(widths[i - 6]), px(33), TRUE);
+        frame->buttons[i] = (Bounds){x, px(101), px(widths[i - 6]), px(33)};
         x += px(widths[i - 6] + 3);
     }
-    MoveWindow(buttons[15], w - px(127), px(101), px(110), px(33), TRUE);
-    MoveWindow(side, 0, px(83), s, h - px(143), TRUE);
-    dualLayout(s + px(16), px(149), w - s - px(32), h - px(192));
-    MoveWindow(status, s + px(14), h - px(29), w - s - px(vPick?254:70), px(23), TRUE);
-    if(vPick)MoveWindow(vPick,w-px(233),h-px(36),px(176),px(32),TRUE);
+    frame->buttons[15] = (Bounds){w - px(127), px(101), px(110), px(33)};
+    frame->side = (Bounds){0, px(83), s, h - px(143)};
+    frame->list = (Bounds){s + px(16), px(149), w - s - px(32), h - px(192)};
+    frame->status = (Bounds){s + px(14), h - px(29), w - s - px(vDialog?254:70), px(23)};
+    frame->vPick = (Bounds){w-px(233),h-px(36),px(176),px(32)};
+    frame->width = w;
+}
+static void positionChild(HWND control, Bounds b)
+{
+    MoveWindow(control,b.x,b.y,b.w,b.h,FALSE);
+}
+static void layout(void)
+{
+    FrameLayout f;
+    measureFrame(&f);
+    int w=f.width,s=px(198);
+    positionChild(tabs,f.tabs);
+    for(int i=0;i<18;i++) positionChild(buttons[i],f.buttons[i]);
+    positionChild(addr,f.addr);
+    positionChild(pathBar,f.pathBar);
+    positionChild(filter,f.filter);
+    positionChild(side,f.side);
+    dualLayout(f.list.x,f.list.y,f.list.w,f.list.h);
+    positionChild(status,f.status);
+    if(vPick) positionChild(vPick,f.vPick);
     if (!gallery)
     {
         static int compact, saved[3];
@@ -102,7 +129,7 @@ static void layout(void)
     }
     else
         gallerySpacing();
-    InvalidateRect(win, NULL, TRUE);
+    RedrawWindow(win,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
 }
 static void pathSync(void)
 {
@@ -358,17 +385,30 @@ static LRESULT CALLBACK tabsProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id
         EndPaint(h, &ps);
     return 0;
 }
-static void setupDesign(void)
+static void setupDesign(Bounds bar)
 {
-    pathBar = CreateWindowW(L"BUTTON", UI(128), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 1, 1, win, (HMENU)120,
+    pathBar = CreateWindowW(L"BUTTON", UI(128), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, bar.x,bar.y,bar.w,bar.h, win, (HMENU)120,
                             GetModuleHandleW(NULL), NULL);
     SetWindowSubclass(tabs, tabsProc, 1, 0);
     TabCtrl_SetItemSize(tabs, px(174), px(38));
+    for (int i = 0; i < 18; i++)
+        SetWindowSubclass(buttons[i], hoverProc, 1, 0);
+    pathSync();
+}
+// Called before dispatching the first toolbar mouse move so the tooltip
+// subclass receives that message, even if the pointer then stays still.
+static void ensureTips(HWND target)
+{
+    static int ready;
+    if (ready || GetParent(target) != win) return;
+    int id = GetDlgCtrlID(target);
+    if (id < 100 || id >= 118 || buttons[id-100] != target) return;
     HWND tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASS, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0,
                                 0, win, NULL, NULL, NULL);
+    if (!tips) return;
+    ready = 1;
     for (int i = 0; i < 18; i++)
     {
-        SetWindowSubclass(buttons[i], hoverProc, 1, 0);
         TOOLINFOW ti = {.cbSize = sizeof ti,
                         .uFlags = TTF_IDISHWND | TTF_SUBCLASS,
                         .hwnd = win,
@@ -379,5 +419,4 @@ static void setupDesign(void)
                                                         : labels(i))};
         SendMessageW(tips, TTM_ADDTOOLW, 0, (LPARAM)&ti);
     }
-    pathSync();
 }

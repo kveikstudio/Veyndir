@@ -13,7 +13,7 @@
 #include <uxtheme.h>
 #include <wchar.h>
 #include "language.h"
-#include "regex.h"
+#include "search/regex.h"
 
 #define N 32768
 #define DIR FILE_ATTRIBUTE_DIRECTORY
@@ -37,8 +37,8 @@ typedef struct
 static HWND win, list, tabs, addr, filter, side, status, buttons[18];
 static HFONT font, bold;
 static HBRUSH pale, white, accent;
-#include "theme.h"
-#include "thumbsettings.h"
+#include "ui/theme.h"
+#include "media/thumbsettings.h"
 static int dpi, flags, column, descending, visible, count, cap, pending, quiet;
 static int loading, listingError;
 static Row **rows, **view;
@@ -136,25 +136,25 @@ static void pretty(U size, WCHAR *s)
     else
         StringCchPrintfW(s, 48, L"%llu,%u %s", (U)v, (unsigned)(v * 10) % 10, units[i]);
 }
-#include "archive.h"
-#include "archivebrowser.h"
-#include "office.h"
-#include "pdf.h"
-#include "video.h"
-#include "preview.h"
-#include "tags.h"
-#include "gallery.h"
+#include "files/archive.h"
+#include "files/archivebrowser.h"
+#include "media/office.h"
+#include "media/pdf.h"
+#include "media/video.h"
+#include "media/preview.h"
+#include "files/tags.h"
+#include "media/gallery.h"
 static const WCHAR *undoTarget;
 static WCHAR *undoDestination(void){return undoTarget ? (WCHAR*)undoTarget : cwd;}
-#include "undo.h"
+#include "files/undo.h"
 static int searchMode;
 #include "session.h"
-#include "shelloption.h"
-#include "integration.h"
+#include "windows/shelloption.h"
+#include "windows/integration.h"
 static void welcome(void);
 static const WCHAR *dualPath(void);
-#include "actions.h"
-#include "cloudsize.h"
+#include "files/actions.h"
+#include "files/cloudsize.h"
 static HWND pathBar;
 static WCHAR crumbTarget[N];
 static void pathSync(void);
@@ -301,7 +301,7 @@ void lx_close(Cursor *c)
     FindClose(c->h);
     free(c);
 }
-#include "sizes.h"
+#include "files/sizes.h"
 static const WCHAR *kind(Row *r)
 {
     if (r->attr & DIR)
@@ -1142,17 +1142,17 @@ void lx_tab(int i, const WCHAR *path, int mode)
         TabCtrl_SetItem(tabs, i, &item);
     TabCtrl_SetCurSel(tabs, i);
 }
-#include "dual.h"
-#include "design.h"
-#include "listicons.h"
-#include "welcome.h"
-#include "quick.h"
-#include "shelf.h"
-#include "usage.h"
-#include "compare.h"
-#include "rename.h"
-#include "grep.h"
-#include "duplicates.h"
+#include "ui/dual.h"
+#include "ui/design.h"
+#include "ui/listicons.h"
+#include "ui/welcome.h"
+#include "search/quick.h"
+#include "ui/shelf.h"
+#include "files/usage.h"
+#include "files/compare.h"
+#include "files/rename.h"
+#include "files/grep.h"
+#include "files/duplicates.h"
 static void toolsAction(int code)
 {
     if (searchMode && code<=84) {issue(UI(265));return;}
@@ -1455,11 +1455,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     return DefWindowProcW(h, m, w, l);
 }
-static HWND child(const WCHAR *cls, DWORD style, int id, const WCHAR *label)
+static HWND child(Bounds b, const WCHAR *cls, DWORD style, int id, const WCHAR *label)
 {
-    HWND c = CreateWindowExW(0, cls, label, WS_CHILD | WS_VISIBLE | style, 0, 0, 1, 1, win, (HMENU)(INT_PTR)id,
+    HWND c = CreateWindowExW(0, cls, label, WS_CHILD | (id==12 ? 0 : WS_VISIBLE) | style, b.x,b.y,b.w,b.h, win, (HMENU)(INT_PTR)id,
                              GetModuleHandleW(NULL), NULL);
-    SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(c, WM_SETFONT, (WPARAM)font, FALSE);
     return c;
 }
 static void place(const WCHAR *name, const WCHAR *path)
@@ -1526,7 +1526,7 @@ static void togglePin(void)
     else
         issue(UI(275));
 }
-#include "pindrop.h"
+#include "windows/pindrop.h"
 static void loadPlaces(void)
 {
     if(basePlaces) return;
@@ -1592,21 +1592,30 @@ int lx_start(void)
                         min(px(790), GetSystemMetrics(SM_CYSCREEN) - px(60)), NULL, NULL, cls.hInstance, NULL);
     if (!win)
         return 0;
-    tabs = child(WC_TABCONTROLW, TCS_SINGLELINE | TCS_FIXEDWIDTH | TCS_FOCUSNEVER, 10, L"");
-    side = child(L"LISTBOX", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, 11,
+    FrameLayout frame;
+    measureFrame(&frame);
+    tabs = child(frame.tabs, WC_TABCONTROLW, TCS_SINGLELINE | TCS_FIXEDWIDTH | TCS_FOCUSNEVER, 10, L"");
+    side = child(frame.side, L"LISTBOX", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, 11,
                  L"");
     SendMessageW(side, LB_SETITEMHEIGHT, 0, px(36));
     for (int i = 0; i < 18; i++)
-        buttons[i] = child(L"BUTTON", BS_OWNERDRAW, 100 + i, labels(i));
-    addr = child(L"EDIT", ES_AUTOHSCROLL | 0, 12, L"");
-    filter = child(L"EDIT", ES_AUTOHSCROLL | 0, 13, L"");
+        buttons[i] = child(frame.buttons[i], L"BUTTON", BS_OWNERDRAW, 100 + i, labels(i));
+    addr = child(frame.addr, L"EDIT", ES_AUTOHSCROLL | 0, 12, L"");
+    filter = child(frame.filter, L"EDIT", ES_AUTOHSCROLL | 0, 13, L"");
     SendMessageW(addr, EM_SETMARGINS, EC_LEFTMARGIN, px(7));
     SendMessageW(filter, EM_SETMARGINS, EC_LEFTMARGIN, px(7));
     SendMessageW(filter, EM_SETLIMITTEXT, ARRAYSIZE(query)-1, 0);
     SendMessageW(filter, EM_SETCUEBANNER, TRUE, (LPARAM)UI(286));
-    list = child(WC_LISTVIEWW, LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_EDITLABELS, 14, L"");
+    list = child(frame.list, WC_LISTVIEWW, LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_EDITLABELS, 14, L"");
     ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP);
-    if(night || appearance>2)themeWindow(win);
+    if(night || appearance>2) {
+        // Buttons and tabs are painted by Veyndir. Theme only native controls.
+        DwmSetWindowAttribute(win,20,&night,sizeof night);
+        themeChild(side,0);
+        themeChild(addr,0);
+        themeChild(filter,0);
+        themeChild(list,0);
+    }
     else SetWindowTheme(list,L"Explorer",NULL);
     addListIcons(list);
     WCHAR *names[] = {UI(205), UI(289), UI(206), UI(290), UI(291)};
@@ -1615,14 +1624,13 @@ int lx_start(void)
     {
         LVCOLUMNW c = {.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT,
                        .fmt = i == 1 ? LVCFMT_RIGHT : LVCFMT_LEFT,
-                       .cx = px(widths[i]),
+                       .cx = i ? px(widths[i]) : max(px(194),frame.width-px(198)-px(550)),
                        .pszText = names[i]};
         ListView_InsertColumn(list, i, &c);
     }
-    status = child(L"STATIC", SS_LEFT, 15, L"");
-    if(vDialog)vPick=child(L"BUTTON",BS_DEFPUSHBUTTON,231,UI(292));
-    setupDesign();
-    layout();
+    status = child(frame.status, L"STATIC", SS_LEFT, 15, L"");
+    if(vDialog)vPick = child(frame.vPick, L"BUTTON",BS_DEFPUSHBUTTON,231,UI(292));
+    setupDesign(frame.pathBar);
     if(vDesktop){
         vDesktopBounds();
         ShowWindow(win,SW_SHOWNOACTIVATE);
@@ -1649,6 +1657,7 @@ int lx_event(void)
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0)
     {
+        if (m.message == WM_MOUSEMOVE) ensureTips(m.hwnd);
         if (qp && qKey(&m))
             continue;
         if (previewWindow && previewKey(&m))

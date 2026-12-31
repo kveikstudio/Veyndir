@@ -23,7 +23,7 @@ $tables = foreach ($code in $codes) {
     $entries = foreach ($id in ($base.Keys | Sort-Object)) { '    ['+$id+'] = L"'+$values[$id]+'",' }
     "{`n"+($entries -join "`n")+"`n},"
 }
-$sources = Get-ChildItem "$PSScriptRoot/.." -File | Where-Object { $_.Extension -in '.h','.c' -and $_.Name -ne 'locales.generated.h' }
+$sources = Get-ChildItem "$PSScriptRoot/../native","$PSScriptRoot/../tests" -File -Recurse | Where-Object { $_.Extension -in '.h','.c' -and $_.Name -ne 'locales.generated.h' }
 foreach ($source in $sources) {
     $text = [IO.File]::ReadAllText($source.FullName)
     foreach ($match in [regex]::Matches($text,'\bUI\((\d+)\)')) {
@@ -37,4 +37,4 @@ $size = 1 + ($base.Keys | Measure-Object -Maximum).Maximum
     "static const WCHAR *const messages[][$size] = {"
     $tables
     '};'
-) | Set-Content "$PSScriptRoot/../locales.generated.h" -Encoding utf8
+) | Set-Content "$PSScriptRoot/../native/locales.generated.h" -Encoding utf8

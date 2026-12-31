@@ -66,18 +66,23 @@ static void sessionEnd(int commit)
 }
 int lx_session_begin(int count, int selectedTab)
 {
+    // Explicit destinations bypass session restore, including the shell
+    // folder lookup. Keep the saved tabs untouched when this window closes.
+    if (!count) {
+        int argc = 0;
+        WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        int explicitPath = !argv || argc > 1;
+        LocalFree(argv);
+        if (explicitPath) return 0;
+    } else if (sessionExplicit) return 0;
     if (!sessionEnabled()) return 0;
     DWORD header[3] = {0x3144534c, (DWORD)count, (DWORD)selectedTab};
     if (count) {
-        if (sessionExplicit || count > 32 || selectedTab < 0 || selectedTab >= count) return 0;
+        if (count > 32 || selectedTab < 0 || selectedTab >= count) return 0;
         if (FAILED(fmt(sessionTemp, L"%s.%lu.tmp", sessionFile, GetCurrentProcessId()))) return 0;
         sessionStream = CreateFileW(sessionTemp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     } else {
-        int argc = 0;
-        WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-        sessionExplicit = !argv || argc > 1;
-        LocalFree(argv);
-        if (sessionExplicit) return 0;
+        sessionExplicit = 0;
         sessionStream = CreateFileW(sessionFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                     NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     }

@@ -37,7 +37,7 @@ static BOOL WINAPI onPost(HWND h,UINT m,WPARAM w,LPARAM l){
 #define SendInput(a,b,c) 2
 #define PostMessageW onPost
 #define CallNextHookEx(a,b,c,d) 0
-#include "integration.h"
+#include "../native/windows/integration.h"
 int main(void){
     KBDLLHOOKSTRUCT event={0};
     event.vkCode='E';

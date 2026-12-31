@@ -27,7 +27,7 @@ static void issue(const WCHAR *s){wprintf(L"issue %ls\n",s);}
 // foreground check to the test dialog without changing real desktop focus.
 static HWND fixture;
 #define GetForegroundWindow() fixture
-#include "integration.h"
+#include "../native/windows/integration.h"
 #undef GetForegroundWindow
 static BOOL CALLBACK dump(HWND h,LPARAM p){
     WCHAR c[120];GetClassNameW(h,c,120);

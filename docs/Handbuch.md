@@ -20,7 +20,7 @@ Im Menü **… → Einstellungen** sind die drei neuen Optionen einzeln wählbar
 
 Bei Win+E oder Dialoghilfe bleibt ein gemeinsamer Helfer mit gelbem Ordnersymbol im Infobereich aktiv, auch wenn alle Dateifenster geschlossen sind. Über das Symbol lassen sich beide einzeln oder zusammen abschalten. Die ausgewählten Funktionen starten bei der nächsten Windows-Anmeldung wieder. Veyndir speichert die Auswahl in der persönlichen Autostartverknüpfung „Veyndir - Windows.lnk“. Bei deaktiviertem Autostart in Windows kann die Wiederherstellung ausbleiben. Alt+F4 schließt die Arbeitsfläche bis zur nächsten Anmeldung. Zum dauerhaften Abschalten den Menüpunkt erneut wählen. Mit der letzten ausgeschalteten Funktion entfällt die Verknüpfung. Vor Verschieben oder Löschen von Veyndir die drei Funktionen abschalten. Die separate Zuordnung für Standardordner bleibt nach Aktivierung dagegen bestehen. Diese Zuordnung vor dem Verschieben oder Löschen von Veyndir wieder ausschalten.
 
-Das gelbe Ordnersymbol mit einem V unten rechts ist in zehn Größen in die EXE eingebettet. Um es erneut zu erzeugen, im Quellordner icon.ps1 mit PowerShell 7 aufrufen. Das normale Build verwendet Veyndir.ico.
+Das gelbe Ordnersymbol mit einem V unten rechts ist in zehn Größen in die EXE eingebettet. Um es erneut zu erzeugen, im Quellordner `./scripts/icon.ps1` mit PowerShell 7 aufrufen. Das normale Build verwendet `assets/Veyndir.ico`.
 
 ## Bedienung im Überblick
 

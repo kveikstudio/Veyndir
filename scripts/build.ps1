@@ -22,7 +22,7 @@ Get-VerifiedArchive bgrep "https://anoma.ly/release/bgrep/files/$hash/bgrep-0.1.
 $tool = (Get-ChildItem .build/bgrep -Filter bgrep.exe -Recurse | Select-Object -First 1).FullName
 if ((Get-FileHash $tool).Hash -ne 'F5DD37D1C3601B61795E2A893F1AFC305F95704CB451CDFB28E019FB2210B777') { throw 'Unexpected bgrep binary' }
 & ./scripts/locales.ps1
-$buildLog = if ($Shots) { & ./build.cmd shots 2>&1 } else { & ./build.cmd 2>&1 }
+$buildLog = if ($Shots) { & ./scripts/build.cmd shots 2>&1 } else { & ./scripts/build.cmd 2>&1 }
 $buildLog | ForEach-Object { Write-Host $_ }
 if ($buildLog -match 'error:|error C[0-9]+|fatal error') { throw 'Compiler error' }
 if ($LASTEXITCODE) { throw 'Build or tests failed' }
@@ -31,11 +31,10 @@ if ((Get-AuthenticodeSignature Veyndir.exe).Status -ne 'NotSigned') { throw 'Exp
 $version = [regex]::Match((Get-Content package.blood -Raw),'version: "([\d.]+)"').Groups[1].Value
 $stage = ".build/pack-$([guid]::NewGuid())"
 New-Item "$stage/licenses/Blood","$stage/tools",dist -ItemType Directory -Force | Out-Null
-Copy-Item Veyndir.exe,Veyndir.png,README.md,docs,metrics $stage -Recurse
+Copy-Item Veyndir.exe,docs/Veyndir.png,README.md,docs,metrics $stage -Recurse
 Copy-Item .build/compiler/LICENSE,.build/compiler/THIRD-PARTY-NOTICES.md,.build/compiler/UNICODE-LICENSE.txt "$stage/licenses/Blood"
 $dir = Split-Path $tool
 Copy-Item $tool,"$dir/LICENSE","$dir/UNICODE-LICENSE.txt","$dir/README.md" "$stage/tools"
 $name = "Veyndir-$version-windows-x64-unsigned.zip"
 Compress-Archive "$stage/*" "dist/$name" -Force
 "$((Get-FileHash "dist/$name").Hash.ToLowerInvariant())  $name" | Tee-Object -FilePath "dist/$name.sha256"
-

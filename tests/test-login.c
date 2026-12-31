@@ -24,7 +24,7 @@ static HRESULT join(WCHAR *out, WCHAR *a,WCHAR *b){return StringCchPrintfW(out,N
 static void issue(const WCHAR *s){wprintf(L"issue %ls\n",s);}
 
 #define VEYNDIR_TEST_START
-#include "login.h"
+#include "../native/windows/login.h"
 int main(void){
     if(GetFileAttributesW(L"Veyndir - Windows.lnk")!=INVALID_FILE_ATTRIBUTES)return 20;
     if(vLogin(0,0)!=0)return 21;

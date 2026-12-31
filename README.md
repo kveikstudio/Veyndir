@@ -1,4 +1,4 @@
-<p align="center"><img src="Veyndir.png" width="104" alt="Veyndir folder icon"></p>
+<p align="center"><img src="docs/Veyndir.png" width="104" alt="Veyndir folder icon"></p>
 
 # Veyndir
 
@@ -102,6 +102,15 @@ The first three options share a per-user Startup shortcut, `Veyndir - Windows.ln
 
 Use Windows x64, PowerShell 7.2+, Visual Studio 2022 Build Tools with MSVC x64 and a Windows SDK, and Windows tar. From the repository root run `pwsh -File scripts/build.ps1`. The script downloads and checks Blood 0.0.28, LLVM-MinGW 20261215 and bgrep 0.1.9, generates language tables, compiles, runs shortcut, startup and regex tests and writes an unsigned ZIP and SHA-256 file under `dist`. Use a clean checkout for release builds. The [Windows workflow](.github/workflows/windows.yml) runs on main pushes, v-tags, pull requests and manual dispatch.
 
-[Blood](https://github.com/anomalyco/blood) handles navigation, tabs, traversal, ranking and filtering in [src](src). [native.c](native.c) and the C headers implement the Windows interface, shell, previews and background I/O. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
+[Blood](https://github.com/anomalyco/blood) handles navigation, tabs, traversal, ranking and filtering in [src](src). [native/native.c](native/native.c) and the [native modules](native) implement the Windows interface, shell, previews and background I/O. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
+
+| Directory | Contents |
+| --- | --- |
+| [src](src) | Blood application logic |
+| [native](native) | Windows entry points, UI, file operations, search, media and shell integration |
+| [tests](tests) | Native test programs |
+| [assets](assets) | Application icon and Windows manifest |
+| [scripts](scripts) | Build, localization, icon generation and benchmark scripts |
+| [docs](docs) and [metrics](metrics) | User guide, screenshots, comparisons and raw results |
 
 Third-party notices for Blood and bgrep ship under `licenses/Blood` and `tools` in the ZIP. No separate reuse license for Veyndir has been granted.

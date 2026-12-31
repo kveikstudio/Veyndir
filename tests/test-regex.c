@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
-#include "regex.h"
+#include "../native/search/regex.h"
 static int fail=0, tests=0;
 static void check(const WCHAR *p,const WCHAR *s,int expected){
     RxProgram *r=rxCompile(p);
