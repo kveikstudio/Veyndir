@@ -1,0 +1,135 @@
+namespace veyndir
+
+// DialogMode in native.c. RAW windows route all keys to their own window
+// procedure. SEARCH keeps Enter and Tab in the search controls.
+const dialog_raw: i32 = 0
+const dialog_standard: i32 = 1
+const dialog_conflict: i32 = 2
+const dialog_search: i32 = 3
+const dialog_password: i32 = 4
+const dialog_browser: i32 = 5
+const dialog_shelf: i32 = 6
+const dialog_tour: i32 = 7
+
+extern service Dialog {
+    fn alive(hwnd: u64) -> i32 = "IsWindow"
+    fn visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn child(parent: u64, hwnd: u64) -> i32 = "IsChild"
+    fn done(ctx: u64) -> i32 = "lx_dialog_done"
+    fn route(hwnd: u64, mut msg: WindowMessage) -> i32 = "IsDialogMessageW"
+    fn quit(code: i32) = "PostQuitMessage"
+    fn id(hwnd: u64) -> i32 = "GetDlgCtrlID"
+    fn focus() -> u64 = "GetFocus"
+    fn select(hwnd: u64) -> u64 = "SetFocus"
+    fn tab(hwnd: u64, control: u64, back: i32) -> u64 = "GetNextDlgTabItem"
+    fn send(hwnd: u64, code: u32, word: u64, detail: u64) -> u64 = "SendMessageW"
+    fn browse(ctx: u64, command: i32) = "lx_browser_action"
+    fn shelf(command: i32) -> i32 = "lx_dialog_shelf"
+    fn tourState(ctx: u64, mut selected: i32, mut matches: i32) -> i32 = "lx_tour_state"
+    fn tourSelect(ctx: u64, index: i32) = "lx_tour_select"
+    fn tourAction(ctx: u64, command: i32) = "lx_tour_action"
+}
+
+fn dialog_live(kind: i32, window: u64, ctx: u64) -> bool needs { Dialog } {
+    if kind == dialog_password || kind == dialog_tour { return Dialog.visible(window) != 0 }
+    if (kind == dialog_standard || kind == dialog_conflict) && ctx != 0 && Dialog.done(ctx) != 0 { return false }
+    Dialog.alive(window) != 0
+}
+
+fn tour_index(selected: i32, matches: i32, key: i32) -> i32 {
+    if matches <= 0 || (key != 38 && key != 40) { return -1 }
+    let step = if key == 38 { -1i32 } else { 1i32 }
+    (selected+matches+step)%matches
+}
+
+fn tour_input(ctx: u64, key: i32, control: u64, edit: u64) -> i32 needs { Dialog, Events } {
+    let selected = 0i32
+    let matches = 0i32
+    let page = Dialog.tourState(ctx,mut selected,mut matches)
+    if page == 0 {
+        let next = tour_index(selected,matches,key)
+        if next >= 0 { Dialog.tourSelect(ctx,next); return 1 }
+    }
+    if key == 13 {
+        let id = Dialog.id(control)
+        if control != edit || matches != 0 {
+            Dialog.tourAction(ctx,if id >= 100 && id < 110 { id-100 } else { 9 })
+        }
+        return 1
+    }
+    if page == 1 && key == 32 {
+        Dialog.tourAction(ctx,if Events.keyState(17) < 0 { 3 } else { -1 })
+        return 1
+    }
+    0
+}
+
+// -1 exits this modal loop, 1 consumes the key, 0 leaves it for Windows.
+fn dialog_input(kind: i32, window: u64, primary: u64, ctx: u64, control: u64, key: i32) -> i32 needs { Dialog, Events } {
+    if kind == dialog_raw { return 0 }
+    if kind == dialog_shelf {
+        let in_list = if control == primary { 1i32 } else { 0i32 }
+        let ctrl = if Events.keyState(17) < 0 { 1i32 } else { 0i32 }
+        let command = shelfKey(key,in_list,ctrl)
+        if command != 0 && Dialog.shelf(command) != 0 { return 1 }
+        return 0
+    }
+    if kind == dialog_search {
+        if key == 27 { let _ = Dialog.send(window,16,0,0); return 1 }
+        if key == 13 && control == primary { let _ = Dialog.send(window,273,1,0); return 1 }
+        if key == 9 {
+            let back = if Events.keyState(16) < 0 { 1i32 } else { 0i32 }
+            let _ = Dialog.select(Dialog.tab(window,control,back))
+            return 1
+        }
+        return 0
+    }
+    if kind == dialog_password || kind == dialog_browser || kind == dialog_tour {
+        if control != window && Dialog.child(window,control) == 0 { return 0 }
+    }
+    if key == 27 { return -1 }
+    if kind == dialog_conflict && key == 13 {
+        let id = Dialog.id(Dialog.focus())
+        if id >= 610 && id <= 612 { let _ = Dialog.send(window,273,id.to_u64(),0) }
+        return 1
+    }
+    if kind == dialog_password && key == 13 {
+        let _ = Dialog.send(window,273,if control == primary { 2u64 } else { 1u64 },0)
+        return 1
+    }
+    if kind == dialog_browser {
+        if key == 8 { Dialog.browse(ctx,1); return 1 }
+        if key == 13 && control == primary { Dialog.browse(ctx,0); return 1 }
+    }
+    if kind == dialog_tour { return tour_input(ctx,key,control,primary) }
+    0
+}
+
+@export("lx_dialog")
+pub fn dialog_loop(kind: i32, window: u64, primary: u64, ctx: u64) {
+    provide { Dialog, Events } {
+        let msg = WindowMessage {}
+        while dialog_live(kind,window,ctx) {
+            let got = Events.next(mut msg,0,0,0)
+            if got <= 0 {
+                if got == 0 { Dialog.quit(msg.word.to_i32()) }
+                break
+            }
+            if msg.code == 256 {
+                let action = dialog_input(kind,window,primary,ctx,msg.window,msg.word.to_i32())
+                if action < 0 { break }
+                if action > 0 { continue }
+            }
+            if kind != dialog_search && kind != dialog_raw && Dialog.route(window,mut msg) != 0 { continue }
+            let _ = Events.translate(mut msg)
+            let _ = Events.dispatch(mut msg)
+        }
+    }
+}
+
+test "tour keeps navigation within visible examples" {
+    assert tour_index(0,3,38) == 2
+    assert tour_index(2,3,40) == 0
+    assert tour_index(0,0,40) == -1
+    assert tour_index(0,1,13) == -1
+}

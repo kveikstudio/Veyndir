@@ -8,6 +8,7 @@
 #include <windows.h>
 static int testReply=IDNO;
 #define MessageBoxW(owner,body,caption,flags) testReply
+#define VEYNDIR_CONFLICT_TEST
 #define lx_start lx_desktop_start
 #include "app.c"
 #undef lx_start
@@ -208,6 +209,147 @@ static int galleryTest(void)
     return 0;
 }
 
+static int receivedCommand;
+static LRESULT CALLBACK dialogProbe(HWND window,UINT message,WPARAM w,LPARAM l)
+{
+    if(message==WM_COMMAND && HIWORD(w)==0){
+        receivedCommand=LOWORD(w);
+        ShowWindow(window,SW_HIDE);
+        return 0;
+    }
+    return DefWindowProcW(window,message,w,l);
+}
+static int modalTest(void)
+{
+    WNDCLASSW cls={.lpfnWndProc=dialogProbe,.hInstance=GetModuleHandleW(NULL),.lpszClassName=L"VeyndirTestModal"};
+    MUST(RegisterClassW(&cls));
+    HWND h=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"",WS_POPUP,0,0,1,1,NULL,NULL,cls.hInstance,NULL);
+    MUST(h);
+    HWND btn=CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_VISIBLE,0,0,1,1,h,(HMENU)IDCANCEL,cls.hInstance,NULL);
+    MUST(btn);
+    for(int i=0;i<2;i++){
+        ShowWindow(h,SW_SHOWNOACTIVATE);
+        receivedCommand=0;
+        MUST(PostMessageW(i?btn:h,WM_KEYDOWN,VK_RETURN,0));
+        MUST(PostMessageW(h,WM_KEYDOWN,VK_ESCAPE,0));
+        lx_dialog(D_PASSWORD,h,btn,NULL);
+        MUST(receivedCommand==(i?IDCANCEL:IDOK));
+        MSG leftover;
+        while(PeekMessageW(&leftover,h,WM_KEYDOWN,WM_KEYDOWN,PM_REMOVE)){}
+    }
+    ShowWindow(h,SW_SHOWNOACTIVATE);
+    Tour tour={.h=h,.edit=btn,.matches=3};
+    for(int i=0;i<3;i++)tour.button[i]=btn;
+    MUST(PostMessageW(btn,WM_KEYDOWN,VK_UP,0) && PostMessageW(btn,WM_KEYDOWN,VK_ESCAPE,0));
+    lx_dialog(D_TOUR,h,btn,&tour);
+    MUST(tour.selected==2);
+    MUST(PostMessageW(btn,WM_KEYDOWN,VK_ESCAPE,0));
+    lx_dialog(D_BROWSER,h,btn,NULL);
+    MUST(PostMessageW(h,WM_KEYDOWN,VK_ESCAPE,0));
+    int choice=0;
+    lx_dialog(D_CONFLICT,h,NULL,&choice);
+    MUST(choice==0);
+    PostQuitMessage(37);
+    lx_dialog(D_STANDARD,h,NULL,NULL);
+    MSG quit;
+    MUST(PeekMessageW(&quit,NULL,WM_QUIT,WM_QUIT,PM_REMOVE) && quit.message==WM_QUIT && quit.wParam==37);
+    DestroyWindow(h);
+    puts("PASS dialog Enter and Cancel, tour wrap, browser and conflict Escape, preserved WM_QUIT code");
+    return 0;
+}
+static int conflictTest(void)
+{
+    MUST(CreateDirectoryW(L"left-source",NULL) && CreateDirectoryW(L"right-source",NULL));
+    MUST(CreateDirectoryW(L"target-dir",NULL));
+    const WCHAR *relative[]={L"right-source\\Report.txt",L"left-source\\report.txt",
+                             L"left-source\\Report (2).txt",L"left-source\\zz.txt"};
+    WCHAR paths[4][MAX_PATH],target[MAX_PATH],*selection[4];
+    MUST(GetFullPathNameW(L"target-dir",MAX_PATH,target,NULL)<MAX_PATH);
+    for(int i=0;i<4;i++){
+        MUST(GetFullPathNameW(relative[i],MAX_PATH,paths[i],NULL)<MAX_PATH);
+        selection[i]=paths[i];
+        FILE *f=_wfopen(paths[i],L"wb");
+        MUST(f && fprintf(f,"%.*s",i+1,"abcd")==i+1 && !fclose(f));
+    }
+    undoTarget=target;
+    ConflictPlan plan={0};
+    MUST(conflictBuild(&plan,selection,4,0));
+    MUST(plan.countConflicts==1 && plan.conflicts[0]==&plan.entries[1]);
+    MUST(plan.entries[1].otherSource==paths[0] && plan.entries[1].existing.nFileSizeLow==1);
+    MUST(!wcscmp(plan.entries[1].alternate,L"report (3).txt"));
+    MUST(conflictReady(&plan.entries[1]));
+    MUST(CopyFileW(paths[3],L"target-dir\\Report (3).txt",TRUE));
+    MUST(!conflictReady(&plan.entries[1]));
+    conflictFree(&plan);
+    MUST(CopyFileW(paths[3],L"target-dir\\Report.txt",TRUE));
+    MUST(conflictBuild(&plan,selection,4,0));
+    MUST(plan.countConflicts==2 && !plan.entries[0].otherSource && plan.entries[0].existing.nFileSizeLow==4);
+    MUST(!wcscmp(plan.entries[0].alternate,L"Report (4).txt"));
+    MUST(!wcscmp(plan.entries[1].alternate,L"report (5).txt"));
+    conflictFree(&plan);
+    BYTE flags[4];
+    conflictTestChoice=-1;
+    MUST(undoBatchDetailed(UN_COPY,selection,4,1,flags)==-1 && !canUndo());
+    conflictTestChoice=2;
+    MUST(undoBatchDetailed(UN_COPY,selection,4,1,flags)==2 && canUndo());
+    MUST(!flags[0] && !flags[1] && flags[2] && flags[3]);
+    undoLast();
+    MUST(!canUndo() && !PathFileExistsW(L"target-dir\\Report (2).txt"));
+    conflictTestChoice=1;
+    MUST(undoBatchDetailed(UN_COPY,selection,4,1,flags)==1 && canUndo());
+    MUST(PathFileExistsW(L"target-dir\\Report (4).txt") && PathFileExistsW(L"target-dir\\Report (5).txt"));
+    undoLast();
+    MUST(!canUndo() && !PathFileExistsW(L"target-dir\\Report (4).txt") && !PathFileExistsW(L"target-dir\\Report (5).txt"));
+    MUST(PathFileExistsW(L"target-dir\\Report.txt") && PathFileExistsW(L"target-dir\\Report (3).txt"));
+    WCHAR *self[]={target};
+    MUST(!conflictBuild(&plan,self,1,0));
+    conflictFree(&plan);
+    undoTarget=NULL;
+    puts("PASS same-name selection, reserved names, late collision, cancel, skip, keep both and undo");
+    return 0;
+}
+
+static int identityTest(void)
+{
+    WCHAR a[N],b[N],hold[N],sub[N];
+    MUST(SUCCEEDED(join(a,cwd,L"guard-a.txt")));
+    MUST(SUCCEEDED(join(b,cwd,L"guard-\u65e5.txt")));
+    MUST(SUCCEEDED(join(hold,cwd,L"guard-held.txt")));
+    HANDLE f=CreateFileW(a,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+    MUST(f!=INVALID_HANDLE_VALUE);
+    CloseHandle(f);
+    RnItem entry={.leaf=L"guard-a.txt"};
+    MUST(undoStamp(a,&entry.stamp));
+    UndoStep step={.kind=UN_RENAME,.original=a,.current=b};
+    // Keep the original alive under a different name to rule out ID reuse.
+    MUST(MoveFileW(a,hold) && CopyFileW(hold,a,TRUE));
+    MUST(!rnMove(&entry,&step) && PathFileExistsW(a) && !PathFileExistsW(b));
+    MUST(MoveFileW(a,b) && MoveFileW(hold,a));
+    MUST(!rnMove(&entry,&step) && PathFileExistsW(a) && PathFileExistsW(b));
+    MUST(MoveFileW(b,hold));
+    MUST(rnMove(&entry,&step) && !PathFileExistsW(a) && PathFileExistsW(b));
+    MUST(CopyFileW(hold,a,TRUE));
+    MUST(lx_undo_inverse((U)&step)==0 && PathFileExistsW(a) && PathFileExistsW(b));
+    MUST(MoveFileW(a,L"guard-obstacle.txt"));
+    MUST(lx_undo_inverse((U)&step)==1 && PathFileExistsW(a) && !PathFileExistsW(b));
+
+    MUST(SUCCEEDED(join(a,cwd,L"guard-dir")));
+    MUST(SUCCEEDED(join(sub,a,L"child")));
+    MUST(CreateDirectoryW(a,NULL));
+    UndoStep dir={.kind=UN_MKDIR,.current=a};
+    MUST(undoStamp(a,&dir.stamp) && CreateDirectoryW(sub,NULL));
+    MUST(!lx_undo_inverse((U)&dir) && PathFileExistsW(sub));
+    MUST(MoveFileW(sub,L"guard-child"));
+    MUST(lx_undo_inverse((U)&dir)==1 && !PathFileExistsW(a));
+    MUST(CreateDirectoryW(a,NULL));
+    rememberNew(a);
+    MUST(canUndo());
+    undoLast();
+    MUST(!canUndo() && !PathFileExistsW(a));
+    puts("PASS handle-bound rename, replaced source, occupied destination, undo retry and empty folder guard");
+    return 0;
+}
+
 static int transferTest(void)
 {
     MUST(SUCCEEDED(OleInitialize(NULL)));
@@ -228,6 +370,9 @@ static int transferTest(void)
     MUST(WriteFile(file,"sample",6,&written,NULL) && written==6);
     CloseHandle(file);
     testReply=IDYES;
+    MUST(!modalTest());
+    MUST(!identityTest());
+    MUST(!conflictTest());
     MUST(lx_rename_single(cwd,wcslen(cwd),leaf,wcslen(leaf),other,wcslen(other)));
     MUST(canUndo() && PathFileExistsW(renamed) && !PathFileExistsW(original));
     undoLast();

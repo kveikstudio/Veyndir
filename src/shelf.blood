@@ -187,7 +187,6 @@ pub fn shelfAction(command: i32, count: i32) -> i32 {
     }
 }
 
-@export("lx_shelf_key")
 pub fn shelfKey(key: i32, inList: i32, ctrl: i32) -> i32 {
     if key == 27 { return 405 }
     if inList == 0 { return 0 }

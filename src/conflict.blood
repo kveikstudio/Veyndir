@@ -1,21 +1,41 @@
 namespace veyndir
 
-// Windows owns the stamps and case-insensitive ordinal comparison. The
-// transfer planner borrows the sorted entries only until the dialog opens.
+// The native dialog owns the strings. These records are borrowed for
+// a single synchronous plan, with layout checked against the Windows SDK.
+@repr(C)
+struct ConflictMetadata {
+    attrs: u32 = 0
+    created_low: u32 = 0
+    created_high: u32 = 0
+    accessed_low: u32 = 0
+    accessed_high: u32 = 0
+    written_low: u32 = 0
+    written_high: u32 = 0
+    size_high: u32 = 0
+    size_low: u32 = 0
+}
+
+@repr(C)
+struct ConflictItem {
+    source: u64 = 0
+    leaf: u64 = 0
+    alternate: u64 = 0
+    stamp: UndoStamp = UndoStamp {}
+    existing: ConflictMetadata = ConflictMetadata {}
+    other: u64 = 0
+}
+
 extern service TransferNames {
-    fn original(ctx: u64, index: u32) -> i32 = "lx_cf_original"
-    fn same_source(ctx: u64, index: u32) -> i32 = "lx_cf_same_source"
-    fn same_leaf(ctx: u64, first: u32, index: u32) -> i32 = "lx_cf_same_leaf"
-    fn read(ctx: u64, index: u32, mut leaf: [u16]) -> i32 = "lx_cf_read"
-    fn compare(ctx: u64, index: u32, @ptr name: [u16]) -> i32 = "lx_cf_compare"
-    fn probe(ctx: u64, @ptr name: [u16]) -> i32 = "lx_cf_probe"
+    fn copy(source: u64, mut out: [u16]) -> i32 = "lx_cf_copy"
+    fn ordinal(first: u64, n: i32, second: u64, m: i32, fold: i32) -> i32 = "CompareStringOrdinal"
+    fn compare(first: u64, n: i32, @ptr second: [u16], m: i32, fold: i32) -> i32 = "CompareStringOrdinal"
+    fn metadata(@ptr path: [u16], level: u32, mut info: ConflictMetadata) -> i32 = "GetFileAttributesExW"
     fn used(ctx: u64, @ptr name: [u16]) -> i32 = "lx_cf_used"
-    fn record(ctx: u64, index: u32, other: u32, @ptr name: [u16]) -> i32 = "lx_cf_record"
+    fn record(ctx: u64, index: u32, @ptr name: [u16]) -> i32 = "lx_cf_record"
 }
 
 // Offset zero is impossible for a path with a backslash. Reject alternate
 // data streams and never allow a directory to be copied into its own tree.
-@export("lx_cf_leaf")
 pub fn transfer_leaf(path: [u16], dest: [u16], directory_prefix: i32) -> u64 {
     let n = path.len()
     if directory_prefix != 0 && n <= dest.len() && (n == dest.len() || dest[n] == 92) { return 0 }
@@ -66,51 +86,124 @@ fn transfer_alternate(leaf: [u16], folder: bool, serial: u32, mut out: [u16]) ->
     pos
 }
 
-// Reserve every original before assigning any alternate. For example,
-// "Foto (2).jpg" in the selection must keep its own name.
-fn transfer_reserved(ctx: u64, count: u32, candidate: [u16]) -> bool needs { TransferNames } {
-    let low = 0u32
-    let high = count
+// Sort indices in place. The original selection order breaks ties so
+// that the first item keeps its name when the destination is empty.
+fn conflict_less(items: [ConflictItem], a: u32, b: u32) -> bool needs { TransferNames } {
+    let c = TransferNames.ordinal(items[a.to_u64()].leaf,-1,items[b.to_u64()].leaf,-1,1)
+    c == 1 || (c == 2 && a < b)
+}
+
+fn conflict_sift(items: [ConflictItem], mut order: [u32], root: u64, end: u64) needs { TransferNames } {
+    let parent = root
+    while parent*2+1 < end {
+        let child = parent*2+1
+        if child+1 < end && conflict_less(items,order[child],order[child+1]) { child += 1 }
+        if !conflict_less(items,order[parent],order[child]) { break }
+        let tmp = order[parent]
+        order[parent] = order[child]
+        order[child] = tmp
+        parent = child
+    }
+}
+
+fn conflict_sort(items: [ConflictItem], mut order: [u32]) needs { TransferNames } {
+    let end = order.len()
+    let pos = end/2
+    while pos > 0 {
+        pos -= 1
+        conflict_sift(items,mut order,pos,end)
+    }
+    while end > 1 {
+        end -= 1
+        let tmp = order[0]
+        order[0] = order[end]
+        order[end] = tmp
+        conflict_sift(items,mut order,0,end)
+    }
+}
+
+// Reserve originals before generating alternates, even for later groups.
+fn transfer_reserved(items: [ConflictItem], order: [u32], candidate: [u16]) -> bool needs { TransferNames } {
+    let low = 0u64
+    let high = order.len()
     while low < high {
-        let mid = low + (high - low) / 2
-        let cmp = TransferNames.compare(ctx, mid, candidate)
-        if cmp == 0 { return true }
-        if cmp < 0 { low = mid + 1 } else { high = mid }
+        let mid = low + (high-low)/2
+        let cmp = TransferNames.compare(items[order[mid].to_u64()].leaf,-1,candidate,-1,1)
+        if cmp == 2 { return true }
+        if cmp == 1 { low = mid+1 } else { high = mid }
     }
     false
 }
 
-fn transfer_plan(ctx: u64, count: u32, moving: bool) -> i32 needs { TransferNames } {
-    let leaf = [0u16; 256]
-    let candidate = [0u16; 256]
-    let i = 0u32
-    while i < count {
-        let first = i
-        let occupied = TransferNames.original(ctx, first)
-        if occupied < 0 { return 0 }
+fn transfer_sources(paths: [u64], dest: [u16], mut items: [ConflictItem], mut order: [u32], mut work: [u16]) -> bool needs { TransferNames, FileBytes, FileIdentity } {
+    for k in 0..paths.len() {
+        let src = paths[k]
+        if src == 0 || TransferNames.copy(src,mut work) == 0 { return false }
+        let n = path_length(work)
+        let info = UndoStamp {}
+        if !path_stamp(work[..n+1],mut info) { return false }
+        let prefix = 0i32
+        if (info.attrs & 16) != 0 && n <= dest.len() {
+            if TransferNames.compare(src,-1,dest,n.to_i32(),1) == 2 { prefix = 1 }
+        }
+        let offset = transfer_leaf(work[..n],dest,prefix)
+        if offset == 0 || offset >= n { return false }
+        items[k].stamp = info
+        items[k].source = src
+        items[k].leaf = src+offset*2
+        order[k] = k.to_u32()
+    }
+    true
+}
+
+fn transfer_plan(ctx: u64, dest: [u16], mut items: [ConflictItem], order: [u32], moving: bool, mut work: [u16]) -> i32 needs { TransferNames, Directory } {
+    let leaf = [0u16;256]
+    let candidate = [0u16;256]
+    for k in 0..dest.len() { work[k] = dest[k] }
+    let i = 0u64
+    while i < order.len() {
+        let first = order[i].to_u64()
+        if TransferNames.copy(items[first].leaf,mut leaf) == 0 { return 0 }
+        if append_leaf(mut work,dest.len(),leaf[..path_length(leaf)]) == 0 { return 0 }
+        let existing = ConflictMetadata {}
+        let occupied = TransferNames.metadata(work,0,mut existing) != 0
+        if !occupied && Directory.error() != 2 { return 0 }
         let serial = 2u32
-        while i < count && (i == first || TransferNames.same_leaf(ctx, first, i) != 0) {
-            let item = i
+        // Check the whole group before reusing the path for alternates.
+        let end = i
+        while end < order.len() {
+            let item = order[end].to_u64()
+            if TransferNames.ordinal(items[first].leaf,-1,items[item].leaf,-1,1) != 2 { break }
+            if moving && TransferNames.compare(items[item].source,-1,work,-1,1) == 2 { return 0 }
+            end += 1
+        }
+        if end == i { return 0 }
+        while i < end {
+            let item = order[i].to_u64()
             i += 1
-            if moving && TransferNames.same_source(ctx, item) != 0 { return 0 }
-            if occupied == 0 && item == first { continue }
-            let kind = TransferNames.read(ctx, item, mut leaf)
-            if kind < 0 { return 0 }
-            let length = 0u64
-            while length < leaf.len() && leaf[length] != 0 { length += 1 }
-            if length == leaf.len() { return 0 }
+            if !occupied && item == first { continue }
+            if TransferNames.copy(items[item].leaf,mut leaf) == 0 { return 0 }
+            let length = path_length(leaf)
+            let folder = (items[item].stamp.attrs & 16) != 0
             while true {
-                let size = transfer_alternate(leaf[0..length], kind == 1, serial, mut candidate)
+                let size = transfer_alternate(leaf[..length],folder,serial,mut candidate)
                 if size == 0 { return 0 }
                 serial += 1
-                if transfer_reserved(ctx, count, candidate) { continue }
-                let state = TransferNames.probe(ctx, candidate)
-                if state < 0 { return 0 }
-                if state != 0 { continue }
-                // Different stems can converge after truncation at 255.
-                if size >= 254 && TransferNames.used(ctx, candidate) != 0 { continue }
-                let other = if occupied == 0 { first } else { item }
-                if TransferNames.record(ctx, item, other, candidate) == 0 { return 0 }
+                if transfer_reserved(items,order,candidate) { continue }
+                if append_leaf(mut work,dest.len(),candidate[..size]) == 0 { return 0 }
+                if Directory.attributes(work) != 0xffffffff { continue }
+                if Directory.error() != 2 { return 0 }
+                if size >= 254 && TransferNames.used(ctx,candidate) != 0 { continue }
+                if occupied { items[item].existing = existing.clone() }
+                else {
+                    let info = items[first].stamp
+                    items[item].other = items[first].source
+                    items[item].existing = ConflictMetadata {
+                        attrs: info.attrs, size_low: info.size_low, size_high: info.size_high,
+                        written_low: info.written_low, written_high: info.written_high
+                    }
+                }
+                if TransferNames.record(ctx,item.to_u32(),candidate) == 0 { return 0 }
                 break
             }
         }
@@ -119,8 +212,15 @@ fn transfer_plan(ctx: u64, count: u32, moving: bool) -> i32 needs { TransferName
 }
 
 @export("lx_cf_plan")
-pub fn plan_transfer(ctx: u64, count: u32, moving: i32) -> i32 {
-    provide { TransferNames } { transfer_plan(ctx, count, moving != 0) }
+pub fn plan_transfer(ctx: u64, paths: [u64], dest: [u16], mut items: [ConflictItem], mut order: [u32], moving: i32) -> i32 {
+    if paths.len() == 0 || paths.len() != items.len() || paths.len() != order.len() { return 0 }
+    if dest.len() == 0 || dest.len() >= 32768 { return 0 }
+    let work = [0u16;32768]
+    provide { TransferNames, FileIdentity, FileBytes, Directory } {
+        if !transfer_sources(paths,dest,mut items,mut order,mut work) { return 0 }
+        conflict_sort(items,mut order)
+        transfer_plan(ctx,dest,mut items,order,moving != 0,mut work)
+    }
 }
 
 test "transfer rejects streams, empty leaves and recursive destinations" {

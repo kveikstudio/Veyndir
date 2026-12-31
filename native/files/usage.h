@@ -221,18 +221,7 @@ static void usageOpen(void)
     themeWindow(h);
     if(IsWindowVisible(win)) ShowWindow(h,SW_SHOW);
     SetFocus(h);
-    MSG m;
-    while(IsWindow(h))
-    {
-        BOOL got=GetMessageW(&m,NULL,0,0);
-        if(got<=0)
-        {
-            if(!got) PostQuitMessage((int)m.wParam);
-            break;
-        }
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
-    }
+    lx_dialog(D_RAW,h,NULL,NULL);
     if(IsWindow(h)) DestroyWindow(h);
     usageWindow=NULL;
     busy=0;

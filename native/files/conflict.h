@@ -5,7 +5,6 @@ typedef struct ConflictEntry
 {
     const WCHAR *source, *leaf;
     WCHAR *alternate;
-    UINT index;
     BY_HANDLE_FILE_INFORMATION stamp;
     WIN32_FILE_ATTRIBUTE_DATA existing;
     const WCHAR *otherSource;
@@ -251,34 +250,7 @@ static int conflictChoose(ConflictPlan *plan)
         EnableWindow(owner, FALSE);
     ShowWindow(dlg, SW_SHOW);
     SetFocus(plan->table);
-    MSG msg;
-    while (IsWindow(dlg) && !plan->choice)
-    {
-        BOOL got = GetMessageW(&msg, NULL, 0, 0);
-        if (got <= 0)
-        {
-            if (!got)
-                PostQuitMessage((int)msg.wParam);
-            break;
-        }
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE)
-        {
-            plan->choice = -1;
-            break;
-        }
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN)
-        {
-            int id = GetDlgCtrlID(GetFocus());
-            if (id >= CF_KEEP && id <= CF_CANCEL)
-                SendMessageW(dlg, WM_COMMAND, id, 0);
-            continue;
-        }
-        if (!IsDialogMessageW(dlg, &msg))
-        {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
+    lx_dialog(D_CONFLICT,dlg,NULL,&plan->choice);
     if (enable)
         EnableWindow(owner, TRUE);
     if (IsWindow(dlg))
@@ -301,89 +273,36 @@ static int conflictCompare(const WCHAR *a, const WCHAR *b)
 {
     return CompareStringOrdinal(a, -1, b, -1, TRUE) - CSTR_EQUAL;
 }
-static int conflictOrder(const void *p, const void *q)
-{
-    const ConflictEntry *a = *(ConflictEntry *const *)p, *b = *(ConflictEntry *const *)q;
-    int c = conflictCompare(a->leaf, b->leaf);
-    return c ? c : (a->index > b->index) - (a->index < b->index);
-}
 static int conflictAbsent(const WCHAR *path)
 {
     return GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
 }
 
-// The synchronous Blood planner borrows the batch and the target metadata.
-// Keep filesystem probes, Win32 comparisons and ownership of strings here.
-typedef struct {
-    ConflictPlan *plan;
-    ConflictEntry **sorted;
-    WIN32_FILE_ATTRIBUTE_DATA existing;
-    WCHAR target[N];
-} ConflictContext;
+// The dialog owns the strings. Blood borrows this array, selects every
+// target and fills the metadata displayed by the native controls.
+_Static_assert(sizeof(ConflictEntry) == 120 && offsetof(ConflictEntry,stamp) == 24 &&
+               offsetof(ConflictEntry,existing) == 76 && offsetof(ConflictEntry,otherSource) == 112 &&
+               sizeof(WIN32_FILE_ATTRIBUTE_DATA) == 36, "Blood conflict record layout");
+extern int lx_cf_plan(ConflictPlan *,WCHAR **,size_t,const WCHAR *,size_t,
+                      ConflictEntry *,size_t,UINT *,size_t,int);
 
-extern U lx_cf_leaf(const WCHAR *, size_t, const WCHAR *, size_t, int);
-extern int lx_cf_plan(ConflictContext *, UINT, int);
-
-int lx_cf_original(ConflictContext *ctx, UINT index)
+int lx_cf_copy(const WCHAR *source,WCHAR *out,size_t cap)
 {
-    if (FAILED(join(ctx->target, undoDestination(), ctx->sorted[index]->leaf)))
-        return -1;
-    if (GetFileAttributesExW(ctx->target, GetFileExInfoStandard, &ctx->existing))
-        return 1;
-    return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
+    return SUCCEEDED(StringCchCopyW(out,cap,source));
 }
-int lx_cf_same_source(ConflictContext *ctx, UINT index)
+int lx_cf_used(ConflictPlan *plan,const WCHAR *name)
 {
-    return !conflictCompare(ctx->sorted[index]->source, ctx->target);
-}
-int lx_cf_same_leaf(ConflictContext *ctx, UINT first, UINT index)
-{
-    return !conflictCompare(ctx->sorted[first]->leaf, ctx->sorted[index]->leaf);
-}
-int lx_cf_read(ConflictContext *ctx, UINT index, WCHAR *leaf, size_t capacity)
-{
-    ConflictEntry *e = ctx->sorted[index];
-    if (FAILED(StringCchCopyW(leaf, capacity, e->leaf)))
-        return -1;
-    return !!(e->stamp.dwFileAttributes & DIR);
-}
-int lx_cf_compare(ConflictContext *ctx, UINT index, const WCHAR *name)
-{
-    return conflictCompare(ctx->sorted[index]->leaf, name);
-}
-int lx_cf_probe(ConflictContext *ctx, const WCHAR *name)
-{
-    WCHAR path[N];
-    if (FAILED(join(path, undoDestination(), name)))
-        return -1;
-    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
-        return 1;
-    return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
-}
-int lx_cf_used(ConflictContext *ctx, const WCHAR *name)
-{
-    for (UINT i = 0; i < ctx->plan->countConflicts; i++)
-        if (!conflictCompare(ctx->plan->conflicts[i]->alternate, name))
+    for (UINT i = 0; i < plan->countConflicts; i++)
+        if (!conflictCompare(plan->conflicts[i]->alternate,name))
             return 1;
     return 0;
 }
-int lx_cf_record(ConflictContext *ctx, UINT index, UINT other, const WCHAR *name)
+int lx_cf_record(ConflictPlan *plan,UINT index,const WCHAR *name)
 {
-    ConflictEntry *e = ctx->sorted[index];
-    if (index == other)
-        e->existing = ctx->existing;
-    else
-    {
-        BY_HANDLE_FILE_INFORMATION stamp = ctx->sorted[other]->stamp;
-        e->otherSource = ctx->sorted[other]->source;
-        e->existing.dwFileAttributes = stamp.dwFileAttributes;
-        e->existing.nFileSizeHigh = stamp.nFileSizeHigh;
-        e->existing.nFileSizeLow = stamp.nFileSizeLow;
-        e->existing.ftLastWriteTime = stamp.ftLastWriteTime;
-    }
+    ConflictEntry *e = &plan->entries[index];
     if (!(e->alternate = _wcsdup(name)))
         return 0;
-    ctx->plan->conflicts[ctx->plan->countConflicts++] = e;
+    plan->conflicts[plan->countConflicts++] = e;
     return 1;
 }
 
@@ -392,38 +311,14 @@ static int conflictBuild(ConflictPlan *plan, WCHAR **paths, UINT countItems, int
     const WCHAR *dest = undoDestination();
     if (!countItems || countItems > INT_MAX || !undoStamp(dest, &plan->destination))
         return 0;
-    const size_t destLen = wcslen(dest);
     plan->countItems = countItems;
     plan->moving = moving;
     plan->entries = calloc(countItems, sizeof *plan->entries);
     plan->conflicts = calloc(countItems, sizeof *plan->conflicts);
-    ConflictEntry **sorted = calloc(countItems, sizeof *sorted);
-    ConflictContext ctx;
-    int ok = 0;
-    if (!sorted || !plan->entries || !plan->conflicts)
-        goto end;
-    for (UINT k = 0; k < countItems; k++)
-    {
-        ConflictEntry *entry = plan->entries + k;
-        sorted[k] = entry;
-        entry->index = k;
-        entry->source = paths[k];
-        if (!paths[k] || !undoStamp(paths[k], &entry->stamp))
-            goto end;
-        size_t len = wcslen(paths[k]);
-        int prefix = (entry->stamp.dwFileAttributes & DIR) && len <= destLen &&
-                     CompareStringOrdinal(paths[k], -1, dest, (int)len, TRUE) == CSTR_EQUAL;
-        U offset = lx_cf_leaf(paths[k], len, dest, destLen, prefix);
-        if (!offset || offset >= len)
-            goto end;
-        entry->leaf = paths[k] + offset;
-    }
-    qsort(sorted, countItems, sizeof *sorted, conflictOrder);
-    ctx.plan = plan;
-    ctx.sorted = sorted;
-    ok = lx_cf_plan(&ctx, countItems, moving);
-end:
-    free(sorted);
+    UINT *order = calloc(countItems, sizeof *order);
+    int ok = order && plan->entries && plan->conflicts &&
+             lx_cf_plan(plan,paths,countItems,dest,wcslen(dest),plan->entries,countItems,order,countItems,moving);
+    free(order);
     return ok;
 }
 static int conflictReady(const ConflictEntry *entry)

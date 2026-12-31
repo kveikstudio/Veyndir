@@ -23,7 +23,13 @@ typedef struct UndoStep
 // Opaque handles lent to Blood. Only the shell owns the allocations.
 static U undoHistory[32], undoCount;
 extern U lx_undo_push(U *,size_t,U *,U);
-extern int lx_undo_unchanged(int,const BY_HANDLE_FILE_INFORMATION *,const BY_HANDLE_FILE_INFORMATION *);
+extern int lx_stamp(const WCHAR *,size_t,BY_HANDLE_FILE_INFORMATION *);
+extern int lx_stamp_matches(const WCHAR *,size_t,int,const BY_HANDLE_FILE_INFORMATION *);
+extern int lx_bound_change(const WCHAR *,size_t,const WCHAR *,size_t,int,
+                           const BY_HANDLE_FILE_INFORMATION *,BY_HANDLE_FILE_INFORMATION *);
+_Static_assert(offsetof(FILE_RENAME_INFO,FileNameLength)==16 && offsetof(FILE_RENAME_INFO,FileName)==20 &&
+               sizeof(FILE_RENAME_INFO)==24 && FileRenameInfo==3 && FileDispositionInfo==4,
+               "Blood file information layout");
 extern int lx_undo_transfer(U,int,UINT);
 extern U lx_undo_apply(U,int *);
 _Static_assert(UN_RENAME == 0 && UN_MKDIR == 1 && UN_COPY == 2 && UN_MOVE == 3 && UN_BIN == 4, "Blood UndoKind");
@@ -56,22 +62,13 @@ static void undoPush(UndoStep *batch)
     InvalidateRect(win, NULL, FALSE);
 }
 
-// OPEN_REPARSE_POINT avoids traversing symlinks or downloading file contents.
 static int undoStamp(const WCHAR *path, BY_HANDLE_FILE_INFORMATION *info)
 {
-    HANDLE f = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (f == INVALID_HANDLE_VALUE)
-        return 0;
-    int ok = GetFileInformationByHandle(f, info) && (info->nFileIndexHigh || info->nFileIndexLow);
-    CloseHandle(f);
-    return ok;
+    return path && lx_stamp(path,wcslen(path)+1,info);
 }
-
 static int undoUnchanged(const UndoStep *s)
 {
-    BY_HANDLE_FILE_INFORMATION now;
-    return undoStamp(s->current,&now) && lx_undo_unchanged(s->kind,&s->stamp,&now);
+    return s->current && lx_stamp_matches(s->current,wcslen(s->current)+1,s->kind,&s->stamp);
 }
 
 static UndoStep *undoRecord(enum UndoKind kind, const WCHAR *from, const WCHAR *to, IShellItem *bin)
@@ -524,14 +521,13 @@ int lx_undo_folder(U handle) { return !!(((UndoStep *)handle)->stamp.dwFileAttri
 int lx_undo_kind(U handle) { return ((UndoStep *)handle)->kind; }
 int lx_undo_check(U handle) { return undoUnchanged((UndoStep *)handle); }
 int lx_undo_restore(U handle) { return undoRestore((UndoStep *)handle); }
-int lx_undo_empty(U handle) { return RemoveDirectoryW(((UndoStep *)handle)->current); }
 int lx_undo_recycle(U handle) { return undoBatch(UN_BIN,&((UndoStep *)handle)->current,1,0); }
-int lx_undo_move(U handle)
+int lx_undo_inverse(U handle)
 {
     UndoStep *s = (UndoStep *)handle;
-    if (MoveFileExW(s->current,s->original,0))
-        return 1;
-    return GetLastError() == ERROR_NOT_SAME_DEVICE ? -1 : 0;
+    BY_HANDLE_FILE_INFORMATION now;
+    const WCHAR *target = s->original ? s->original : L"";
+    return lx_bound_change(s->current,wcslen(s->current)+1,target,wcslen(target),s->kind,&s->stamp,&now);
 }
 
 U lx_undo_consume(U handle)

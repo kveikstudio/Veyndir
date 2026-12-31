@@ -129,6 +129,8 @@ static void pretty(U size, WCHAR *s)
     if(!i) StringCchPrintfW(s,48,L"%llu B",whole);
     else StringCchPrintfW(s,48,L"%llu,%u %s",whole,digit,units[i]);
 }
+enum DialogMode { D_RAW, D_STANDARD, D_CONFLICT, D_SEARCH, D_PASSWORD, D_BROWSER, D_SHELF, D_TOUR };
+extern void lx_dialog(int,HWND,HWND,void *);
 #include "files/archive.h"
 #include "files/archivebrowser.h"
 #include "media/office.h"
@@ -874,6 +876,33 @@ void lx_tab(int i, const WCHAR *path, int mode)
 #include "files/rename.h"
 #include "files/grep.h"
 #include "files/duplicates.h"
+
+// Borrowed state is valid until the synchronous modal loop returns.
+int lx_dialog_done(const int *state) { return state && *state; }
+void lx_browser_action(ArBrowser *browser,int command) { abAction(browser,command); }
+int lx_dialog_shelf(int command)
+{
+    if (command != -1) return shelfDispatch(command);
+    ListView_SetItemState(shelfList,-1,LVIS_SELECTED,LVIS_SELECTED);
+    return 1;
+}
+int lx_tour_state(Tour *t,int *selected,int *matches)
+{
+    *selected=t->selected;
+    *matches=t->matches;
+    return t->page;
+}
+void lx_tour_select(Tour *t,int index)
+{
+    t->selected=index;
+    for(int i=0;i<t->matches;i++) InvalidateRect(t->button[i],NULL,FALSE);
+    SetFocus(t->edit);
+}
+void lx_tour_action(Tour *t,int command)
+{
+    if(command>=0) tourAction(t,command);
+    else {t->preview=!t->preview;InvalidateRect(t->h,NULL,FALSE);}
+}
 static void toolsAction(int code)
 {
     switch(code){

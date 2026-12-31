@@ -41,7 +41,6 @@ pub struct UndoStamp {
     file_low: u32 = 0
 }
 
-@export("lx_undo_unchanged")
 pub fn undo_unchanged(kind: i32, a: UndoStamp, b: UndoStamp) -> i32 {
     if a.volume != b.volume || a.file_high != b.file_high || a.file_low != b.file_low ||
        a.created_low != b.created_low || a.created_high != b.created_high ||
@@ -65,9 +64,8 @@ extern service UndoShell {
     fn kind(step: u64) -> i32 = "lx_undo_kind"
     fn unchanged(step: u64) -> i32 = "lx_undo_check"
     fn restore(step: u64) -> i32 = "lx_undo_restore"
-    fn remove_empty(step: u64) -> i32 = "lx_undo_empty"
+    fn inverse(step: u64) -> i32 = "lx_undo_inverse"
     fn recycle(step: u64) -> i32 = "lx_undo_recycle"
-    fn move_back(step: u64) -> i32 = "lx_undo_move"
     fn consume(step: u64) -> u64 = "lx_undo_consume"
     fn discard() -> i32 = "lx_undo_discard"
 }
@@ -112,11 +110,9 @@ pub fn undo_transfer_start(job: u64, kind: i32, count: u32) -> i32 {
 fn undo_one(step: u64) -> bool needs { UndoShell } {
     let kind = UndoShell.kind(step)
     if kind == undo_bin { return UndoShell.restore(step) != 0 }
-    if UndoShell.unchanged(step) == 0 { return false }
-    if kind == undo_mkdir { return UndoShell.remove_empty(step) != 0 }
-    if kind == undo_copy { return UndoShell.recycle(step) != 0 }
-    if kind != undo_move && kind != undo_rename { return false }
-    let result = UndoShell.move_back(step)
+    if kind == undo_copy { return UndoShell.unchanged(step) != 0 && UndoShell.recycle(step) != 0 }
+    if kind != undo_move && kind != undo_rename && kind != undo_mkdir { return false }
+    let result = UndoShell.inverse(step)
     if result == 1 { return true }
     // Only a move across volumes can fall back to a shell restore.
     result == -1 && kind == undo_move && UndoShell.restore(step) != 0

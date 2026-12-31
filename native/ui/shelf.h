@@ -22,7 +22,6 @@ static void shelfChanged(void)
 }
 extern void lx_shelf_add(int,int,int);
 extern int lx_shelf_action(int,int);
-extern int lx_shelf_key(int,int,int);
 extern int lx_shelf_relation(const WCHAR *,const WCHAR *,size_t,const WCHAR *,size_t,int);
 
 const WCHAR *lx_shelf_stored(int row){return shelfItems[row].path;}
@@ -340,33 +339,7 @@ static void shelfOpen(void)
     if (IsWindowVisible(win))
         ShowWindow(shelfWindow, SW_SHOW);
     SetFocus(shelfList);
-    MSG m;
-    while (IsWindow(shelfWindow))
-    {
-        BOOL got = GetMessageW(&m, NULL, 0, 0);
-        if (got <= 0)
-        {
-            if (!got)
-                PostQuitMessage((int)m.wParam);
-            break;
-        }
-        if (m.message == WM_KEYDOWN)
-        {
-            int command = lx_shelf_key((int)m.wParam, m.hwnd == shelfList, GetKeyState(VK_CONTROL) < 0);
-            if (command == -1)
-            {
-                ListView_SetItemState(shelfList, -1, LVIS_SELECTED, LVIS_SELECTED);
-                continue;
-            }
-            if (command && shelfDispatch(command))
-                continue;
-        }
-        if (!IsDialogMessageW(shelfWindow, &m))
-        {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
-        }
-    }
+    lx_dialog(D_SHELF,shelfWindow,shelfList,NULL);
     if (IsWindow(shelfWindow))
         DestroyWindow(shelfWindow);
     shelfList = shelfWindow = shelfPath = NULL;

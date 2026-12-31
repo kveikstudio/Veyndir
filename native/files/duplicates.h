@@ -226,14 +226,7 @@ static void duplicatesOpen(void)
     }
     int was=busy;busy=1;
     EnableWindow(win,FALSE);ShowWindow(h,SW_SHOW);SetFocus(d->table);
-    MSG m;
-    while(IsWindow(h)){
-        if(GetMessageW(&m,NULL,0,0)<=0){PostQuitMessage(0);break;}
-        if(m.message==WM_KEYDOWN && m.wParam==VK_ESCAPE){SendMessageW(h,WM_CLOSE,0,0);continue;}
-        if(m.message==WM_KEYDOWN && m.wParam==VK_TAB){SetFocus(GetNextDlgTabItem(h,m.hwnd,GetKeyState(VK_SHIFT)<0));continue;}
-        if(m.message==WM_KEYDOWN && m.wParam==VK_RETURN && m.hwnd==d->button){SendMessageW(h,WM_COMMAND,IDOK,0);continue;}
-        TranslateMessage(&m);DispatchMessageW(&m);
-    }
+    lx_dialog(D_SEARCH,h,d->button,NULL);
     if(d->thread){InterlockedExchange(&d->stop,1);CancelSynchronousIo(d->thread);WaitForSingleObject(d->thread,INFINITE);CloseHandle(d->thread);}
     if(IsWindow(h))DestroyWindow(h);
     EnableWindow(win,TRUE);SetActiveWindow(win);SetFocus(list);busy=was;

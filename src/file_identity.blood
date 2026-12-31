@@ -1,0 +1,102 @@
+namespace veyndir
+
+// Query the link itself, including directory and cloud reparse points.
+// Never open a metadata handle for reading the file contents.
+extern service FileIdentity {
+    fn stamp(handle: u64, mut info: UndoStamp) -> i32 = "GetFileInformationByHandle"
+}
+
+fn file_stamp(file: u64, mut info: UndoStamp) -> bool needs { FileIdentity } {
+    FileIdentity.stamp(file,mut info) != 0 && (info.file_low != 0 || info.file_high != 0)
+}
+
+fn path_stamp(path: [u16], mut info: UndoStamp) -> bool needs { FileIdentity, FileBytes } {
+    if path.len() < 2 || path[path.len()-1] != 0 { return false }
+    let file = FileBytes.open(path,128,7,0,3,0x02200000,0)
+    if file == invalid_find { return false }
+    let ok = file_stamp(file,mut info)
+    let _ = FileBytes.release(file)
+    ok
+}
+
+@export("lx_stamp")
+pub fn stamp_path(path: [u16], mut info: UndoStamp) -> i32 {
+    provide { FileIdentity, FileBytes } {
+        if path_stamp(path,mut info) { 1 } else { 0 }
+    }
+}
+
+@export("lx_stamp_matches")
+pub fn stamp_matches(path: [u16], kind: i32, expected: UndoStamp) -> i32 {
+    provide { FileIdentity, FileBytes } {
+        let now = UndoStamp {}
+        if !path_stamp(path,mut now) { return 0 }
+        undo_unchanged(kind,expected,now)
+    }
+}
+
+// FILE_RENAME_INFO on Windows x64. Keep ReplaceIfExists and RootDirectory
+// zero. The variable-length UTF-16 name is absolute and excludes its NUL.
+fn rename_info(mut data: [u8], target: [u16]) -> u32 {
+    if target.len() == 0 || target.len() >= 32768 { return 0 }
+    let bytes = target.len()*2
+    if data.len() < 24+bytes { return 0 }
+    for i in 0..20 { data[i] = 0 }
+    data[16] = (bytes & 255).to_u8()
+    data[17] = (bytes >> 8).to_u8()
+    for i in 0..target.len() {
+        let ch = target[i]
+        if ch == 0 { return 0 }
+        data[20+i*2] = (ch & 255).to_u8()
+        data[21+i*2] = (ch >> 8).to_u8()
+    }
+    (24+bytes).to_u32()
+}
+
+fn rename_handle(file: u64, target: [u16], mut data: [u8]) -> i32 needs { FileBytes, Directory } {
+    let n = rename_info(mut data,target)
+    if n == 0 { return 0 }
+    if FileBytes.disposition(file,3,data,n) != 0 { return 1 }
+    if Directory.error() == 17 { -1 } else { 0 }
+}
+
+fn bound_change(file: u64, kind: i32, expected: UndoStamp, target: [u16], mut now: UndoStamp) -> i32 needs { FileIdentity, FileBytes, Directory } {
+    if !file_stamp(file,mut now) || undo_unchanged(kind,expected,now) == 0 { return 0 }
+    if kind == undo_mkdir {
+        // Only a plain, empty directory may be removed. Windows enforces
+        // emptiness at disposition time. Never use this on a copied file.
+        if (now.attrs & 1040) != 16 || target.len() != 0 { return 0 }
+        return if FileBytes.disposition(file,4,[1u8],1) != 0 { 1 } else { 0 }
+    }
+    if kind != undo_move && kind != undo_rename { return 0 }
+    if target.len() < 1 || target.len() >= 32768 { return 0 }
+    if target.len() <= 260 {
+        let small = [0u8;544]
+        return rename_handle(file,target,mut small)
+    }
+    let buffer = Vec.filled<u8>(24+target.len()*2,0)
+    rename_handle(file,target,mut buffer)
+}
+
+@export("lx_bound_change")
+pub fn change_selected(path: [u16], target: [u16], kind: i32, expected: UndoStamp, mut now: UndoStamp) -> i32 {
+    if path.len() < 2 || path[path.len()-1] != 0 { return 0 }
+    provide { FileIdentity, FileBytes, Directory } {
+        // DELETE | FILE_READ_ATTRIBUTES, without FILE_SHARE_DELETE.
+        let file = FileBytes.open(path,0x10080,3,0,3,0x02200000,0)
+        if file == invalid_find { return 0 }
+        let result = bound_change(file,kind,expected,target,mut now)
+        let _ = FileBytes.release(file)
+        result
+    }
+}
+
+test "rename buffer preserves Unicode, clears replacement flags and bounds the name" {
+    let data = [255u8;32]
+    assert rename_info(mut data,[67u16,58,92,0x65e5]) == 32
+    assert data[0] == 0 && data[15] == 0 && data[16] == 8 && data[19] == 0
+    assert data[26] == 0xe5 && data[27] == 0x65
+    assert rename_info(mut data,[67u16,58,92,0,65]) == 0
+    assert rename_info(mut data,[67u16,58,92,0]) == 0
+    assert rename_info(mut data,[67u16,58,92,65,66]) == 0
+}

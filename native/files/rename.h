@@ -56,25 +56,8 @@ static void rnBuild(RnPlan *p,const WCHAR *pattern,const WCHAR *find,const WCHAR
 // including if another process creates a target after the last preflight.
 static int rnMove(RnItem *e,UndoStep *s)
 {
-    HANDLE f=CreateFileW(s->original,DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
-        NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,NULL);
-    if(f==INVALID_HANDLE_VALUE) return 0;
-    BY_HANDLE_FILE_INFORMATION now,old=e->stamp;
-    DWORD length=(DWORD)(wcslen(s->current)*sizeof(WCHAR));
-    DWORD capacity=sizeof(FILE_RENAME_INFO)+length;
-    FILE_RENAME_INFO *info=calloc(1,capacity);
-    int ok=0;
-    if(info && GetFileInformationByHandle(f,&now) && now.dwVolumeSerialNumber==old.dwVolumeSerialNumber &&
-        now.nFileIndexHigh==old.nFileIndexHigh && now.nFileIndexLow==old.nFileIndexLow &&
-        !CompareFileTime(&old.ftCreationTime,&now.ftCreationTime)) {
-        info->FileNameLength=length;
-        memcpy(info->FileName,s->current,length);
-        ok=SetFileInformationByHandle(f,FileRenameInfo,info,capacity);
-        s->stamp=now;
-    }
-    free(info);
-    CloseHandle(f);
-    return ok;
+    return lx_bound_change(s->original,wcslen(s->original)+1,s->current,wcslen(s->current),
+                           UN_RENAME,&e->stamp,&s->stamp)==1;
 }
 static int rnCommit(RnPlan *p)
 {
@@ -220,13 +203,7 @@ finish:
         EnableWindow(win,FALSE);
         ShowWindow(h,SW_SHOW);
         focusEdit(p.find);
-        MSG m;
-        while(!p.close) {
-            int rc=GetMessageW(&m,NULL,0,0);
-            if(rc<=0) {if(!rc) PostQuitMessage((int)m.wParam);break;}
-            if(m.message==WM_KEYDOWN && m.wParam==VK_ESCAPE) break;
-            if(!IsDialogMessageW(h,&m)) {TranslateMessage(&m);DispatchMessageW(&m);}
-        }
+        lx_dialog(D_STANDARD,h,NULL,&p.close);
         EnableWindow(win,TRUE);
         DestroyWindow(h);
         SetActiveWindow(win);

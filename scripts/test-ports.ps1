@@ -76,6 +76,14 @@ try{
         Confirm-Count $main 14 $case[1]
     }
     'PASS filters and reset'
+    Send-ProbeMessage $main 32769 210
+    $dups=Wait-ProbeWindow VeyndirDuplicates
+    $start=[PortProbe]::GetDlgItem($dups,1)
+    if($start -eq [IntPtr]::Zero){throw 'Missing duplicate scan button'}
+    Send-ProbeMessage $start 256 9
+    Send-ProbeMessage $dups 256 27
+    if([PortProbe]::Find($p.Id,'VeyndirDuplicates') -ne [IntPtr]::Zero){throw 'Duplicate search Escape failed'}
+    'PASS duplicate search, Tab and Escape'
     # The third file is largest. Pressing Down chooses the second-largest
     # file in the treemap, which is b.txt at index 4 in the sorted view.
     Send-ProbeMessage $list 256 118 # F7 through the message pump
@@ -115,13 +123,15 @@ try{
     Send-ProbeMessage $main 32769 72
     $shelf=Wait-ProbeWindow VeyndirShelf
     Confirm-Count $shelf 390 1
-    Send-ProbeMessage $shelf 16 0
+    Send-ProbeMessage $shelf 256 27
+    if([PortProbe]::Find($p.Id,'VeyndirShelf') -ne [IntPtr]::Zero){throw 'Shelf Escape failed'}
     'PASS keyboard selection and deduplicated shelf'
     Send-ProbeMessage $main 32769 83
     $rename=Wait-ProbeWindow VeyndirBatchRename
     $null=[PortProbe]::SetWindowTextW([PortProbe]::GetDlgItem($rename,12),'{name}-{n:03}')
     Confirm-Count $rename 13 1
-    Send-ProbeMessage $rename 16 0
+    Send-ProbeMessage $rename 256 27
+    if([PortProbe]::Find($p.Id,'VeyndirBatchRename') -ne [IntPtr]::Zero){throw 'Rename Escape failed'}
     'PASS rename preview and cancel'
     # Natural numeric order differs from lexical order. Open the first folder
     # in a new tab in both directions. Command 22 never opens a file.

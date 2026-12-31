@@ -1,6 +1,6 @@
 Package {
  name: "veyndir"
- version: "0.17.0"
+ version: "0.18.0"
  src: "src"
  entry: "veyndir.main"
  windows: Windows { icon: "assets/Veyndir.ico", product: "Veyndir", description: "Veyndir - File Manager" }
@@ -10,6 +10,15 @@ Package {
   "GetLogicalDrives",
   "GetPrivateProfileStringW",
   "GetMessageW",
+  "PostQuitMessage",
+  "IsWindow",
+  "IsWindowVisible",
+  "IsChild",
+  "IsDialogMessageW",
+  "GetDlgCtrlID",
+  "GetFocus",
+  "SetFocus",
+  "GetNextDlgTabItem",
   "TranslateMessage",
   "DispatchMessageW",
   "GetKeyState",

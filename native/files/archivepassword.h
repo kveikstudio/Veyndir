@@ -63,19 +63,7 @@ static int arPassword(LxArchiveJob *j)
     EnableWindow(win,FALSE);
     ShowWindow(dlg,SW_SHOW);
     SetFocus(p.edit);
-    MSG msg;
-    while(IsWindowVisible(dlg)){
-        int rc=GetMessageW(&msg,NULL,0,0);
-        if(rc<=0){if(!rc)PostQuitMessage((int)msg.wParam);break;}
-        if(msg.message==WM_KEYDOWN && (msg.hwnd==dlg || IsChild(dlg,msg.hwnd))){
-            if(msg.wParam==VK_ESCAPE)break;
-            if(msg.wParam==VK_RETURN){
-                SendMessageW(dlg,WM_COMMAND,msg.hwnd==cancel?IDCANCEL:IDOK,0);
-                continue;
-            }
-        }
-        if(!IsDialogMessageW(dlg,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}
-    }
+    lx_dialog(D_PASSWORD,dlg,cancel,NULL);
     if(IsWindow(dlg)){SetWindowTextW(p.edit,L"");SendMessageW(p.edit,EM_EMPTYUNDOBUFFER,0,0);}
     EnableWindow(win,TRUE);
     DestroyWindow(dlg);

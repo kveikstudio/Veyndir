@@ -224,14 +224,7 @@ static void grepOpen(void)
     SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)g);
     int was=busy;busy=1;
     EnableWindow(win,FALSE);ShowWindow(h,SW_SHOW);SetFocus(g->edit);
-    MSG m;
-    while(IsWindow(h)){
-        if(GetMessageW(&m,NULL,0,0)<=0){PostQuitMessage(0);break;}
-        if(m.message==WM_KEYDOWN && m.wParam==VK_ESCAPE){SendMessageW(h,WM_CLOSE,0,0);continue;}
-        if(m.message==WM_KEYDOWN && m.wParam==VK_RETURN && m.hwnd==g->edit){SendMessageW(h,WM_COMMAND,IDOK,0);continue;}
-        if(m.message==WM_KEYDOWN && m.wParam==VK_TAB){SetFocus(GetNextDlgTabItem(h,m.hwnd,GetKeyState(VK_SHIFT)<0));continue;}
-        TranslateMessage(&m);DispatchMessageW(&m);
-    }
+    lx_dialog(D_SEARCH,h,g->edit,NULL);
     if(g->thread){InterlockedExchange(&g->stop,1);WaitForSingleObject(g->thread,INFINITE);CloseHandle(g->thread);}
     if(IsWindow(h))DestroyWindow(h);
     EnableWindow(win,TRUE);SetActiveWindow(win);SetFocus(list);busy=was;

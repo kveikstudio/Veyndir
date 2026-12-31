@@ -253,17 +253,7 @@ static void archiveBrowse(const WCHAR *path)
     EnableWindow(win,FALSE);
     ShowWindow(h,SW_SHOW);
     SetTimer(h,1,45,NULL);
-    MSG msg;
-    while(IsWindow(h)) {
-        int ok=GetMessageW(&msg,NULL,0,0);
-        if(ok<=0) { if(ok==0) PostQuitMessage((int)msg.wParam); break; }
-        if(msg.message==WM_KEYDOWN && (msg.hwnd==h || IsChild(h,msg.hwnd))) {
-            if(msg.wParam==VK_ESCAPE) break;
-            if(msg.wParam==VK_BACK) { abAction(b,1); continue; }
-            if(msg.wParam==VK_RETURN && msg.hwnd==b->lv) { abAction(b,0); continue; }
-        }
-        if(!IsDialogMessageW(h,&msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
-    }
+    lx_dialog(D_BROWSER,h,b->lv,b);
     InterlockedExchange(&b->stop,1);
     if(IsWindow(h)) DestroyWindow(h);
     EnableWindow(win,TRUE);

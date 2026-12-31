@@ -159,31 +159,7 @@ static void welcome(void)
     themeWindow(t.h);
     EnableWindow(win,FALSE);
     ShowWindow(t.h,SW_SHOW);tourPage(&t);
-    MSG msg;
-    while(IsWindowVisible(t.h)){
-        int result=GetMessageW(&msg,NULL,0,0);
-        if(result<=0){if(!result)PostQuitMessage((int)msg.wParam);break;}
-        if(msg.message==WM_KEYDOWN && (msg.hwnd==t.h || IsChild(t.h,msg.hwnd))){
-            int k=(int)msg.wParam;
-            if(k==VK_ESCAPE){break;}
-            if(!t.page && (k==VK_UP || k==VK_DOWN) && t.matches){
-                t.selected=(t.selected+t.matches+(k==VK_UP?-1:1))%t.matches;
-                for(int i=0;i<t.matches;i++)InvalidateRect(t.button[i],NULL,FALSE);
-                SetFocus(t.edit);continue;
-            }
-            if(k==VK_RETURN){
-                int id=GetDlgCtrlID(msg.hwnd);
-                if(msg.hwnd!=t.edit || t.matches)tourAction(&t,id>=100 && id<110?id-100:9);
-                continue;
-            }
-            if(t.page==1 && k==VK_SPACE){
-                if(GetKeyState(VK_CONTROL)<0)tourAction(&t,3);
-                else {t.preview=!t.preview;InvalidateRect(t.h,NULL,FALSE);}
-                continue;
-            }
-        }
-        if(!IsDialogMessageW(t.h,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}
-    }
+    lx_dialog(D_TOUR,t.h,t.edit,&t);
     EnableWindow(win,TRUE);DestroyWindow(t.h);DeleteObject(t.heading);SetActiveWindow(win);
     saveNumber(L"WelcomeSeen",1);
     if(t.done){

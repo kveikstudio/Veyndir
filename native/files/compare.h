@@ -319,13 +319,7 @@ static void compareOpen(const WCHAR *other)
     EnableWindow(win,FALSE);
     ShowWindow(h,SW_SHOW);
     SetFocus(c->table);
-    MSG msg;
-    while(IsWindow(h)) {
-        BOOL got=GetMessageW(&msg,NULL,0,0);
-        if(got<=0) { if(!got) PostQuitMessage((int)msg.wParam); break; }
-        if(msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE) break;
-        if(!IsDialogMessageW(h,&msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
-    }
+    lx_dialog(D_STANDARD,h,NULL,NULL);
     if(IsWindow(h)) DestroyWindow(h);
     EnableWindow(win,TRUE);
     SetActiveWindow(win);
