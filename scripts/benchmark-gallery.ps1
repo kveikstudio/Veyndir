@@ -1,5 +1,5 @@
 #requires -Version 7.3
-param([Parameter(Mandatory)][string]$Veyndir,[string]$Out='gallery.csv',[int]$Rounds=3)
+param([Parameter(Mandatory)][string]$Veyndir,[string]$Out='gallery.csv',[int]$Rounds=3,[ValidateRange(1,100)][int]$Cycles=1)
 $ErrorActionPreference='Stop'
 if(Test-Path $Out){throw 'Choose a new results filename'}
 $exe=(Resolve-Path -LiteralPath $Veyndir).Path
@@ -17,12 +17,14 @@ function Measure-GalleryStage([string]$Stage,[int]$View){
     $current=[GalleryProbe]::SendMessageW($list,4239,0,0).ToInt32()
     if($current -ne $View){throw "Wrong list view for $Stage ($current)"}
     $p.Refresh()
-    [pscustomobject]@{
+    $item=[pscustomobject]@{
         Run=$run
         Stage=$Stage
         PrivateMiB=[Math]::Round($p.PrivateMemorySize64/1MB,2)
         WorkingSetMiB=[Math]::Round($p.WorkingSet64/1MB,2)
     }
+    if($Cycles -gt 1){$item|Add-Member -NotePropertyName Cycle -NotePropertyValue $cycle}
+    $item
 }
 $folder=[IO.Directory]::CreateTempSubdirectory("Veyndir-Gallery-").FullName
 try{
@@ -66,19 +68,22 @@ $data=foreach($run in 1..$Rounds){
         $list=[GalleryProbe]::GetDlgItem($h,14)
         Start-Sleep -Milliseconds 1500
         if([GalleryProbe]::SendMessageW($list,4100,0,0).ToInt32() -ne 144){throw 'Missing rows'}
-        Measure-GalleryStage Details 1
-        $null=[GalleryProbe]::PostMessageW($h,32769,50,0)
-        Start-Sleep -Milliseconds 1600
-        Measure-GalleryStage FirstPage 0
-        for($row=9;$row -lt 153;$row+=9){
-            $null=[GalleryProbe]::SendMessageW($list,4115,[Math]::Min(143,$row),0)
-            Start-Sleep -Milliseconds 260
+        for($cycle=1;$cycle -le $Cycles;$cycle++){
+            if($cycle -gt 1){$null=[GalleryProbe]::SendMessageW($list,4115,0,0)}
+            Measure-GalleryStage Details 1
+            $null=[GalleryProbe]::PostMessageW($h,32769,50,0)
+            Start-Sleep -Milliseconds 1600
+            Measure-GalleryStage FirstPage 0
+            for($row=9;$row -lt 153;$row+=9){
+                $null=[GalleryProbe]::SendMessageW($list,4115,[Math]::Min(143,$row),0)
+                Start-Sleep -Milliseconds 260
+            }
+            Start-Sleep -Milliseconds 1200
+            Measure-GalleryStage Scrolled 0
+            $null=[GalleryProbe]::PostMessageW($h,32769,50,0)
+            Start-Sleep -Milliseconds 5400
+            Measure-GalleryStage BackToDetails 1
         }
-        Start-Sleep -Milliseconds 1200
-        Measure-GalleryStage Scrolled 0
-        $null=[GalleryProbe]::PostMessageW($h,32769,50,0)
-        Start-Sleep -Milliseconds 5400
-        Measure-GalleryStage BackToDetails 1
     }finally{
         if(!$p.HasExited){$null=$p.CloseMainWindow();$null=$p.WaitForExit(3500)}
         $p.Dispose()

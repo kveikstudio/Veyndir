@@ -2,6 +2,21 @@
 
 Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
 
+## What moved in 0.14.0
+
+| Area | Blood | Remaining native work |
+| --- | --- | --- |
+| [Office](../src/office.blood) | Member allowlist, sheet and slide order, text and cell state, shared string lookup, boolean and formula routing | XmlLite with DTDs prohibited, bounded buffers, ZIP reads and passive legacy metadata |
+| [Content search](../src/grep.blood) | Walk limits, batch planning, Windows argument escaping and result parsing | File enumeration, child process, pipes, encoding conversion and display |
+| [Quick Path](../src/quick_tree.blood) | Order of immediate sources, recursive traversal, cancellation points and offline directory exclusions | Windows index, directory handles, synchronization and controls |
+| [Archives](../src/archive_stream.blood) | Read and write traversal, per-entry decisions, name retries, byte and entry budgets | Windows file handles, codec streams, prompts and cleanup |
+| [Folder sizes](../src/size_queue.blood) | Visible-first scheduling, scan cursor, failed submissions and invalidation | Windows notifications, worker threads and metadata |
+| [Folder covers](../src/cover.blood) | Frame geometry, centered crops and pixel composition | Directory enumeration, codecs and bitmap lifetime |
+
+The directory walkers use a fixed cursor per active level. The Windows build checks each native cursor size against the corresponding stack storage. The Quick Path scan and content search start on demand. Search and ZIP work remain bounded. The content-search executable ships in `tools` and starts only on request.
+
+The native code still includes application logic alongside Windows adapters. The largest areas by source lines are file operations (3,942), media and preview (2,519), the main window and session bridge (1,951), controls (1,579), search (891) and Windows integration (804). These are file group totals, not a count of code that must remain in C.
+
 ## What moved in 0.13.0
 
 | Area | Blood | Remaining native work |
@@ -56,6 +71,9 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.11.0 | 1,789 | 12,071 | 12.9% |
 | 0.12.0 | 1,888 | 12,039 | 13.6% |
 | 0.13.0 | 2,336 | 11,876 | 16.4% |
+| 0.14.0 | 2,818 | 11,686 | 19.4% |
+
+Run [`./scripts/source-lines.ps1`](../scripts/source-lines.ps1) in a Git checkout to repeat the count.
 
 These are physical lines with code under `src` and `native`. The count excludes blank lines, comments, generated files, `shots.h`, separate test files and trailing Blood test blocks. It includes declarations, braces, C preprocessor directives and native adapters. Formatting and adapter code affect the totals. Line counts cannot measure execution time or the proportion of features implemented in each language.
 
@@ -64,6 +82,8 @@ These are physical lines with code under `src` and `native`. The count excludes 
 Run `./scripts/build.ps1 -CompileOnly` on a configured Windows build host. It checks locale keys, compiles the program, runs the Blood VM tests, tests shortcut and login behavior, and builds a native regex test program against the same Blood source. The build does not depend on the local differential test fixtures used during development.
 
 For a separate interactive check, use PowerShell 7.3 or later and run `./scripts/test-ports.ps1 -Exe ./Veyndir.exe`. The script starts a test window, checks file and folder filters, exercises Quick Path, adds a selection to the shelf twice, verifies deduplication, cancels a rename preview, checks numeric ordering and creates two folders with colliding default names. It uses synthetic files. Close other test windows before benchmarking.
+
+With an extracted release, run `./scripts/test-content.ps1 -Exe <path-to-Veyndir.exe>` in a fresh PowerShell process. It opens synthetic Word, PowerPoint and Excel files, checks a formula and a shared string, searches nested files with a quoted literal and trailing backslash, verifies the size filter after adding and removing a nested file, and checks that Quick Path ignores a matching filename. After the normal build, run `./scripts/test-storage.cmd` to test the favorites and treemap adapters in an isolated executable. It also checks ZIP creation, browsing, selective extraction and byte equality of a file under a Japanese folder name. The script creates its own directory under `.build` and leaves the fixtures there for inspection.
 
 Development checks also compared 57,600 rename cases, 12,000 Quick Path cases, 4,050 layouts and 20,485 palettes with the previous C implementation. The regex comparison checked acceptance of 20,000 patterns and 58,056 match results. Isolated native tests exercised file conflicts, copy and move guards, Recycle Bin recovery, duplicate confirmation and a ZIP round trip. Some interactive prompts were simulated in the isolated tests.
 
