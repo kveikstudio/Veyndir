@@ -390,8 +390,15 @@ static void rebuild(void)
     for (int j = 0; j < visible; j++)
         if ((view[j]->attr & DIR) && view[j]->bytes > largest)
             largest = view[j]->bytes;
-    if (visible > 1)
-        qsort(view, visible, sizeof *view, compare);
+    // Enumerators can already produce the requested order. Check with the
+    // real comparator since filesystem order often differs for numeric names,
+    // folders and localized text. Stop on the first inversion.
+    for (int i = 1; i < visible; i++) {
+        if (compare(&view[i - 1], &view[i]) > 0) {
+            qsort(view, visible, sizeof *view, compare);
+            break;
+        }
+    }
     ListView_SetItemCountEx(list, visible, LVSICF_NOSCROLL);
     if (visible)
         ListView_EnsureVisible(list, 0, FALSE);

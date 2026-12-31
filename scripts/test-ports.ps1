@@ -56,12 +56,14 @@ $info.Environment['VEYNDIR_NO_WELCOME']='1'
 $info.Environment['USERPROFILE']=$dir
 try{
     foreach($name in 'a.txt','b.txt','c.log'){[IO.File]::WriteAllText("$dir\$name",'demo')}
-    $null=[IO.Directory]::CreateDirectory("$dir\PortSample")
+    $null=[IO.Directory]::CreateDirectory("$dir\PortSample1")
+    $null=[IO.Directory]::CreateDirectory("$dir\PortSample2")
+    $null=[IO.Directory]::CreateDirectory("$dir\PortSample10")
     $p=[Diagnostics.Process]::Start($info)
     $main=Wait-ProbeWindow VeyndirFiles
     $filter=[PortProbe]::GetDlgItem($main,13)
     $list=[PortProbe]::GetDlgItem($main,14)
-    foreach($case in @(@(':folders',1),@(':Dateien',3),@('ext:TXT',2),@('re:^[ab]\.txt$',2),@('>1B',3),@('',4))){
+    foreach($case in @(@(':folders',3),@(':Dateien',3),@('ext:TXT',2),@('re:^[ab]\.txt$',2),@('>1B',3),@('',6))){
         if(![PortProbe]::SetWindowTextW($filter,$case[0])){throw 'Filter edit failed'}
         Confirm-Count $main 14 $case[1]
     }
@@ -89,12 +91,29 @@ try{
     Confirm-Count $rename 13 1
     Send-ProbeMessage $rename 16 0
     'PASS rename preview and cancel'
+    # Natural numeric order differs from lexical order. Open the first folder
+    # in a new tab in both directions. Command 22 never opens a file.
+    foreach($expected in 'PortSample10','PortSample1'){
+        Send-ProbeMessage $main 32769 40
+        $null=[PortProbe]::SetWindowTextW($filter,'PortSample')
+        Confirm-Count $main 14 3
+        Send-ProbeMessage $filter 256 13
+        Send-ProbeMessage $main 32769 22
+        $p.Refresh()
+        if(!$p.MainWindowTitle.StartsWith($expected+'  ')){throw "Unexpected order for $expected"}
+        Send-ProbeMessage $main 32769 21
+        Confirm-Count $main 14 6
+
+    }
+    'PASS numeric sort and reverse order'
     Send-ProbeMessage $main 16 0
     if(!$p.WaitForExit(4000) -or $p.ExitCode){throw 'Unclean exit'}
 }finally{
     if($p -and !$p.HasExited){$p.Kill();$p.WaitForExit()}
     if($p){$p.Dispose()}
     foreach($name in 'a.txt','b.txt','c.log'){[IO.File]::Delete("$dir\$name")}
-    [IO.Directory]::Delete("$dir\PortSample")
+    [IO.Directory]::Delete("$dir\PortSample1")
+    [IO.Directory]::Delete("$dir\PortSample2")
+    [IO.Directory]::Delete("$dir\PortSample10")
     [IO.Directory]::Delete($dir)
 }
