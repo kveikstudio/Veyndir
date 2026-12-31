@@ -1,0 +1,42 @@
+namespace veyndir
+
+// Focus 1 left list, 2 right address, 3 right list, 4 other right child.
+// Return 0 for global shortcuts, -1 for normal child dispatch, 1 to consume.
+@export("lx_pane_key")
+pub fn pane_key(focus: i32, key: i32, ctrl: i32, alt: i32, repeated: i32) -> i32 {
+    if focus == 1 {
+        if ctrl != 0 && key == 39 { return if repeated != 0 { 1 } else { 2 } }
+        if ctrl == 0 && key == 9 { return 3 }
+        return 0
+    }
+    if key == 120 || key == 119 || (alt != 0 && key == 115) { return 0 }
+    if ctrl != 0 && (key == 80 || key == 9 || (key == 90 && focus != 2)) { return 0 }
+    if key == 9 { return if focus == 2 { 3 } else { 4 } }
+    if (ctrl != 0 && key == 76) || key == 117 { return 5 }
+    if key == 116 { return 6 }
+    if key == 27 { return 7 }
+    if focus == 2 {
+        if key == 13 { return 8 }
+        if ctrl != 0 && key == 65 { return 5 }
+    }
+    if focus == 3 {
+        if ctrl != 0 && key == 37 { return if repeated != 0 { 1 } else { 9 } }
+        if ctrl != 0 && key == 65 { return 10 }
+        if key == 13 { return 11 }
+        if key == 8 || (alt != 0 && key == 38) { return 12 }
+    }
+    -1
+}
+
+test "pane transfers never repeat or fall through to commands on the left" {
+    assert pane_key(1,39,1,0,0) == 2
+    assert pane_key(1,39,1,0,1) == 1
+    assert pane_key(3,37,1,0,0) == 9
+    assert pane_key(3,37,1,0,1) == 1
+    assert pane_key(3,46,0,0,0) == -1
+    assert pane_key(2,90,1,0,0) == -1
+    assert pane_key(3,90,1,0,0) == 0
+    assert pane_key(2,9,0,0,0) == 3
+    assert pane_key(3,9,0,0,0) == 4
+    assert pane_key(3,9,1,0,0) == 0
+}

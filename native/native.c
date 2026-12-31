@@ -894,6 +894,24 @@ extern int lx_shortcut(int key,int modifiers,int focus,int repeated,int searchin
 extern int lx_toolbar(unsigned button,int searching);
 extern int lx_resolve_action(int code,int searching,int multiple);
 static void toolsAction(int code);
+int lx_create_attempt(int k)
+{
+    WCHAR path[N];
+    if (k == 1) cp(editName, UI(110));
+    else fmt(editName, UI(258), k);
+    if (FAILED(join(path, cwd, editName))) return -1;
+    if (!CreateDirectoryW(path, NULL)) return GetLastError() == ERROR_ALREADY_EXISTS ? 0 : -1;
+    rememberNew(path);
+    SetWindowTextW(filter, L"");
+    post(4);
+    return 1;
+}
+void lx_create_error(void)
+{
+    *editName = 0;
+    issue(UI(259));
+}
+
 void lx_action(int code)
 {
     code = lx_resolve_action(code,searchMode,code==32 && ListView_GetSelectedCount(list)>1);
@@ -1013,28 +1031,6 @@ void lx_action(int code)
     {
         searchTree();
         return;
-    }
-    if (code == 30)
-    {
-        WCHAR path[N];
-        for (int k = 1; k < 10000; k++)
-        {
-            if (k == 1)
-                cp(editName, UI(110));
-            else
-                fmt(editName, UI(258), k);
-            if (SUCCEEDED(join(path, cwd, editName)) && CreateDirectoryW(path, NULL))
-            {
-                rememberNew(path);
-                SetWindowTextW(filter, L"");
-                post(4);
-                return;
-            }
-            if (GetLastError() != ERROR_ALREADY_EXISTS)
-                break;
-        }
-        *editName = 0;
-        issue(UI(259));
     }
     if (code == 31)
         shell(NULL);
@@ -1239,7 +1235,7 @@ static void renameItem(NMLVDISPINFOW *info)
         return;
     WCHAR from[N], to[N];
     size_t n = wcslen(name);
-    if (n >= 260 || wcspbrk(name, L"\\/:*?\"<>|") || name[n - 1] == '.' || name[n - 1] == ' ' ||
+    if (!lx_rename_valid(name, n) ||
         FAILED(join(from, cwd, view[i]->name)) || FAILED(join(to, cwd, name)) || !MoveFileW(from, to))
     {
         issue(UI(269));

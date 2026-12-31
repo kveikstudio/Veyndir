@@ -7,12 +7,14 @@ extern service Ui {
     fn path(action: i32, @ptr mut out: [u16]) -> u64 = "lx_path"
     fn load(@ptr path: [u16], flags: i32) -> i32 = "lx_load"
     fn tab(index: i32, @ptr path: [u16], mode: i32) = "lx_tab"
+    fn createAttempt(k: i32) -> i32 = "lx_create_attempt"
+    fn createError() = "lx_create_error"
     fn action(code: i32) = "lx_action"
     fn sort(column: i32, descending: i32) = "lx_sort"
-    fn session(count: i32, active: i32) -> i32 = "lx_session_begin"
-    fn readTab(@ptr mut out: [u16]) -> i32 = "lx_session_read"
-    fn activeTab() -> i32 = "lx_session_selected"
-    fn saveTab(@ptr path: [u16], tiles: i32) = "lx_session_write"
+    fn sessionOpen(writing: i32) -> i32 = "lx_session_open"
+    fn sessionWords(@ptr mut words: [u32], count: u32, writing: i32) -> i32 = "lx_session_words"
+    fn sessionPath(@ptr mut path: [u16], units: u32, writing: i32) -> i32 = "lx_session_path"
+    fn sessionEnd(commit: i32) = "lx_session_end"
 }
 
 struct Tab {
@@ -59,21 +61,13 @@ fn run() -> u8 needs { Ui } {
     let flags: i32 = 3
     let closed = Vec.new<Vec<u16>>()
     let index = 0u64
-    let restored = Ui.session(0, 0).to_u64()
-    if restored > 0 {
-        let buf = Vec.filled<u16>(32768, 0)
-        for i in 0..restored {
-            let meta = Ui.readTab(mut buf).to_u64()
-            if meta == 0 { tabs.clear(); break }
-            let n = meta / 2 + 1
-            let path = Vec.with_capacity<u16>(n)
-            for j in 0..n { path.push(buf[j]) }
-            tabs.push(Tab { path, tiles: meta % 2 == 1 })
-        }
+    if Ui.sessionOpen(0) != 0 {
+        index = restore_tabs(mut tabs)
+        Ui.sessionEnd(0)
     }
     if tabs.is_empty() {
         tabs.push(Tab { path: target(0), tiles: mode == 3 })
-    } else { index = Ui.activeTab().to_u64() }
+    }
     if Ui.load(tabs[index].path, flags) == 0 {
         tabs[index].path = target(10)
         let _ = Ui.load(tabs[index].path, flags)
@@ -121,20 +115,16 @@ fn run() -> u8 needs { Ui } {
             navigate(mut tabs[index], 4, flags)
         } else if code < 20 {
             navigate(mut tabs[index], code, flags)
-        } else { Ui.action(code) }
+        } else if code == 30 { create_folder() }
+        else { Ui.action(code) }
         if index != last || code == 21 { Ui.action(if tabs[index].tiles { 61 } else { 60 }) }
         Ui.tab(index.to_i32(), tabs[index].path, 0)
     }
-    let first = if tabs.len() <= 32 || index < 16 { 0u64 }
-        else if index + 16 >= tabs.len() { tabs.len() - 32 }
-        else { index - 16 }
-    let limit = if tabs.len() > 32 { first + 32 } else { tabs.len() }
-    if Ui.session((limit - first).to_i32(), (index - first).to_i32()) > 0 {
-        for i in first..limit { Ui.saveTab(tabs[i].path, if tabs[i].tiles { 1 } else { 0 }) }
+    if Ui.sessionOpen(1) != 0 {
+        let saved = save_tabs(mut tabs, index)
+        Ui.sessionEnd(if saved { 1 } else { 0 })
     }
     0
 }
 
 pub fn main() -> u8 { provide { Ui } { run() } }
-
-

@@ -322,41 +322,37 @@ static void dualToggle(void)
     else dualLoad(cwd);
     SetFocus(dualList);
 }
+extern int lx_pane_key(int focus,int key,int ctrl,int alt,int repeated);
 static int dualKey(MSG *m)
 {
     if(!dualHost || (m->message!=WM_KEYDOWN && m->message!=WM_SYSKEYDOWN)) return 0;
-    int k=(int)m->wParam,ctrl=GetKeyState(VK_CONTROL)<0,alt=GetKeyState(VK_MENU)<0;
-    if(m->hwnd==list && ctrl && k==VK_RIGHT) {
-        if(!(m->lParam&(1L<<30))) dualTransfer(1);
-        return 1;
-    }
-    if(m->hwnd==list && !ctrl && k==VK_TAB) { SetFocus(dualList); return 1; }
-    if(!IsChild(dualHost,m->hwnd)) return 0;
-    if(k==VK_F9 || k==VK_F8 || (ctrl && (k=='P' || k==VK_TAB || k=='Z' && m->hwnd!=dualAddr)) || (alt && k==VK_F4)) return 0;
-    if(k==VK_TAB) SetFocus(m->hwnd==dualAddr?dualList:list);
-    else if(ctrl && k=='L' || k==VK_F6) focusEdit(dualAddr);
-    else if(k==VK_F5 && dualPath()) dualLoad(dualPath());
-    else if(k==VK_ESCAPE) {
+    int focus=m->hwnd==list?1:m->hwnd==dualAddr?2:m->hwnd==dualList?3:IsChild(dualHost,m->hwnd)?4:0;
+    if(!focus) return 0;
+    switch(lx_pane_key(focus,(int)m->wParam,GetKeyState(VK_CONTROL)<0,
+                       GetKeyState(VK_MENU)<0,!!(m->lParam&(1L<<30)))) {
+    case 0: return 0;
+    case 1: break;
+    case 2: dualTransfer(1); break;
+    case 3: SetFocus(dualList); break;
+    case 4: SetFocus(list); break;
+    case 5: focusEdit(dualAddr); break;
+    case 6: if(dualPath()) dualLoad(dualPath()); break;
+    case 7:
         if(dualPath()) SetWindowTextW(dualAddr,dualPath());
         SetFocus(dualList);
-    }
-    else if(m->hwnd==dualAddr && k==VK_RETURN) {
+        break;
+    case 8: {
         WCHAR path[N];
         GetWindowTextW(dualAddr,path,N);
         dualLoad(path);
         SetFocus(dualList);
+        break;
     }
-    else if(m->hwnd==dualAddr && ctrl && k=='A') focusEdit(dualAddr);
-    else if(m->hwnd==dualList && ctrl && k==VK_LEFT) {
-        if(!(m->lParam&(1L<<30))) dualTransfer(0);
-    }
-    else if(m->hwnd==dualList && ctrl && k=='A') { ListView_SetItemState(dualList,-1,LVIS_SELECTED,LVIS_SELECTED); }
-    else if(m->hwnd==dualList && k==VK_RETURN) dualOpenItem(ListView_GetNextItem(dualList,-1,LVNI_FOCUSED));
-    else if(m->hwnd==dualList && (k==VK_BACK || (alt && k==VK_UP))) dualUp();
-    else {
-        // Do not let global file commands operate on a different pane.
-        TranslateMessage(m);
-        DispatchMessageW(m);
+    case 9: dualTransfer(0); break;
+    case 10: ListView_SetItemState(dualList,-1,LVIS_SELECTED,LVIS_SELECTED); break;
+    case 11: dualOpenItem(ListView_GetNextItem(dualList,-1,LVNI_FOCUSED)); break;
+    case 12: dualUp(); break;
+    default: TranslateMessage(m); DispatchMessageW(m);
     }
     return 1;
 }

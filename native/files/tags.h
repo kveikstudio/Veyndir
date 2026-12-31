@@ -29,6 +29,7 @@ static void tagsKey(WCHAR *key)
     for(const WCHAR *s=cwd;*s;s++) h=(h^*s)*1099511628211ULL;
     StringCchPrintfW(key,32,L"%016llX",h);
 }
+extern int lx_tags_count(const WCHAR *,size_t,const WCHAR *,size_t);
 static int tagsLoad(void)
 {
     if(tagCache.loaded)return tagCache.loaded>0;
@@ -41,13 +42,11 @@ static int tagsLoad(void)
     WCHAR *data=malloc(bytes);
     if(!data)return 0;
     err=RegGetValueW(HKEY_CURRENT_USER,tagRoot,key,RRF_RT_REG_BINARY,NULL,data,&bytes);
-    if(err || bytes<2 || bytes%2 || data[bytes/2-1] || wcscmp(cwd,data)){free(data);return 0;}
-    // UTF-16 folder + NUL, then repeated [color code][leaf name][NUL].
-    WCHAR *first=data+wcslen(data)+1,*end=data+bytes/2;
-    int n=0;
-    for(WCHAR *p=first;p<end;p+=wcslen(p)+1){
-        if(p+1>=end || *p<1 || *p>7 || !p[1] || wcslen(p)>260 || ++n>TAG_MAX){free(data);return 0;}
-    }
+    if(err || bytes%2){free(data);return 0;}
+    size_t units=wcslen(cwd);
+    int n=lx_tags_count(data,bytes/2,cwd,units);
+    if(n<0){free(data);return 0;}
+    WCHAR *first=data+units+1,*end=data+bytes/2;
     TagEntry *entries=calloc(n?n:1,sizeof *entries);
     if(!entries){free(data);return 0;}
     int i=0;

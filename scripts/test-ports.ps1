@@ -106,6 +106,15 @@ try{
 
     }
     'PASS numeric sort and reverse order'
+    foreach($count in 7,8){
+        Send-ProbeMessage $main 32769 30
+        Confirm-Count $main 14 $count
+        $edit=[PortProbe]::SendMessageW($list,0x1018,0,0)
+        if(!$edit){throw 'Missing new folder edit'}
+        Send-ProbeMessage ([IntPtr]$edit) 256 27
+    }
+    if([IO.Directory]::GetDirectories($dir).Length -ne 5){throw 'Missing folder after name collision'}
+    'PASS create folder and retry name collision'
     Send-ProbeMessage $main 16 0
     if(!$p.WaitForExit(4000) -or $p.ExitCode){throw 'Unclean exit'}
 }finally{
@@ -115,5 +124,6 @@ try{
     [IO.Directory]::Delete("$dir\PortSample1")
     [IO.Directory]::Delete("$dir\PortSample2")
     [IO.Directory]::Delete("$dir\PortSample10")
+    foreach($folder in [IO.Directory]::GetDirectories($dir)){[IO.Directory]::Delete($folder)}
     [IO.Directory]::Delete($dir)
 }

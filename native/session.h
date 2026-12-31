@@ -1,12 +1,10 @@
 #pragma once
 // Opt in by creating this file. No always-live copy of the tab list.
-// The temporary restore buffer is released before the initial folder is read.
+// Paths are restored directly into Blood's tab storage.
 static WCHAR sessionFile[MAX_PATH];
 static int sessionExplicit = 1;
 static HANDLE sessionStream = INVALID_HANDLE_VALUE;
 static WCHAR sessionTemp[MAX_PATH];
-static int sessionLeft;
-static unsigned sessionCurrent;
 
 static int sessionLocation(void)
 {
@@ -51,7 +49,7 @@ static int sessionIO(void *p, DWORD bytes, int writing)
                       : ReadFile(sessionStream, p, bytes, &n, NULL);
     return ok && n == bytes;
 }
-static void sessionEnd(int commit)
+void lx_session_end(int commit)
 {
     if (sessionStream == INVALID_HANDLE_VALUE) return;
     BOOL closed = CloseHandle(sessionStream);
@@ -64,11 +62,11 @@ static void sessionEnd(int commit)
         *sessionTemp = 0;
     }
 }
-int lx_session_begin(int count, int selectedTab)
+int lx_session_open(int writing)
 {
     // Explicit destinations bypass session restore, including the shell
     // folder lookup. Keep the saved tabs untouched when this window closes.
-    if (!count) {
+    if (!writing) {
         int argc = 0;
         WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
         int explicitPath = !argv || argc > 1;
@@ -76,9 +74,7 @@ int lx_session_begin(int count, int selectedTab)
         if (explicitPath) return 0;
     } else if (sessionExplicit) return 0;
     if (!sessionEnabled()) return 0;
-    DWORD header[3] = {0x3144534c, (DWORD)count, (DWORD)selectedTab};
-    if (count) {
-        if (count > 32 || selectedTab < 0 || selectedTab >= count) return 0;
+    if (writing) {
         if (FAILED(fmt(sessionTemp, L"%s.%lu.tmp", sessionFile, GetCurrentProcessId()))) return 0;
         sessionStream = CreateFileW(sessionTemp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     } else {
@@ -86,35 +82,17 @@ int lx_session_begin(int count, int selectedTab)
         sessionStream = CreateFileW(sessionFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                     NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     }
-    if (sessionStream == INVALID_HANDLE_VALUE) return 0;
-    if (!sessionIO(header, sizeof header, count != 0) || header[0] != 0x3144534c ||
-        !header[1] || header[1] > 32 || header[2] >= header[1]) {
-        sessionEnd(0);
-        return 0;
-    }
-    sessionLeft = header[1];
-    sessionCurrent = header[2];
-    return sessionLeft;
+    return sessionStream != INVALID_HANDLE_VALUE;
 }
-int lx_session_read(WCHAR *out)
+
+// Transfer only bounded records. Blood owns the format and the commit decision.
+int lx_session_words(DWORD *words, DWORD count, int writing)
 {
-    DWORD meta[2];
-    if (!sessionIO(meta, sizeof meta, 0) || meta[0] < 3 || meta[0] >= N || meta[1] > 1 ||
-        !sessionIO(out, meta[0] * sizeof(WCHAR), 0)) goto fail;
-    out[meta[0]] = 0;
-    if (wcslen(out) != meta[0] || PathIsRelativeW(out) || wcspbrk(out, L"*?")) goto fail;
-    if (!--sessionLeft) sessionEnd(0);
-    return (int)(meta[0] * 2 + meta[1]);
-fail:
-    sessionEnd(0);
-    return 0;
+    return (count == 2 || count == 3) && sessionIO(words,count*sizeof *words,writing);
 }
-int lx_session_selected(void) { return sessionCurrent; }
-void lx_session_write(const WCHAR *path, int tiles)
+int lx_session_path(WCHAR *path, DWORD units, int writing)
 {
-    if (sessionStream == INVALID_HANDLE_VALUE) return;
-    DWORD meta[2] = {(DWORD)wcslen(path), (DWORD)tiles};
-    if (meta[0] >= N || !sessionIO(meta, sizeof meta, 1) ||
-        !sessionIO((void *)path, meta[0] * sizeof(WCHAR), 1)) sessionEnd(0);
-    else if (!--sessionLeft) sessionEnd(1);
+    if (units < 3 || units >= N || !sessionIO(path,units*sizeof *path,writing)) return 0;
+    if (!writing) path[units]=0;
+    return !PathIsRelativeW(path);
 }
