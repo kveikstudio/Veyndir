@@ -56,6 +56,8 @@ $info.Environment['VEYNDIR_NO_WELCOME']='1'
 $info.Environment['USERPROFILE']=$dir
 try{
     foreach($name in 'a.txt','b.txt','c.log'){[IO.File]::WriteAllText("$dir\$name",'demo')}
+    [IO.File]::AppendAllText("$dir\b.txt","a`nb`n")
+    [IO.File]::AppendAllText("$dir\c.log",'demodemo')
     $null=[IO.Directory]::CreateDirectory("$dir\PortSample1")
     $null=[IO.Directory]::CreateDirectory("$dir\PortSample2")
     $null=[IO.Directory]::CreateDirectory("$dir\PortSample10")
@@ -68,6 +70,25 @@ try{
         Confirm-Count $main 14 $case[1]
     }
     'PASS filters and reset'
+    # The third file is largest. Pressing Down chooses the second-largest
+    # file in the treemap, which is b.txt at index 4 in the sorted view.
+    Send-ProbeMessage $main 32769 82
+    $chart=Wait-ProbeWindow VeyndirUsage
+    Send-ProbeMessage $chart 256 40
+    Send-ProbeMessage $chart 256 13
+    $selected=[PortProbe]::SendMessageW($list,0x100C,-1,2)
+    if($selected -ne 4){throw "Unexpected treemap selection $selected"}
+    'PASS treemap ranking and navigation'
+    Send-ProbeMessage $main 32769 51
+    $preview=Wait-ProbeWindow VeyndirQuickLook
+    for($i=0;$i -lt 50;$i++){
+        $text=[PortProbe]::GetDlgItem($preview,0)
+        if($text -and [PortProbe]::SendMessageW($text,14,0,0) -eq 10){break}
+        Start-Sleep -Milliseconds 50
+    }
+    if($i -eq 50 -or [PortProbe]::SendMessageW($text,186,0,0) -ne 3){throw 'Preview line normalization failed'}
+    Send-ProbeMessage $preview 256 27
+    'PASS text preview, line endings and Escape'
     Send-ProbeMessage $main 32769 70
     $quick=Wait-ProbeWindow VeyndirQuickPath
     $null=[PortProbe]::SetWindowTextW([PortProbe]::GetDlgItem($quick,1),'PortSample')

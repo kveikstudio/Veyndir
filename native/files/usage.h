@@ -18,55 +18,22 @@ typedef struct
     U total;
 } UsagePanel;
 
+_Static_assert(sizeof(UsageBox)==48, "Blood UsageBox layout");
+extern int lx_usage_rank(UsageBox *,size_t,int,int,int *,int *,int *,U *);
+extern void lx_usage_tiles(UsageBox *,size_t,U,int,int,int,int);
+U lx_usage_read(int i,int *state)
+{
+    *state=rows[i]->state;
+    return rows[i]->bytes;
+}
 static void usageRank(UsagePanel *p)
 {
     int prev = p->n ? p->items[p->current].id : -1;
-    p->n = p->incomplete = p->current = 0;
-    p->total = 0;
     p->seen = count;
     p->left = pending;
     p->loadingNow = loading;
-    for (int i=0; i<count; i++)
-    {
-        Row *r=rows[i];
-        if (r->state == 2 || r->state == 3) p->incomplete++;
-        if (r->state == 1 || r->state == 3 || !r->bytes) continue;
-        p->total += r->bytes;
-        if (p->n == USAGE_TOP && r->bytes <= p->items[USAGE_TOP-1].value) continue;
-        int at=p->n;
-        while (at && r->bytes>p->items[at-1].value)
-        {
-            p->items[at]=p->items[at-1];
-            at--;
-        }
-        p->items[at]=(UsageBox){.id=i,.partial=r->state==2,.value=r->bytes};
-        if(p->n<USAGE_TOP) p->n++;
-    }
-    U other=p->total;
-    for (int i=0; i<p->n; i++)
-    {
-        other-=p->items[i].value;
-        if(p->items[i].id==prev) p->current=i;
-    }
-    p->nboxes=p->n;
-    if(other) p->items[p->nboxes++]=(UsageBox){.id=-1,.value=other};
-}
-
-// Recursively split along the longer axis near the halfway point in bytes.
-static void usageTiles(UsageBox *v,int n,U sum,RECT area)
-{
-    if(!n) return;
-    if(n==1) { v->tile=area; return; }
-    int k=1;
-    U part=v[0].value;
-    while(k<n-1 && part<sum/2 && sum-2*part>v[k].value) part+=v[k++].value;
-    RECT a=area,b=area;
-    int w=area.right-area.left,h=area.bottom-area.top;
-    double ratio=(double)part/(double)sum;
-    if(w>=h) a.right=b.left=area.left+(int)(w*ratio+0.5);
-    else a.bottom=b.top=area.top+(int)(h*ratio+0.5);
-    usageTiles(v,k,part,a);
-    usageTiles(v+k,n-k,sum-part,b);
+    p->n=lx_usage_rank(p->items,ARRAYSIZE(p->items),count,prev,&p->current,
+                       &p->incomplete,&p->nboxes,&p->total);
 }
 static void usageLabel(HDC dc,RECT r,const WCHAR *s,HFONT face,COLORREF color,UINT align)
 {
@@ -95,7 +62,7 @@ static void usagePaint(HWND h, HDC dc, UsagePanel *p)
     usageLabel(dc,(RECT){split,px(12),w-g,px(45)},UI(3),font,muted,DT_RIGHT);
     usageLabel(dc,(RECT){g,px(45),w-g,top-px(12)},cwd,font,muted,DT_PATH_ELLIPSIS);
     RECT map={g,top,split-px(12),bottom};
-    usageTiles(p->items,p->nboxes,p->total,map);
+    lx_usage_tiles(p->items,p->nboxes,p->total,map.left,map.top,map.right,map.bottom);
     if(!p->n)
         usageLabel(dc,map,p->loadingNow||p->left ? UI(4) : UI(5),font,muted,DT_CENTER);
     for(int i=0;i<p->nboxes;i++)

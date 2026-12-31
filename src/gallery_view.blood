@@ -1,0 +1,34 @@
+namespace veyndir
+
+@export("lx_zoom")
+pub fn zoom_level(percent: i32, saved: i32) -> i32 {
+    if percent >= 55 && percent <= 180 { return percent }
+    if saved != 0 { return 100 }
+    if percent < 55 { 55 } else { 180 }
+}
+
+fn gallery_px(n: i32, dpi: i32) -> i32 { (n*dpi+48)/96 }
+fn zoom_px(n: i32, zoom: i32) -> i32 { (n*zoom+50)/100 }
+
+@export("lx_tile_spacing")
+pub fn tile_spacing(width: i32, dpi: i32, zoom: i32, mut dx: i32, mut dy: i32) {
+    let room = width - gallery_px(6,dpi)
+    let cell = zoom_px(180,zoom)
+    let stride = gallery_px(cell+6,dpi)
+    let cols = if room > stride && stride > 0 { room/stride } else { 1 }
+    let minimum = gallery_px(cell+4,dpi)
+    dx = if room/cols > minimum { room/cols } else { minimum }
+    dy = gallery_px(zoom_px(124,zoom)+40,dpi)
+}
+
+test "gallery receives valid spacing at low widths and fractional DPI" {
+    let x = 0i32
+    let y = 0i32
+    tile_spacing(10,120,100,mut x,mut y)
+    assert x == 230 && y == 205
+    tile_spacing(1006,96,100,mut x,mut y)
+    assert x == 200 && y == 164
+    assert zoom_level(250,0) == 180
+    assert zoom_level(-10,0) == 55
+    assert zoom_level(0,1) == 100
+}

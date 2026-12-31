@@ -39,20 +39,10 @@ typedef struct
     unsigned nodes;
     HRESULT(WINAPI *create)(REFIID, void **, IMalloc *);
 } OfDoc;
+extern int lx_office_type(const WCHAR *,size_t);
 static int officeType(const WCHAR *path)
 {
-    const WCHAR *e = wcsrchr(path, L'.');
-    if (!e)
-        return 0;
-    static const WCHAR *const suffix[][7] = {{L".docx", L".docm", L".dotx", L".dotm"},
-                                             {L".xlsx", L".xlsm", L".xltx", L".xltm"},
-                                             {L".pptx", L".pptm", L".ppsx", L".ppsm", L".potx", L".potm"},
-                                             {L".doc", L".xls", L".ppt"}};
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; suffix[i][j]; j++)
-            if (!lstrcmpiW(e, suffix[i][j]))
-                return i + 1;
-    return 0;
+    return lx_office_type(path,wcslen(path));
 }
 static void ofWrite(OfText *t, const WCHAR *s, size_t n)
 {

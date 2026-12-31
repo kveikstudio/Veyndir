@@ -18,9 +18,10 @@ typedef struct
     WCHAR name[N];
 } VeyndirVideo;
 static VeyndirVideo *videoCurrent;
-static int videoType(const WCHAR *name)
+extern int lx_video_type(const WCHAR *,size_t);
+static int videoType(const WCHAR *path)
 {
-    return PathMatchSpecW(name, L"*.mp4;*.mov;*.m4v;*.wmv;*.avi;*.mkv;*.webm;*.mpg;*.mpeg;*.3gp;*.m2ts;*.mts");
+    return lx_video_type(path,wcslen(path));
 }
 static void videoRelease(VeyndirVideo *v)
 {

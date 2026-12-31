@@ -47,7 +47,11 @@ pub fn rank(key: i32, desc: i32, a: u64, b: u64, attr_a: u32, attr_b: u32, state
 }
 
 @export("lx_match_size")
-pub fn match_size(bound: u64, larger: i32, bytes: u64, state: i32) -> i32 {
+pub fn native_match_size(bound: u64, larger: i32, bytes: u64, state: i32) -> i32 {
+    match_size(bound,larger,bytes,state)
+}
+
+fn match_size(bound: u64, larger: i32, bytes: u64, state: i32) -> i32 {
     if state == 1 || state == 3 || bound == 0 { return 0 }
     if larger == 1 && bytes > bound - 1 { return 1 }
     if larger == 0 && state == 0 && bytes < bound - 1 { return 1 }

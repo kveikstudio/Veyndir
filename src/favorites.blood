@@ -1,0 +1,70 @@
+namespace veyndir
+
+// A snapshot is valid only for this command. A drag and Ctrl+D both
+// reread the INI, so an old sidebar cannot decide which slots are free.
+extern service PinStore {
+    fn compare(ctx: u64, slot: i32, index: i32) -> i32 = "lx_pin_compare"
+    fn write(ctx: u64, slot: i32, index: i32, remove: i32) -> i32 = "lx_pin_write"
+}
+
+// A match takes precedence over a hole anywhere in the profile.
+// Negative means either duplicate (-1) or full (-2). 10..19 remove.
+fn pin_plan(first: i32, found: i32, slots: i32, capacity: i32, toggle: i32) -> i32 {
+    if found >= 0 { return if toggle != 0 { 10 + found } else { -1 } }
+    if first < 0 || slots >= capacity { return -2 }
+    first
+}
+
+@export("lx_pins_apply")
+pub fn pins_apply(ctx: u64, count: i32, capacity: i32, toggle: i32,
+                  mut duplicates: i32, mut overflow: i32, mut last: i32) -> i32 {
+    if count <= 0 || count > 10 { return 0 }
+    let changed = 0i32
+    provide { PinStore } {
+        for i in 0..count.to_u64() {
+            let first = -1i32
+            let found = -1i32
+            let slots = 0i32
+            for k in 0..10 {
+                let state = PinStore.compare(ctx, k.to_i32(), i.to_i32())
+                if state == 0 {
+                    if first < 0 { first = k.to_i32() }
+                } else {
+                    slots += 1
+                    if state == 2 { found = k.to_i32(); break }
+                }
+            }
+            let plan = pin_plan(first,found,slots,capacity,toggle)
+            if plan == -1 { duplicates += 1; continue }
+            if plan == -2 { overflow += 1; continue }
+            let remove = if plan >= 10 { 1i32 } else { 0i32 }
+            if PinStore.write(ctx, plan % 10, i.to_i32(), remove) == 0 { break }
+            changed += 1
+            last = i.to_i32()
+        }
+    }
+    changed
+}
+
+@export("lx_pin_notice")
+pub fn pin_notice(hover: i32, used: i32, duplicates: i32, overflow: i32) -> i32 {
+    if hover != 0 {
+        if used != 0 { return 517 }
+        return if duplicates != 0 { 518 } else { 519 }
+    }
+    if overflow != 0 { return 523 }
+    if duplicates != 0 { return 518 }
+    if used != 0 { return 524 }
+    525
+}
+
+test "pin toggles and drops share the same slots without overwriting another favorite" {
+    assert pin_plan(1,8,7,10,1) == 18
+    assert pin_plan(0,7,6,10,0) == -1
+    assert pin_plan(3,-1,9,10,0) == 3
+    assert pin_plan(-1,-1,10,10,0) == -2
+    assert pin_plan(-1,9,10,10,1) == 19
+    assert pin_plan(3,-1,5,5,0) == -2
+    assert pin_notice(0,1,1,1) == 523
+    assert pin_notice(1,1,1,1) == 517
+}

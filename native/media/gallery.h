@@ -384,10 +384,14 @@ static LRESULT galleryNotify(NMHDR *nm)
     RestoreDC(dc, saved);
     return CDRF_SKIPDEFAULT;
 }
+extern int lx_zoom(int,int);
+extern void lx_tile_spacing(int,int,int,int *,int *);
 static void gallerySpacing(void){
- RECT rc;GetClientRect(list,&rc);int width=rc.right-GetSystemMetrics(SM_CXVSCROLL)-px(6);
- int cols=max(1,width/px(galScale(180)+6));
- ListView_SetIconSpacing(list,max(px(galScale(180)+4),width/cols),px(galScale(124)+40));
+    RECT rc;
+    int x,y;
+    GetClientRect(list,&rc);
+    lx_tile_spacing(rc.right-GetSystemMetrics(SM_CXVSCROLL),dpi,galZoom,&x,&y);
+    ListView_SetIconSpacing(list,x,y);
 }
 // Rescale existing pixels during wheel gestures. No extra reads or decode
 // requests for the same items, and the pixel budget stays independent of DPI.
@@ -404,7 +408,7 @@ static void galleryGeometry(void)
 }
 static void galleryZoom(int percent)
 {
-    percent = min(180,max(55,percent));
+    percent = lx_zoom(percent,0);
     if (galZoom == percent) return;
     galZoom = percent;
     saveNumber(L"ThumbnailZoom",percent);
@@ -445,7 +449,7 @@ static void galleryMode(int on)
     if (gallery)
     {
         DWORD zoom = prefNumber(L"ThumbnailZoom");
-        galZoom = zoom>=55 && zoom<=180 ? (int)zoom : 100;
+        galZoom = lx_zoom((int)zoom,1);
         galFallback = makeIcons(px(52),px(52));
         SetWindowLongPtrW(list, GWL_STYLE, GetWindowLongPtrW(list, GWL_STYLE) | LVS_AUTOARRANGE);
         ListView_SetView(list, LV_VIEW_ICON);

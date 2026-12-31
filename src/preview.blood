@@ -1,0 +1,125 @@
+namespace veyndir
+
+// Token boundaries matter for short extensions such as .c and .h.
+fn preview_ext(path: [u16], names: [u8]) -> bool {
+    let pos = path.len()
+    while pos > 0 && path[pos-1] != 46 {
+        if path[pos-1] == 92 || path[pos-1] == 47 { return false }
+        pos -= 1
+    }
+    if pos == 0 || pos == path.len() { return false }
+    let start = 0u64
+    for i in 0..names.len() {
+        if names[i] == 32 {
+            if ar_eq_ascii(path[pos..],names[start..i]) { return true }
+            start = i+1
+        }
+    }
+    ar_eq_ascii(path[pos..],names[start..])
+}
+
+@export("lx_video_type")
+pub fn video_type(path: [u16]) -> i32 {
+    if preview_ext(path,b"mp4 mov m4v wmv avi mkv webm mpg mpeg 3gp m2ts mts") { 1 } else { 0 }
+}
+
+@export("lx_office_type")
+pub fn office_type(path: [u16]) -> i32 {
+    if preview_ext(path,b"docx docm dotx dotm") { return 1 }
+    if preview_ext(path,b"xlsx xlsm xltx xltm") { return 2 }
+    if preview_ext(path,b"pptx pptm ppsx ppsm potx potm") { return 3 }
+    if preview_ext(path,b"doc xls ppt") { return 4 }
+    0
+}
+
+@export("lx_preview_type")
+pub fn preview_type(name: [u16]) -> i32 {
+    if gallery_ext(name,b"pdf") { return 1 }
+    if preview_ext(name,b"png jpg jpeg bmp gif ico webp avif heic heif tif tiff jpe jfif wdp jxr") { return 2 }
+    if ar_eq_ascii(name,b"license") || ar_eq_ascii(name,b"readme") ||
+       preview_ext(name,b"txt md csv tsv json jsonl yaml yml ini log html htm xml toml css js jsx ts tsx py c cpp h hpp blood rs go ps1 cmd bat sh cs java sql svg lua rb php cfg conf srt") { return 3 }
+    0
+}
+
+// -1 binary, 0 ordinary UTF-8/ANSI, 2 UTF-16LE, 3 UTF-8 BOM.
+@export("lx_text_bom")
+pub fn text_bom(data: [u8]) -> i32 {
+    if data.len() >= 2 && data[0] == 255 && data[1] == 254 { return 2 }
+    for i in 0..data.len() { if data[i] == 0 { return -1 } }
+    if data.len() >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { return 3 }
+    0
+}
+
+// Count expansion first. The adapter only grows the existing buffer when
+// necessary, and the backwards pass cannot overwrite unread source text.
+@export("lx_text_length")
+pub fn text_length(text: [u16]) -> u64 {
+    let n = text.len()
+    for i in 0..text.len() {
+        if text[i] == 10 && (i == 0 || text[i-1] != 13) { n += 1 }
+    }
+    n
+}
+
+@export("lx_text_expand")
+pub fn text_expand(mut text: [u16], original: u64) {
+    if original >= text.len() { return }
+    let i = original
+    let j = text.len()-1
+    text[j] = 0
+    while i > 0 && j >= i {
+        i -= 1
+        j -= 1
+        let c = text[i]
+        text[j] = c
+        if c == 10 && j > i && (i == 0 || text[i-1] != 13) {
+            j -= 1
+            text[j] = 13
+        }
+    }
+}
+
+// 1 close, 2/3 previous/next item, 4..7 scroll, 8/9 text actions,
+// 10/11 previous/next PDF page. Eat other keys while the preview owns focus.
+@export("lx_preview_key")
+pub fn preview_key(key: i32, ctrl: i32, repeat: i32, text: i32, page: i32, pages: i32) -> i32 {
+    if pages > 0 && (key == 33 || key == 34) {
+        if key == 33 && page > 0 { return 10 }
+        if key == 34 && page < pages-1 { return 11 }
+        return 0
+    }
+    if key == 27 || key == 32 { return if repeat == 0 { 1 } else { 0 } }
+    if key == 37 { return 2 }
+    if key == 39 { return 3 }
+    if text != 0 {
+        if key == 38 { return 4 }
+        if key == 40 { return 5 }
+        if key == 33 { return 6 }
+        if key == 34 { return 7 }
+        if ctrl != 0 && key == 65 { return 8 }
+        if ctrl != 0 && key == 67 { return 9 }
+    } else {
+        if key == 38 || key == 33 { return 2 }
+        if key == 40 || key == 34 { return 3 }
+    }
+    0
+}
+
+test "preview extensions, binary rejection, mixed line endings and page boundaries" {
+    assert video_type([97u16,46,77,80,52]) == 1
+    assert office_type([97u16,46,88,76,83,88]) == 2
+    assert preview_type([97u16,46,67]) == 3
+    assert preview_type([97u16,46,67,67]) == 0
+    assert text_bom([255u8,254,0]) == 2
+    assert text_bom([65u8,0]) == -1
+    assert text_bom([239u8,187,191]) == 3
+    let buf = [10u16,65,13,10,10,0,0,0]
+    assert text_length(buf[..5]) == 7
+    text_expand(mut buf,5)
+    assert buf[0] == 13 && buf[1] == 10 && buf[2] == 65 && buf[3] == 13
+    assert buf[4] == 10 && buf[5] == 13 && buf[6] == 10 && buf[7] == 0
+    assert preview_key(34,0,0,0,2,3) == 0
+    assert preview_key(33,0,0,0,2,3) == 10
+    assert preview_key(34,0,0,1,0,0) == 7
+    assert preview_key(32,0,1,0,0,0) == 0
+}

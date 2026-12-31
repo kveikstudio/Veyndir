@@ -1,0 +1,75 @@
+namespace veyndir
+
+// Classify already-enumerated metadata. Never open a placeholder to decide
+// whether to descend. The four variant bits belong to the Cloud Files family.
+@export("lx_walk_kind")
+pub fn native_walk_kind(attr: u32, tag: u32, cloud: i32, search: i32) -> i32 {
+    walk_kind(attr,tag,cloud,search)
+}
+
+fn walk_kind(attr: u32, tag: u32, cloud: i32, search: i32) -> i32 {
+    let dir = (attr & 16) != 0
+    let link = (attr & 1024) != 0
+    if link && (tag & 0xffff0fff) != 0x9000001a { return 3 }
+    if !dir && search != 0 { return 1 }
+    if (attr & 0x441000) != 0 || (link && cloud < 3) { return 3 }
+    if dir { 2 } else { 1 }
+}
+
+fn listing_state(attr: u32, tag: u32, cloud: i32, flags: i32, local: i32) -> i32 {
+    if (flags & 1) == 0 && (attr & 6) != 0 { return -1 }
+    if (attr & 16) == 0 { return 0 }
+    if (flags & 2) != 0 && local != 0 && walk_kind(attr,tag,cloud,0) == 2 { return 1 }
+    3
+}
+
+extern service DirectoryPage {
+    fn next() -> i32 = "lx_listing_next"
+    fn metadata(mut attr: u32, mut tag: u32) -> i32 = "lx_listing_meta"
+    fn append(state: i32, cloud: i32) -> i32 = "lx_listing_append"
+    fn expired() -> i32 = "lx_listing_expired"
+    fn defer() -> i32 = "lx_listing_defer"
+}
+
+// The first entry belongs to FindFirstFile or to the previous slice.
+// Defer after advancing and before consuming, so no name is lost or repeated.
+fn read_page(limit: i32, flags: i32, local: i32) -> i32 needs { DirectoryPage } {
+    let scanned = 0i32
+    while true {
+        if scanned != 0 {
+            let result = DirectoryPage.next()
+            if result <= 0 { return result }
+            if scanned >= limit || (scanned % 128 == 0 && DirectoryPage.expired() != 0) {
+                if DirectoryPage.defer() != 0 { return 1 }
+            }
+        }
+        scanned += 1
+        let attr = 0u32
+        let tag = 0u32
+        let cloud = DirectoryPage.metadata(mut attr, mut tag)
+        if cloud < 0 { continue }
+        let state = listing_state(attr, tag, cloud, flags, local)
+        if state >= 0 && DirectoryPage.append(state, cloud) == 0 { return -1 }
+    }
+    0
+}
+
+@export("lx_read_page")
+pub fn listing_page(limit: i32, flags: i32, local: i32) -> i32 {
+    provide { DirectoryPage } { read_page(limit, flags, local) }
+}
+
+test "listing excludes links and offline trees while allowing metadata searches" {
+    assert listing_state(2,0,0,2,1) == -1
+    assert listing_state(4,0,0,3,1) == 0
+    assert listing_state(16,0,0,3,1) == 1
+    assert listing_state(16,0,0,3,0) == 3
+    assert listing_state(16,0,0,1,1) == 3
+    assert walk_kind(1040,0x9000f01a,3,0) == 2
+    assert walk_kind(1040,0x9000001a,2,0) == 3
+    assert walk_kind(1040,0xa000000c,3,1) == 3
+    assert walk_kind(4096,0,0,1) == 1
+    assert walk_kind(4096,0,0,0) == 3
+    assert walk_kind(0x400010,0,0,1) == 3
+    assert walk_kind(0x40010,0,0,1) == 3
+}

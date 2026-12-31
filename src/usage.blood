@@ -1,0 +1,120 @@
+namespace veyndir
+
+// Mirrors UsageBox, including the list hit rectangle owned by the painter.
+@derive(Copy)
+@repr(C)
+pub struct UsageBox {
+    id: i32 = 0
+    partial: i32 = 0
+    value: u64 = 0
+    left: i32 = 0
+    top: i32 = 0
+    right: i32 = 0
+    bottom: i32 = 0
+    x1: i32 = 0
+    y1: i32 = 0
+    x2: i32 = 0
+    y2: i32 = 0
+}
+
+extern service UsageRows {
+    fn read(index: i32, mut state: i32) -> u64 = "lx_usage_read"
+}
+
+// Keep ties in enumeration order. The spare slot holds the evicted tail
+// until it is replaced by the sum of all unlisted items.
+fn usage_insert(mut items: [UsageBox], n: u64, id: i32, state: i32, value: u64) -> u64 {
+    if state == 1 || state == 3 || value == 0 { return n }
+    if n == 10 && value <= items[9].value { return n }
+    let at = n
+    while at > 0 && value > items[at-1].value {
+        items[at] = items[at-1]
+        at -= 1
+    }
+    items[at] = UsageBox { id, partial: if state == 2 { 1 } else { 0 }, value }
+    if n < 10 { n + 1 } else { n }
+}
+
+@export("lx_usage_rank")
+pub fn usage_rank(mut items: [UsageBox], count: i32, prev: i32, mut current: i32,
+                  mut incomplete: i32, mut boxes: i32, mut total: u64) -> i32 {
+    current = 0
+    incomplete = 0
+    boxes = 0
+    total = 0
+    if items.len() < 11 || count < 1 { return 0 }
+    let n = 0u64
+    provide { UsageRows } {
+        for i in 0..count.to_u64() {
+            let state = 0i32
+            let value = UsageRows.read(i.to_i32(), mut state)
+            if state == 2 || state == 3 { incomplete += 1 }
+            if state != 1 && state != 3 {
+                if value > 18446744073709551615u64 - total { incomplete += 1; continue }
+                total += value
+                n = usage_insert(mut items, n, i.to_i32(), state, value)
+            }
+        }
+    }
+    let other = total
+    for i in 0..n {
+        other -= items[i].value
+        if items[i].id == prev { current = i.to_i32() }
+    }
+    boxes = n.to_i32()
+    if other > 0 {
+        items[n] = UsageBox { id: -1, value: other }
+        boxes += 1
+    }
+    n.to_i32()
+}
+
+// Split on the longest axis, assigning both children the same seam.
+// Depth is bounded by the eleven visible boxes.
+fn usage_split(mut items: [UsageBox], first: u64, end: u64, sum: u64,
+               x: i32, y: i32, right: i32, bottom: i32) {
+    if end == first + 1 {
+        items[first].left = x
+        items[first].top = y
+        items[first].right = right
+        items[first].bottom = bottom
+        return
+    }
+    let k = first + 1
+    let part = items[first].value
+    while k < end - 1 && part < sum / 2 && sum - 2 * part > items[k].value {
+        part += items[k].value
+        k += 1
+    }
+    let ratio = part.to_f64() / sum.to_f64()
+    if right - x >= bottom - y {
+        let seam = x + ((right-x).to_f64() * ratio + 0.5).to_i32()
+        usage_split(mut items, first, k, part, x,y,seam,bottom)
+        usage_split(mut items, k, end, sum-part, seam,y,right,bottom)
+    } else {
+        let seam = y + ((bottom-y).to_f64() * ratio + 0.5).to_i32()
+        usage_split(mut items, first, k, part, x,y,right,seam)
+        usage_split(mut items, k, end, sum-part, x,seam,right,bottom)
+    }
+}
+
+@export("lx_usage_tiles")
+pub fn usage_tiles(mut items: [UsageBox], sum: u64, x: i32, y: i32, right: i32, bottom: i32) {
+    if items.len() > 0 && items.len() <= 11 && sum > 0 {
+        let end = items.len()
+        usage_split(mut items, 0, end, sum, x, y, right, bottom)
+    }
+}
+
+test "usage top ten stable ties, partial sizes and shared edges" {
+    let v = [UsageBox {}; 11]
+    let n = 0u64
+    for i in 0..11 { n = usage_insert(mut v, n, i.to_i32(), 0, 7) }
+    assert n == 10 && v[9].id == 9
+    let _ = usage_insert(mut v, n, 12, 2, 14)
+    assert v[0].partial == 1 && v[1].id == 0 && v[9].id == 8
+    usage_tiles(mut v[..2], 21, 10, 5, 100, 25)
+    assert v[0].right == 70 && v[1].left == 70 && v[1].right == 100
+    usage_tiles(mut v[..2], 21, 0, 0, 5, 90)
+    assert v[0].bottom == 60 && v[1].top == 60
+}

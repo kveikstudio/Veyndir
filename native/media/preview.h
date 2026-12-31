@@ -133,6 +133,11 @@ done:
     if (f)
         IWICImagingFactory_Release(f);
 }
+extern int lx_preview_type(const WCHAR *,size_t);
+extern int lx_text_bom(const BYTE *,size_t);
+extern U lx_text_length(const WCHAR *,size_t);
+extern void lx_text_expand(WCHAR *,size_t,U);
+extern int lx_preview_key(int,int,int,int,int,int);
 static void previewReadText(PreviewData *d)
 {
     HANDLE f = CreateFileW(d->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
@@ -154,15 +159,16 @@ static void previewReadText(PreviewData *d)
         n = limit;
         cp(d->note, UI(18));
     }
-    if (n >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe)
+    int bom=lx_text_bom(bytes,n);
+    if (bom==2)
     {
         d->text = calloc(n / 2 + 1, sizeof(WCHAR));
         if (d->text)
             memcpy(d->text, bytes + 2, (n - 2) & ~1u);
     }
-    else if (!memchr(bytes, 0, n))
+    else if (bom>=0)
     {
-        int skip = n >= 3 && !memcmp(bytes, "\xef\xbb\xbf", 3) ? 3 : 0;
+        int skip=bom;
         d->text = calloc(n + 1, sizeof(WCHAR));
         if (d->text && n > skip &&
             !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)bytes + skip, n - skip, d->text, n))
@@ -172,17 +178,13 @@ static void previewReadText(PreviewData *d)
     if (!d->text)
         return;
     size_t len = wcslen(d->text);
-    WCHAR *lines = calloc(len * 2 + 1, sizeof(WCHAR));
-    if (!lines)
-        return;
-    for (size_t i = 0, j = 0; i < len; i++)
-    {
-        if (d->text[i] == '\n' && (!i || d->text[i - 1] != '\r'))
-            lines[j++] = '\r';
-        lines[j++] = d->text[i];
+    size_t expanded=lx_text_length(d->text,len);
+    if(expanded>len){
+        WCHAR *lines=realloc(d->text,(expanded+1)*sizeof *lines);
+        if(!lines) return;
+        d->text=lines;
+        lx_text_expand(lines,expanded+1,len);
     }
-    free(d->text);
-    d->text = lines;
 }
 static void previewRead(PreviewData *d)
 {
@@ -206,7 +208,8 @@ static void previewRead(PreviewData *d)
         d->video=1;
         return;
     }
-    if (PathMatchSpecW(d->title,L"*.pdf")) {
+    int type=lx_preview_type(d->title,wcslen(d->title));
+    if (type==1) {
         if (SUCCEEDED(pdfRender(d->path,d->page,&d->width,&d->height,&d->pixels,&d->pages)))
             fmt(d->note,UI(23),d->page+1,d->pages);
     }
@@ -219,14 +222,8 @@ static void previewRead(PreviewData *d)
         d->text = archiveListing(d->path);
         cp(d->note, UI(26));
     }
-    else if (PathMatchSpecW(d->title, L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp;*.avif;*.heic;*.heif;*.tif;*.tiff;*"
-                                      L".jpe;*.jfif;*.wdp;*.jxr"))
-        previewDecode(d);
-    else if (PathMatchSpecW(d->title,
-                            L"*.txt;*.md;*.csv;*.tsv;*.json;*.jsonl;*.yaml;*.yml;*.ini;*.log;*.html;*.htm;*.xml;*.toml;"
-                            L"*.css;*.js;*.jsx;*.ts;*.tsx;*.py;*.c;*.cpp;*.h;*.hpp;*.blood;*.rs;*.go;*.ps1;*.cmd;*.bat;"
-                            L"*.sh;*.cs;*.java;*.sql;*.svg;*.lua;*.rb;*.php;*.cfg;*.conf;*.srt;LICENSE;README"))
-        previewReadText(d);
+    else if(type==2) previewDecode(d);
+    else if(type==3) previewReadText(d);
     if (!d->pixels && !d->text)
         cp(d->note, UI(29));
 }
@@ -542,46 +539,18 @@ static int previewKey(MSG *m)
     if (m->message != WM_KEYDOWN)
         return 0;
     if(videoKey((int)m->wParam)) return 1;
-    if(previewCurrent && previewCurrent->pages && (m->wParam==VK_PRIOR || m->wParam==VK_NEXT)) {
-        int page=(int)previewCurrent->page+(m->wParam==VK_NEXT?1:-1);
-        if(page>=0 && page<(int)previewCurrent->pages) previewSelectPage(previewIndex,(UINT)page);
-        return 1;
+    int page=previewCurrent?(int)previewCurrent->page:0;
+    int action=lx_preview_key((int)m->wParam,GetKeyState(VK_CONTROL)<0,
+                !!(m->lParam&(1L<<30)),!!previewText,page,previewCurrent?(int)previewCurrent->pages:0);
+    switch(action){
+    case 1:previewClose();break;
+    case 2:case 3:previewStep(action==2?-1:1);break;
+    case 4:case 5:case 6:case 7:SendMessageW(previewText,WM_VSCROLL,action-4,0);break;
+    case 8:SendMessageW(previewText,EM_SETSEL,0,-1);break;
+    case 9:SendMessageW(previewText,WM_COPY,0,0);break;
+    case 10:case 11:previewSelectPage(previewIndex,(UINT)(page+(action==10?-1:1)));break;
     }
-    switch (m->wParam)
-    {
-    case VK_ESCAPE:
-    case VK_SPACE:
-        if (!(m->lParam & (1L << 30)))
-            previewClose();
-        return 1;
-    case VK_LEFT:
-    case VK_RIGHT:
-        previewStep(m->wParam == VK_LEFT ? -1 : 1);
-        return 1;
-    case VK_UP:
-    case VK_DOWN:
-    case VK_PRIOR:
-    case VK_NEXT:
-        if (previewText)
-            SendMessageW(previewText, WM_VSCROLL,
-                         m->wParam == VK_UP      ? SB_LINEUP
-                         : m->wParam == VK_DOWN  ? SB_LINEDOWN
-                         : m->wParam == VK_PRIOR ? SB_PAGEUP
-                                                 : SB_PAGEDOWN,
-                         0);
-        else
-            previewStep(m->wParam == VK_UP || m->wParam == VK_PRIOR ? -1 : 1);
-        return 1;
-    default:
-        if (previewText && GetKeyState(VK_CONTROL) < 0)
-        {
-            if (m->wParam == 'A')
-                SendMessageW(previewText, EM_SETSEL, 0, -1);
-            if (m->wParam == 'C')
-                SendMessageW(previewText, WM_COPY, 0, 0);
-        }
-        return 1;
-    }
+    return 1;
 }
 static void previewOpen(void)
 {

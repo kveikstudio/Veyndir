@@ -123,20 +123,15 @@ static void focusEdit(HWND h)
     SetFocus(h);
     SendMessageW(h, EM_SETSEL, 0, -1);
 }
+extern int lx_size_parts(U,U *,unsigned *);
 static void pretty(U size, WCHAR *s)
 {
     static const WCHAR *units[] = {L"B", L"KiB", L"MiB", L"GiB", L"TiB", L"PiB", L"EiB"};
-    int i = 0;
-    double v = (double)size;
-    while (v >= 1024 && i < 6)
-    {
-        i++;
-        v /= 1024;
-    }
-    if (!i)
-        StringCchPrintfW(s, 48, L"%llu B", size);
-    else
-        StringCchPrintfW(s, 48, L"%llu,%u %s", (U)v, (unsigned)(v * 10) % 10, units[i]);
+    U whole;
+    unsigned digit;
+    int i=lx_size_parts(size,&whole,&digit);
+    if(!i) StringCchPrintfW(s,48,L"%llu B",whole);
+    else StringCchPrintfW(s,48,L"%llu,%u %s",whole,digit,units[i]);
 }
 #include "files/archive.h"
 #include "files/archivebrowser.h"
@@ -329,45 +324,58 @@ static int compare(const void *x, const void *y)
         d = StrCmpLogicalW(a->name, b->name);
     return descending ? -d : d;
 }
+extern int lx_view_summary(U *);
+extern int lx_view_status(int,int,int,int,int,int);
+extern int lx_view_build(Row **,size_t,Row **,size_t,U,U,int,int,int,U,int,int,U *);
+int lx_view_selected(int after,U *value,int *state)
+{
+    int i=ListView_GetNextItem(list,after,LVNI_SELECTED);
+    if(i<0 || i>=visible) return -1;
+    *value=view[i]->bytes;
+    *state=view[i]->state;
+    return i;
+}
 static void summary(void)
 {
-    WCHAR info[512], sz[48], extra[100] = L"";
-    int n = ListView_GetSelectedCount(list);
-    U sum = 0;
-    int unknown = 0;
-    for (int i = selected(); i >= 0 && i < visible; i = ListView_GetNextItem(list, i, LVNI_SELECTED))
-    {
-        sum += view[i]->bytes;
-        unknown |= view[i]->state;
+    WCHAR info[512],sz[48],extra[100]=L"";
+    int id=lx_view_status(searchMode,rxInvalid,loading,listingError,pending,flags);
+    if(searchMode) fmt(info,UI(233),UI(id),visible,partialSearch?UI(236):L"");
+    else if(id==750) cp(info,UI(id));
+    else {
+        int n=ListView_GetSelectedCount(list);
+        if(n){
+            U sum;
+            int unknown=lx_view_summary(&sum);
+            pretty(sum,sz);
+            fmt(extra,UI(226),n,unknown?L"≥ ":L"",sz);
+        }
+        fmt(info,UI(227),visible,extra,UI(id));
     }
-    pretty(sum, sz);
-    if (n)
-        fmt(extra, UI(226), n, unknown ? L"≥ " : L"", sz);
-    fmt(info, UI(227), visible, extra,
-        loading ? UI(228) : listingError ? UI(229) :
-        pending       ? UI(230)
-        : (flags & 2) ? UI(231)
-                      : UI(232));
-    if (searchMode)
-        fmt(info, UI(233),
-            searchMode == 1 ? UI(234) : UI(235), visible, partialSearch ? UI(236) : L"");
-    if(!searchMode && rxInvalid) cp(info,UI(750));
-    SetWindowTextW(status, info);
+    SetWindowTextW(status,info);
 }
-static int rowMatches(Row *r)
+U lx_view_info(Row *row,DWORD *attr,int *state)
 {
-    if (!filterKind) return 1;
-    if (rxInvalid) return 0;
-    if (rxLocal) return rxMatch(rxLocal,r->name);
-    if (threshold) return lx_match_size(threshold,query[0]=='>',r->bytes,r->state);
-    switch (filterKind)
-    {
-    case 1: return !(r->attr & DIR) && !lstrcmpiW(kind(r),query+4);
-    case 2: return (r->attr & DIR)!=0;
-    case 3: return !(r->attr & DIR);
-    case 4: if(!searchMode) return tagsMatches(r);
+    *attr=row->attr;
+    *state=row->state;
+    return row->bytes;
+}
+int lx_view_order(Row *a,Row *b){return compare(&a,&b);}
+int lx_view_text(Row *r,int mode)
+{
+    switch(mode){
+    case 1:return !lstrcmpiW(kind(r),query+4);
+    case 4:return tagsMatches(r);
+    case 6:return rxMatch(rxLocal,r->name);
+    default:return StrStrIW(r->name,query)!=NULL;
     }
-    return StrStrIW(r->name,query)!=NULL;
+}
+static void buildView(int first,int finalPage)
+{
+    if(!count){visible=0;largest=0;return;}
+    int n=lx_view_build(rows,count,view,count,first,visible,filterKind,searchMode,
+                        rxInvalid?-1:!!rxLocal,threshold,query[0]=='>',finalPage,&largest);
+    visible=n<0?-n:n;
+    if(n<0) qsort(view,visible,sizeof *view,compare);
 }
 static void rebuild(void)
 {
@@ -380,25 +388,7 @@ static void rebuild(void)
     threshold = lx_threshold(query,units);
     filterKind = lx_filter_kind(query,units);
     rxFilter(searchMode ? L"" : query);
-    for (int i = 0; i < count; i++)
-    {
-        Row *r = rows[i];
-        if (rowMatches(r) || searchMode == 2)
-            view[visible++] = r;
-    }
-    largest = 0;
-    for (int j = 0; j < visible; j++)
-        if ((view[j]->attr & DIR) && view[j]->bytes > largest)
-            largest = view[j]->bytes;
-    // Enumerators can already produce the requested order. Check with the
-    // real comparator since filesystem order often differs for numeric names,
-    // folders and localized text. Stop on the first inversion.
-    for (int i = 1; i < visible; i++) {
-        if (compare(&view[i - 1], &view[i]) > 0) {
-            qsort(view, visible, sizeof *view, compare);
-            break;
-        }
-    }
+    buildView(0,1);
     ListView_SetItemCountEx(list, visible, LVSICF_NOSCROLL);
     if (visible)
         ListView_EnsureVisible(list, 0, FALSE);
@@ -448,61 +438,59 @@ static void stopListing(void)
     listing=INVALID_HANDLE_VALUE;
     loading=0;
 }
+extern int lx_read_page(int,int,int);
+static LARGE_INTEGER pageStart,pageHz;
+int lx_listing_next(void)
+{
+    if(FindNextFileW(listing,&entry)) return 1;
+    return GetLastError()==ERROR_NO_MORE_FILES?0:-1;
+}
+int lx_listing_expired(void)
+{
+    LARGE_INTEGER now;
+    return QueryPerformanceCounter(&now) && (now.QuadPart-pageStart.QuadPart)*1000>=pageHz.QuadPart*7;
+}
+int lx_listing_defer(void) { return !!SetTimer(win,6,10,NULL); }
+int lx_listing_meta(DWORD *attr,DWORD *tag)
+{
+    if(dots(entry.cFileName)) return -1;
+    *attr=entry.dwFileAttributes;
+    *tag=entry.dwReserved0;
+    return cloudState(&entry);
+}
+int lx_listing_append(int state,int cloud)
+{
+    if(count==cap){
+        if(cap>INT_MAX/2) return 0;
+        int n=cap?cap*2:128;
+        Row **p=realloc(rows,n*sizeof *p);
+        if(!p) return 0;
+        rows=p;
+        Row **v=realloc(view,n*sizeof *v);
+        if(!v) return 0;
+        view=v;
+        cap=n;
+    }
+    Row *r=calloc(1,sizeof *r+wcslen(entry.cFileName)*2);
+    if(!r) return 0;
+    wcscpy(r->name,entry.cFileName);
+    r->time=entry.ftLastWriteTime;
+    r->attr=entry.dwFileAttributes;
+    r->cloud=cloud;
+    r->state=state;
+    if(state==1){r->rowId=count;pending++;}
+    if(!state) r->bytes=bytes(&entry);
+    rows[count++]=r;
+    return 1;
+}
 static void readPage(int limit)
 {
     if(listing==INVALID_HANDLE_VALUE) return;
-    LARGE_INTEGER start,now,hz;
-    QueryPerformanceFrequency(&hz);
-    QueryPerformanceCounter(&start);
-    for(int scanned=0;;) {
-        if(scanned && !FindNextFileW(listing,&entry)) {
-            if(GetLastError()!=ERROR_NO_MORE_FILES) listingError=1;
-            stopListing();
-            return;
-        }
-        if(scanned>=limit || (scanned && !(scanned%128) && QueryPerformanceCounter(&now) && (now.QuadPart-start.QuadPart)*1000>=hz.QuadPart*7)) {
-            if(SetTimer(win,6,10,NULL)) {loading=1;return;}
-        }
-        scanned++;
-        WIN32_FIND_DATAW *data=&entry;
-            if (dots(data->cFileName) ||
-                (!(flags & 1) && (data->dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))))
-                continue;
-            if (count == cap)
-            {
-                int n = cap ? cap * 2 : 128;
-                Row **p = realloc(rows, n * sizeof *p);
-                if (!p) break;
-                rows = p;
-                Row **v=realloc(view,n*sizeof *v);
-                if(!v) break;
-                view=v;
-                cap = n;
-            }
-            Row *r = calloc(1, sizeof *r + wcslen(data->cFileName) * 2);
-            if (!r)
-                break;
-            wcscpy(r->name, data->cFileName);
-            r->time = data->ftLastWriteTime;
-            r->attr = data->dwFileAttributes;
-            r->cloud = cloudState(data);
-            if (r->attr & DIR)
-            {
-                if ((flags & 2) && listingLocal && cloudSizeEligible(data))
-                {
-                    r->rowId = count;
-                    r->state = 1;
-                    pending++;
-                }
-                else
-                    r->state = 3;
-            }
-            else
-                r->bytes = bytes(data);
-            rows[count++] = r;
-
-    }
-    listingError=1;
+    QueryPerformanceFrequency(&pageHz);
+    QueryPerformanceCounter(&pageStart);
+    int status=lx_read_page(limit,flags,listingLocal);
+    if(status>0){loading=1;return;}
+    if(status<0) listingError=1;
     stopListing();
 }
 static void moreRows(void)
@@ -511,7 +499,7 @@ static void moreRows(void)
     int first=count;
     readPage(4096);
     if(loading) {
-        for(int i=first;i<count;i++) if(rowMatches(rows[i])) view[visible++]=rows[i];
+        buildView(first,0);
         ListView_SetItemCountEx(list,visible,LVSICF_NOSCROLL|LVSICF_NOINVALIDATEALL);
         summary();
         return;
@@ -1494,46 +1482,53 @@ static void pins(void)
         }
     }
 }
+typedef struct {
+    WCHAR stored[10][MAX_PATH];
+    const WCHAR (*paths)[MAX_PATH]; // NULL selects the current directory
+} PinStore;
+extern int lx_pins_apply(PinStore *,int,int,int,UINT *,UINT *,int *);
+extern int lx_pin_notice(int,int,int,int);
+int lx_pin_compare(PinStore *s,int slot,int i)
+{
+    if(!*s->stored[slot]) return 0;
+    return lstrcmpiW(s->stored[slot],s->paths?s->paths[i]:cwd)?1:2;
+}
+int lx_pin_write(PinStore *s,int slot,int i,int remove)
+{
+    WCHAR key[8];
+    fmt(key,L"%d",slot);
+    const WCHAR *path=remove?NULL:s->paths?s->paths[i]:cwd;
+    if(!WritePrivateProfileStringW(L"Orte",key,path,pinFile)) return 0;
+    if(path) cp(s->stored[slot],path);
+    return 1;
+}
+static int applyPins(const WCHAR (*paths)[MAX_PATH],int n,UINT *duplicates,UINT *overflow,int *last)
+{
+    if(!*pinFile || !n) return 0;
+    HANDLE fd=CreateFileW(pinFile,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+    if(fd!=INVALID_HANDLE_VALUE){
+        WORD bom=0xfeff;
+        DWORD written;
+        BOOL ok=WriteFile(fd,&bom,sizeof bom,&written,NULL);
+        CloseHandle(fd);
+        if(!ok || written!=sizeof bom) return 0;
+    }
+    PinStore store={.paths=paths};
+    for(int i=0;i<10;i++){
+        WCHAR key[8];
+        fmt(key,L"%d",i);
+        GetPrivateProfileStringW(L"Orte",key,L"",store.stored[i],MAX_PATH,pinFile);
+    }
+    return lx_pins_apply(&store,n,(int)ARRAYSIZE(places)-basePlaces,!paths,duplicates,overflow,last);
+}
 static void togglePin(void)
 {
-    if (!basePlaces) loadPlaces();
-    if (!*pinFile || wcslen(cwd) >= MAX_PATH)
-    {
-        issue(UI(273));
-        return;
-    }
-    int slot = -1, remove = 0;
-    WCHAR key[8], path[MAX_PATH];
-    for (int i = 0; i < 10; i++)
-    {
-        fmt(key, L"%d", i);
-        if (!GetPrivateProfileStringW(L"Orte", key, L"", path, MAX_PATH, pinFile) && slot < 0)
-            slot = i;
-        if (!lstrcmpiW(path, cwd))
-        {
-            slot = i;
-            remove = 1;
-            break;
-        }
-    }
-    if (slot < 0)
-    {
-        issue(UI(274));
-        return;
-    }
-    fmt(key, L"%d", slot);
-    HANDLE fd = CreateFileW(pinFile, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (fd != INVALID_HANDLE_VALUE)
-    {
-        WORD bom = 0xfeff;
-        DWORD written;
-        WriteFile(fd, &bom, 2, &written, NULL);
-        CloseHandle(fd);
-    }
-    if (WritePrivateProfileStringW(L"Orte", key, remove ? NULL : cwd, pinFile))
-        pins();
-    else
-        issue(UI(275));
+    if(!basePlaces) loadPlaces();
+    if(!*pinFile || wcslen(cwd)>=MAX_PATH){ issue(UI(273)); return; }
+    UINT duplicates=0,overflow=0;
+    int last=-1;
+    if(applyPins(NULL,1,&duplicates,&overflow,&last)) pins();
+    else issue(overflow?UI(274):UI(275));
 }
 #include "windows/pindrop.h"
 static void loadPlaces(void)

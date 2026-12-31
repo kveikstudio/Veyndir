@@ -1,0 +1,56 @@
+namespace veyndir
+
+// Quarter-pixel paths for the generic list icons. Render directly into
+// the DIB supplied by Windows with premultiplied BGRA coverage.
+fn icon_sample(x: i32, y: i32, file: i32) -> u32 {
+    if file != 0 {
+        if x < 22 || y < 14 || x >= 98 || y >= 114 || x-y > 59 { return 0 }
+        if x < 26 || y < 18 || x >= 94 || y >= 110 || x-y > 55 { return 0xff8293a5 }
+        if x >= 70 && y < 42 { return 0xffb3c9dc }
+        if x >= 38 && x < 82 && y >= 54 && y < 92 && (y-54)%15 < 5 { return 0xff8198ad }
+        return 0xffedf5fc
+    }
+    if x < 8 || x >= 112 || y < 24 || y >= 104 { return 0 }
+    let dx = if x < 60 { x-8 } else { 111-x }
+    let dy = if y < 64 { y-24 } else { 103-y }
+    if dx < 8 && dy < 8 && (8-dx)*(8-dx)+(8-dy)*(8-dy) > 64 { return 0 }
+    if y < 36 && x > 46+y-24 { return 0 }
+    if y < 52 {
+        if x >= 118-y && y >= 44 { return 0xfffff1bf }
+        return 0xffe89014
+    }
+    0xffff0000u32 | ((215-(y-52)*3/4).to_u32() << 8) | (85-(y-52)).to_u32()
+}
+
+@export("lx_icon_pixels")
+pub fn icon_pixels(mut pixels: [u32], w: i32, h: i32, file: i32) {
+    if w <= 0 || h <= 0 || w > 4096 || h > 4096 || pixels.len() != (w*h).to_u64() { return }
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            let a = 0u32
+            let r = 0u32
+            let g = 0u32
+            let b = 0u32
+            for j in 0..4 {
+                let sy = (4*y+j).to_i32()*32/h
+                for i in 0..4 {
+                    let color = icon_sample((4*x+i).to_i32()*30/w,sy,file)
+                    a += color >> 24
+                    r += (color >> 16) & 255
+                    g += (color >> 8) & 255
+                    b += color & 255
+                }
+            }
+            pixels[y*w.to_u64()+x] = ((a/16)<<24) | ((r/16)<<16) | ((g/16)<<8) | (b/16)
+        }
+    }
+}
+
+test "folder and document masks keep transparency and color" {
+    let dst = [0u32; 120]
+    icon_pixels(mut dst,10,12,0)
+    assert dst[0] == 0 && dst[65] >> 24 == 255
+    assert icon_sample(50,60,0) == 0xffffd14d
+    assert icon_sample(50,60,1) == 0xffedf5fc
+    assert icon_sample(90,20,1) == 0
+}
