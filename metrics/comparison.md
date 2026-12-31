@@ -81,6 +81,13 @@ For a separate retention check, each build switched between the gallery and Deta
 
 The five-cycle median was 4.48 MiB in 0.15.0 and 5.09 MiB in 0.16.0. These measurements share one process per version. Five cycles cannot establish a trend or rule out a leak. [Previous measurements](https://github.com/kveikstudio/Veyndir/blob/b2a331a/metrics/comparison.md#thumbnail-memory) also illustrate run-to-run variation.
 
+A second run reversed the launch order. Median private memory back in Details was 5.13 MiB for 0.16.0 and 5.09 MiB for 0.15.0. The gap narrowed from 0.61 MiB to 0.04 MiB. Both runs measured a higher median for 0.16.0, with substantial variation between processes.
+
+| Build in launch order | Cycle 1 | Cycle 2 | Cycle 3 | Cycle 4 | Cycle 5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [0.16.0](reverse-cycles-0.16.csv) | 5.13 | 4.60 | 5.38 | 5.18 | 4.61 |
+| [0.15.0](reverse-cycles-0.15.csv) | 5.09 | 5.52 | 5.40 | 4.67 | 4.69 |
+
 The image cache is allocated on demand. Up to 144 scaled images at 168 × 118 pixels and four bytes per pixel need at most 10.89 MiB of cached pixels. Leaving the gallery frees those buffers. Codecs, image lists, in-flight work and allocator overhead affect total memory, so the process can stay above its initial size. The worker exits after four idle seconds.
 
 [Three runs](gallery-0.16.csv) with 144 synthetic 960 × 640 JPEGs each. The [gallery script](../scripts/benchmark-gallery.ps1) switches views, scrolls in steps of nine files, measures at fixed intervals and verifies the active view. These samples are medians, not peak memory or image decode latency.
