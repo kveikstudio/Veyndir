@@ -15,8 +15,8 @@ A small, keyboard-friendly Windows 11 x64 file manager by Kveik Studio. Jump str
 3. Try the three-step tour. Type a few letters, press Enter, then try **Ctrl+Space** on the sample file. Pick an appearance and finish, or skip the tour. Reopen it from **… → Getting started**.
 
 ```powershell
-Get-FileHash .\Veyndir-0.15.0-windows-x64-unsigned.zip -Algorithm SHA256
-Get-Content .\Veyndir-0.15.0-windows-x64-unsigned.zip.sha256
+Get-FileHash .\Veyndir-0.16.0-windows-x64-unsigned.zip -Algorithm SHA256
+Get-Content .\Veyndir-0.16.0-windows-x64-unsigned.zip.sha256
 ```
 
 | Find a folder | Try the shelf | Choose a theme |
@@ -68,16 +68,16 @@ Open **… → Settings → Thumbnails** to enable [small photos in Details](doc
 
 ## Startup and memory
 
-[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.15.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
+[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.16.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
 
-Ten alternating warm launches per folder on one Windows 11 PC gave these medians. The 0.15.0 EXE is 761.5 KiB.
+On one Windows 11 PC, these medians use 25 warm launches for timing and a separate ten-round series for memory. Background load varied. The 0.16.0 EXE is 769 KiB.
 
-| Files | Visible, 0.14.0 → 0.15.0 | Responding, 0.14.0 → 0.15.0 | Private MiB, 0.14.0 → 0.15.0 |
+| Files | Visible, 0.15.0 → 0.16.0 | Responding, 0.15.0 → 0.16.0 | Private MiB, 0.15.0 → 0.16.0 |
 | ---: | ---: | ---: | ---: |
-| 100 | 35.15 → 35.05 ms | 52.90 → 52.60 ms | 3.570 → 3.550 |
-| 2,000 | 35.40 → 35.45 ms | 55.65 → 55.55 ms | 3.705 → 3.720 |
+| 100 | 38.6 → 38.5 ms | 58.9 → 58.4 ms | 3.550 → 3.560 |
+| 2,000 | 37.8 → 38.0 ms | 61.4 → 62.1 ms | 3.720 → 3.710 |
 
-In 25 warm starts per folder, median response time changed by +0.8 ms at 100 files and −0.6 ms at 2,000 files. Private memory in the ten-round run changed by −0.020 and +0.015 MiB respectively. Listing 20,000 files took 132.06 ms versus 131.14 ms. Small differences can reflect system load. [Large folder results and filtering](metrics/comparison.md#large-folder-and-regex-filtering)
+In 25 warm starts per folder, median response time changed by −0.5 ms at 100 files and +0.7 ms at 2,000 files. Private memory in the ten-round run changed by +0.010 and −0.010 MiB respectively. Listing 20,000 files took 134.60 ms versus 143.99 ms. Small differences can reflect system load. [Large folder results and filtering](metrics/comparison.md#large-folder-and-regex-filtering)
 
 **Thumbnails.** Press Ctrl+G for the gallery and Ctrl+wheel to zoom. The gallery loads visible items in the background. Photos in Details are optional. The pixel cache is bounded at 10.89 MiB. A separate decoder can briefly use considerably more for a video or PDF. [Measured memory, formats and limits](metrics/comparison.md#thumbnail-memory)
 
@@ -102,7 +102,7 @@ The first three options share a per-user Startup shortcut, `Veyndir - Windows.ln
 
 Use Windows x64, PowerShell 7.2+, Visual Studio 2022 Build Tools with MSVC x64 and a Windows SDK, and Windows tar. From the repository root run `pwsh -File scripts/build.ps1`. The script downloads and checks Blood 0.0.28, LLVM-MinGW 20261215 and bgrep 0.1.9, generates language tables, compiles, runs Blood, shortcut, login and regex tests and writes an unsigned ZIP and SHA-256 file under `dist`. Use a clean checkout for release builds. The [Windows workflow](.github/workflows/windows.yml) runs on main pushes, v-tags, pull requests and manual dispatch.
 
-[Blood](https://github.com/anomalyco/blood) handles path resolution, command dispatch, session I/O, selection transfers, traversal, filtering and [the core rules of 13 more subsystems](docs/Blood.md) in [src](src). [native/native.c](native/native.c) and the [native modules](native) implement the Windows interface, shell, previews and background I/O. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
+[Blood](https://github.com/anomalyco/blood) handles path resolution, command dispatch, session I/O, selection transfers, directory scans, gallery scheduling, filtering and [the core rules of 13 more subsystems](docs/Blood.md) in [src](src). [native/native.c](native/native.c) and the [native modules](native) implement the Windows interface, shell, previews and background I/O. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
 
 | Directory | Contents |
 | --- | --- |

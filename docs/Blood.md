@@ -2,6 +2,19 @@
 
 Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
 
+## What moved in 0.16.0
+
+| Area | Blood | Remaining native work |
+| --- | --- | --- |
+| [Directory enumeration](../src/directory.blood) | Win32 search handles, UTF-16 names, sizes and attributes | SDK layout checks and provider-specific cloud calls |
+| [Main list](../src/listing.blood) and [right pane](../src/panes.blood) | Opening folders, page budget, filtering, right-pane cancellation and watch setup | Allocate rows, schedule threads and publish snapshots to controls |
+| [Size and search workers](../src/measure.blood) | On-disk-only traversal, totals and name, extension, size and regex filter dispatch | Job queue, cancellation signal and result storage |
+| [Quick Path](../src/quick_view.blood) | History, list updates, keyboard navigation, [directory scans and previews](../src/quick_tree.blood) | Index provider, sorting callback, synchronization and drawing |
+| [Gallery](../src/gallery_jobs.blood) | Off-screen eviction, decoder selection, folder photo discovery and limits | Native image codecs, pixel buffers and worker wakeups |
+| [Shelf](../src/shelf.blood) | Deduplication, path relationships, capacity growth and completion mask | Persistent window storage, identity stamps, prompts and Shell operations |
+
+The [shared directory code](../src/directory.blood) uses one Windows find record per active level. The size worker reuses the job's path and no longer allocates a separate heap cursor for every folder. It retains the depth limit of 160 and the on-disk-only flag. Hidden files count toward folder totals even when filtered out of search results.
+
 ## What moved in 0.15.0
 
 | Area | Blood | Remaining native work |
@@ -85,6 +98,7 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.13.0 | 2,336 | 11,876 | 16.4% |
 | 0.14.0 | 2,818 | 11,686 | 19.4% |
 | 0.15.0 | 3,148 | 11,449 | 21.6% |
+| 0.16.0 | 3,547 | 11,167 | 24.1% |
 
 Run [`./scripts/source-lines.ps1`](../scripts/source-lines.ps1) in a Git checkout to repeat the count.
 
@@ -99,6 +113,8 @@ For a separate interactive check, use PowerShell 7.3 or later and run `./scripts
 With an extracted release, run `./scripts/test-content.ps1 -Exe <path-to-Veyndir.exe>` in a fresh PowerShell process. It opens synthetic Word, PowerPoint and Excel files, checks a formula and a shared string, searches nested files with a quoted literal and trailing backslash, verifies the size filter after adding and removing a nested file, and checks that Quick Path ignores a matching filename. After the normal build, run `./scripts/test-storage.cmd` to test the favorites and treemap adapters in an isolated executable. It also checks ZIP creation, browsing, selective extraction and byte equality of a file under a Japanese folder name. The script creates its own directory under `.build` and leaves the fixtures there for inspection.
 
 The storage probe exercises renaming, pane copies, moves, cancellation, recycling and recovery on disposable files. It supplies confirmation replies in the test build and uses a private HDROP block to avoid replacing the user's clipboard. The address tests exercise quotes, environment variables, relative paths and parent navigation.
+
+The same probe forces one entry per page, compares hidden-file settings in both panes, checks cancellation and recursive filters, and injects late results into a real Quick Path list. It measures handles across 50 bounded preview scans. It also checks a known pixel in a WIC-decoded folder cover and checks shelf compaction with a supplied partial completion mask before performing a real copy and undo.
 
 Run `./scripts/test-storage.cmd session` to build an isolated window with its own session location. This checks 3 and 32 tabs, a truncated record, an excessive count, and an explicit destination. Valid sessions must retain their active tab and file hash.
 
