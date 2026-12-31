@@ -64,7 +64,16 @@ Local 0.8.0 build, Windows 11 build 26300, AMD Ryzen AI Max+ 395. The executable
 | 100 | 71.4 ms | 88.5 ms | 5.34 MiB | 24.59 MiB |
 | 2,000 | 115.3 ms | 142.7 ms | 5.49 MiB | 24.75 MiB |
 
-[Raw runs](metrics/windows.csv) · [How to reproduce](metrics/README.md) · [Folder scan data](metrics/scan.csv)
+### Downloadable release
+
+The [v0.8.0 ZIP](https://github.com/kveikstudio/Veyndir/releases/tag/v0.8.0) from [GitHub Actions](https://github.com/kveikstudio/Veyndir/actions/runs/52950909522) was measured separately on the same PC. Five warm runs per folder, same method. The executables have the same size and differ at the binary level. These runs happened at different times under varying load, so timing differences cannot be attributed to the compiler alone.
+
+| Files | Visible | Responding | Private bytes | Working set |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 120.0 ms | 159.1 ms | 5.33 MiB | 24.52 MiB |
+| 2,000 | 185.3 ms | 229.0 ms | 5.47 MiB | 24.67 MiB |
+
+[Release runs](metrics/release-0.8.0.csv) · [Local runs](metrics/windows.csv) · [How to reproduce](metrics/README.md) · [Folder scan data](metrics/scan.csv)
 
 The folder size scanner uses up to two low-priority workers, prioritizes visible items and retires workers after five idle seconds. On a separate 20,000-file fixture, enabling it added about **47 ms of process CPU time** and **0.54 MiB of sampled peak private memory** through initial completion. Actual costs depend on directory depth, storage and filesystem filters. A per-window cache holds complete totals for up to six directories with 128 slots each for at most two minutes. Subtree changes invalidate cached totals. Offline placeholders, links and inaccessible branches may be skipped. Hard links count per entry.
 
@@ -90,3 +99,4 @@ Use Windows x64, PowerShell 7.2+, Visual Studio 2022 Build Tools with MSVC x64 a
 [Blood](https://github.com/anomalyco/blood) handles navigation, tabs, traversal, ranking and filtering in [src](src). [native.c](native.c) and the C headers implement the Windows interface, shell, previews and background I/O. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
 
 Third-party notices for Blood and bgrep ship under `licenses/Blood` and `tools` in the ZIP. No separate reuse license for Veyndir has been granted.
+
