@@ -23,7 +23,6 @@ pub fn toolbar_command(button: u32, searching: i32) -> i32 {
 
 // Use Win32 virtual key codes. Focus 1 is the address field, 2 is the
 // filter. Respect editing shortcuts and suppress repeats only for Space.
-@export("lx_shortcut")
 pub fn shortcut(key: i32, modifiers: i32, focus: i32, repeated: i32, searching: i32, loading: i32) -> i32 {
     let ctrl = (modifiers & 1) != 0
     let shift = (modifiers & 2) != 0

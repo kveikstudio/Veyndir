@@ -3,8 +3,43 @@ namespace veyndir
 // A snapshot is valid only for this command. A drag and Ctrl+D both
 // reread the INI, so an old sidebar cannot decide which slots are free.
 extern service PinStore {
-    fn compare(ctx: u64, slot: i32, index: i32) -> i32 = "lx_pin_compare"
-    fn write(ctx: u64, slot: i32, index: i32, remove: i32) -> i32 = "lx_pin_write"
+    fn read(@ptr section: [u16], @ptr key: [u16], @ptr fallback: [u16], @ptr mut out: [u16], capacity: u32, @ptr file: [u16]) -> u32 = "GetPrivateProfileStringW"
+    fn compare(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
+    fn save(@ptr section: [u16], @ptr key: [u16], @ptr path: [u16], @ptr file: [u16], remove: i32) -> i32 = "lx_pin_save"
+    fn add(@ptr path: [u16]) = "lx_pin_add"
+    fn known(index: i32) = "lx_place_known"
+    fn drives() -> u32 = "GetLogicalDrives"
+    fn drive(@ptr path: [u16]) = "lx_place_drive"
+}
+
+const pin_section: [u16;5] = [79,114,116,101,0]
+
+fn read_pin(file: [u16], slot: u64, mut out: [u16]) -> u32 needs { PinStore } {
+    let key = [48u16+slot.to_u16(),0]
+    PinStore.read(pin_section,key,[0u16],mut out,260,file)
+}
+
+@export("lx_pins_load")
+pub fn pins_load(file: [u16]) {
+    provide { PinStore } {
+        let path = [0u16;260]
+        for slot in 0..10 {
+            if read_pin(file,slot,mut path) != 0 { PinStore.add(path) }
+        }
+    }
+}
+
+@export("lx_places")
+pub fn places() {
+    provide { PinStore } {
+        for i in 0..6 { PinStore.known(i.to_i32()) }
+        let drives = PinStore.drives()
+        for i in 0..26 {
+            if (drives & (1u32 << i.to_u32())) != 0 {
+                PinStore.drive([65u16+i.to_u16(),58,92,0])
+            }
+        }
+    }
 }
 
 // A match takes precedence over a hole anywhere in the profile.
@@ -16,29 +51,51 @@ fn pin_plan(first: i32, found: i32, slots: i32, capacity: i32, toggle: i32) -> i
 }
 
 @export("lx_pins_apply")
-pub fn pins_apply(ctx: u64, count: i32, capacity: i32, toggle: i32,
+pub fn pins_apply(file: [u16], paths: [u16], count: i32, capacity: i32, toggle: i32,
                   mut duplicates: i32, mut overflow: i32, mut last: i32) -> i32 {
-    if count <= 0 || count > 10 { return 0 }
+    if count <= 0 || count > 10 || file.len() == 0 || file[file.len()-1] != 0 { return 0 }
+    if paths.len() < count.to_u64()*260 { return 0 }
     let changed = 0i32
-    provide { PinStore } {
+    provide { PinStore, FileBytes, Directory } {
+        let fd = FileBytes.open(file,0x40000000,0,0,1,128,0)
+        if fd != invalid_find {
+            let written = 0u32
+            let ok = FileBytes.write(fd,[255u8,254],2,mut written,0)
+            let _ = FileBytes.release(fd)
+            if ok == 0 || written != 2 { return 0 }
+        } else {
+            if Directory.error() != 80 { return 0 }
+        }
+        let stored = [0u16;2600]
+        for k in 0..10 {
+            let _ = read_pin(file,k,mut stored[k*260..k*260+260])
+        }
         for i in 0..count.to_u64() {
+            let path = paths[i*260..i*260+260]
+            let n = 0u64
+            while n < 260 && path[n] != 0 { n += 1 }
+            if n == 0 || n == 260 { continue }
             let first = -1i32
             let found = -1i32
             let slots = 0i32
             for k in 0..10 {
-                let state = PinStore.compare(ctx, k.to_i32(), i.to_i32())
-                if state == 0 {
+                if stored[k*260] == 0 {
                     if first < 0 { first = k.to_i32() }
                 } else {
                     slots += 1
-                    if state == 2 { found = k.to_i32(); break }
+                    if PinStore.compare(stored[k*260..],path) == 0 { found = k.to_i32(); break }
                 }
             }
             let plan = pin_plan(first,found,slots,capacity,toggle)
             if plan == -1 { duplicates += 1; continue }
             if plan == -2 { overflow += 1; continue }
             let remove = if plan >= 10 { 1i32 } else { 0i32 }
-            if PinStore.write(ctx, plan % 10, i.to_i32(), remove) == 0 { break }
+            let slot = (plan%10).to_u64()
+            let key = [48u16+slot.to_u16(),0]
+            if PinStore.save(pin_section,key,path,file,remove) == 0 { break }
+            let start = slot*260
+            if remove != 0 { stored[start] = 0 }
+            else { for j in 0..n+1 { stored[start+j] = path[j] } }
             changed += 1
             last = i.to_i32()
         }

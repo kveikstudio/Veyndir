@@ -737,7 +737,6 @@ static void searchTree(void)
         SendMessageW(win,DONE,0,(LPARAM)j);
     }
 }
-extern int lx_shortcut(int key,int modifiers,int focus,int repeated,int searching,int loading);
 extern int lx_toolbar(unsigned button,int searching);
 static void toolsAction(int code);
 int lx_folder_name(int k,WCHAR *path)
@@ -1185,59 +1184,48 @@ static void place(const WCHAR *name, const WCHAR *path)
     placeCount++;
     SendMessageW(side, LB_ADDSTRING, 0, (LPARAM)name);
 }
+extern void lx_places(void);
+extern void lx_pins_load(const WCHAR *,size_t);
+extern int lx_pins_apply(const WCHAR *,size_t,const WCHAR *,size_t,int,int,int,UINT *,UINT *,int *);
+extern int lx_pin_notice(int,int,int,int);
+void lx_place_known(int index)
+{
+    const KNOWNFOLDERID *keys[] = {&FOLDERID_Desktop,  &FOLDERID_Downloads, &FOLDERID_Documents,
+                                   &FOLDERID_Pictures, &FOLDERID_Music,     &FOLDERID_Videos};
+    WCHAR *path = NULL;
+    if (SUCCEEDED(SHGetKnownFolderPath(keys[index], KF_FLAG_DONT_VERIFY, NULL, &path)))
+    {
+        place(UI(276 + index), path);
+        CoTaskMemFree(path);
+    }
+}
+void lx_place_drive(const WCHAR *path)
+{
+    WCHAR label[32];
+    fmt(label, UI(282), path[0]);
+    place(label, path);
+}
+void lx_pin_add(const WCHAR *path)
+{
+    WCHAR label[320];
+    fmt(label, L"★   %s", PathFindFileNameW(path));
+    place(label, path);
+}
 static void pins(void)
 {
     while (placeCount > basePlaces)
         SendMessageW(side, LB_DELETESTRING, --placeCount, 0);
-    for (int i = 0; i < 10; i++)
-    {
-        WCHAR key[8], path[MAX_PATH], label[320];
-        fmt(key, L"%d", i);
-        if (GetPrivateProfileStringW(L"Orte", key, L"", path, MAX_PATH, pinFile))
-        {
-            fmt(label, L"★   %s", PathFindFileNameW(path));
-            place(label, path);
-        }
-    }
+    lx_pins_load(pinFile, wcslen(pinFile)+1);
 }
-typedef struct {
-    WCHAR stored[10][MAX_PATH];
-    const WCHAR (*paths)[MAX_PATH]; // NULL selects the current directory
-} PinStore;
-extern int lx_pins_apply(PinStore *,int,int,int,UINT *,UINT *,int *);
-extern int lx_pin_notice(int,int,int,int);
-int lx_pin_compare(PinStore *s,int slot,int i)
+int lx_pin_save(const WCHAR *section,const WCHAR *key,const WCHAR *path,const WCHAR *file,int remove)
 {
-    if(!*s->stored[slot]) return 0;
-    return lstrcmpiW(s->stored[slot],s->paths?s->paths[i]:cwd)?1:2;
-}
-int lx_pin_write(PinStore *s,int slot,int i,int remove)
-{
-    WCHAR key[8];
-    fmt(key,L"%d",slot);
-    const WCHAR *path=remove?NULL:s->paths?s->paths[i]:cwd;
-    if(!WritePrivateProfileStringW(L"Orte",key,path,pinFile)) return 0;
-    if(path) cp(s->stored[slot],path);
-    return 1;
+    return WritePrivateProfileStringW(section,key,remove ? NULL : path,file);
 }
 static int applyPins(const WCHAR (*paths)[MAX_PATH],int n,UINT *duplicates,UINT *overflow,int *last)
 {
-    if(!*pinFile || !n) return 0;
-    HANDLE fd=CreateFileW(pinFile,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
-    if(fd!=INVALID_HANDLE_VALUE){
-        WORD bom=0xfeff;
-        DWORD written;
-        BOOL ok=WriteFile(fd,&bom,sizeof bom,&written,NULL);
-        CloseHandle(fd);
-        if(!ok || written!=sizeof bom) return 0;
-    }
-    PinStore store={.paths=paths};
-    for(int i=0;i<10;i++){
-        WCHAR key[8];
-        fmt(key,L"%d",i);
-        GetPrivateProfileStringW(L"Orte",key,L"",store.stored[i],MAX_PATH,pinFile);
-    }
-    return lx_pins_apply(&store,n,(int)ARRAYSIZE(places)-basePlaces,!paths,duplicates,overflow,last);
+    if(!*pinFile || n <= 0 || n > 10 || (!paths && n != 1)) return 0;
+    return lx_pins_apply(pinFile,wcslen(pinFile)+1,paths ? paths[0] : cwd,(size_t)n*MAX_PATH,
+                         n,(int)ARRAYSIZE(places)-basePlaces,!paths,duplicates,overflow,last);
 }
 static void togglePin(void)
 {
@@ -1253,26 +1241,7 @@ static void loadPlaces(void)
 {
     if(basePlaces) return;
     SendMessageW(side,WM_SETREDRAW,FALSE,0);
-    const KNOWNFOLDERID *keys[] = {&FOLDERID_Desktop,  &FOLDERID_Downloads, &FOLDERID_Documents,
-                                   &FOLDERID_Pictures, &FOLDERID_Music,     &FOLDERID_Videos};
-    WCHAR *titles[] = {UI(276), UI(277), UI(278), UI(279), UI(280), UI(281)};
-    for (int i = 0; i < 6; i++)
-    {
-        WCHAR *p = NULL;
-        if (SUCCEEDED(SHGetKnownFolderPath(keys[i], KF_FLAG_DONT_VERIFY, NULL, &p)))
-        {
-            place(titles[i], p);
-            CoTaskMemFree(p);
-        }
-    }
-    DWORD drives = GetLogicalDrives();
-    for (int i = 0; i < 26; i++)
-        if (drives & (1u << i))
-        {
-            WCHAR path[] = {L'A' + i, ':', '\\', 0}, label[32];
-            fmt(label, UI(282), 'A' + i);
-            place(label, path);
-        }
+    lx_places();
     basePlaces = placeCount;
     if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, pinFile)) &&
         PathAppendW(pinFile, L"Veyndir-Orte.ini"))
@@ -1372,95 +1341,82 @@ int lx_start(void)
     SetTimer(win, 1, 250, NULL);
     return vDesktop?3:1;
 }
-int lx_event(void)
+// The Blood message pump borrows each MSG until DispatchMessageW returns.
+_Static_assert(sizeof(MSG) == 48 && offsetof(MSG, message) == 8 &&
+               offsetof(MSG, wParam) == 16 && offsetof(MSG, lParam) == 24 &&
+               offsetof(MSG, pt) == 36, "MSG layout for Windows x64");
+
+void lx_event_start(void) { if (bench) diagnostics(); }
+int lx_event_filter(MSG *m)
 {
-    if (bench)
-        diagnostics();
-    MSG m;
-    while (GetMessageW(&m, NULL, 0, 0) > 0)
+    if (m->message == WM_MOUSEMOVE) ensureTips(m->hwnd);
+    if (qp && qKey(m)) return 1;
+    if (previewWindow && previewKey(m)) return 1;
+    return !previewWindow && !qp && dualKey(m);
+}
+int lx_event_middle(MSG *m, int *index)
+{
+    if (m->hwnd == tabs)
     {
-        if (m.message == WM_MOUSEMOVE) ensureTips(m.hwnd);
-        if (qp && qKey(&m))
-            continue;
-        if (previewWindow && previewKey(&m))
-            continue;
-        if (!previewWindow && !qp && dualKey(&m)) continue;
-        if (m.message == WM_MBUTTONUP && m.hwnd == tabs)
-        {
-            TCHITTESTINFO hit = {.pt = m.pt};
-            ScreenToClient(tabs, &hit.pt);
-            int idx = TabCtrl_HitTest(tabs, &hit);
-            if (idx >= 0)
-            {
-                post(21);
-                return 1000 + idx;
-            }
-            continue;
-        }
-        if (m.message == WM_MBUTTONUP && m.hwnd == list)
-        {
-            LVHITTESTINFO hit = {.pt = m.pt};
-            ScreenToClient(list, &hit.pt);
-            int idx = ListView_HitTest(list, &hit);
-            if (idx >= 0 && idx < visible && (view[idx]->attr & DIR))
-            {
-                ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
-                ListView_SetItemState(list, idx, LVIS_SELECTED, LVIS_SELECTED);
-                return 22;
-            }
-            continue;
-        }
-        if (m.message == WM_KEYDOWN && m.wParam == VK_F6 && GetFocus() == list)
-            ShowWindow(pathBar, SW_HIDE);
-        if (m.message == CMD)
-            return (int)m.wParam;
-        if (m.message == WM_MOUSEWHEEL && gallery && (thumbFlags & 32) &&
-            (GET_KEYSTATE_WPARAM(m.wParam) & MK_CONTROL) && (m.hwnd == list || m.hwnd == win))
-        {
-            static int remainder;
-            remainder += GET_WHEEL_DELTA_WPARAM(m.wParam) * 10;
-            galleryZoom(galZoom + remainder / WHEEL_DELTA);
-            remainder %= WHEEL_DELTA;
-            continue;
-        }
-        if (m.message == WM_XBUTTONUP)
-            return GET_XBUTTON_WPARAM(m.wParam) == XBUTTON1 ? 1 : 2;
-        if ((m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) && !ListView_GetEditControl(list))
-        {
-            int mods = (GetKeyState(VK_CONTROL)<0) | ((GetKeyState(VK_SHIFT)<0)<<1) |
-                       ((GetKeyState(VK_MENU)<0)<<2);
-            int focus = m.hwnd==addr ? 1 : m.hwnd==filter ? 2 : 0;
-            int action = lx_shortcut((int)m.wParam,mods,focus,!!(m.lParam & (1L<<30)),searchMode,loading);
-            if(action > 0) return action;
-            // Negative actions affect only native focus, selection or status.
-            switch(action)
-            {
-            case -1: continue;
-            case -2: focusEdit(addr); continue;
-            case -3: focusEdit(filter); continue;
-            case -4: SetFocus(list); continue;
-            case -5:
-                SetWindowTextW(filter, L"");
-                SetWindowTextW(addr, cwd);
-                SetFocus(list);
-                continue;
-            case -6:
-                SetFocus(list);
-                if (visible)
-                    ListView_SetItemState(list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
-                continue;
-            case -7: focusEdit(m.hwnd); continue;
-            case -8: ListView_SetItemState(list,-1,LVIS_SELECTED,LVIS_SELECTED); continue;
-            case -9: SetWindowTextW(status,UI(295)); continue;
-            }
-        }
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
+        TCHITTESTINFO hit = {.pt = m->pt};
+        ScreenToClient(tabs, &hit.pt);
+        *index = TabCtrl_HitTest(tabs, &hit);
+        return 1;
     }
+    if (m->hwnd != list) return 0;
+    LVHITTESTINFO hit = {.pt = m->pt};
+    ScreenToClient(list, &hit.pt);
+    int idx = ListView_HitTest(list, &hit);
+    *index = idx >= 0 && idx < visible && (view[idx]->attr & DIR) ? idx : -1;
+    return 2;
+}
+void lx_event_select(int idx)
+{
+    ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
+    ListView_SetItemState(list, idx, LVIS_SELECTED, LVIS_SELECTED);
+}
+void lx_event_close(void) { post(21); }
+int lx_event_zoom(HWND window)
+{
+    return gallery && (thumbFlags & 32) && (window == list || window == win) ? galZoom : 0;
+}
+void lx_event_scale(int zoom) { galleryZoom(zoom); }
+int lx_event_focus(HWND window, int key, int *searching, int *busy)
+{
+    if (key == VK_F6 && GetFocus() == list) ShowWindow(pathBar, SW_HIDE);
+    if (ListView_GetEditControl(list)) return -1;
+    *searching = searchMode;
+    *busy = loading;
+    return window == addr ? 1 : window == filter ? 2 : 0;
+}
+void lx_event_control(int action, HWND window)
+{
+    switch(action)
+    {
+    case -1: break;
+    case -2: focusEdit(addr); break;
+    case -3: focusEdit(filter); break;
+    case -4: SetFocus(list); break;
+    case -5:
+        SetWindowTextW(filter, L"");
+        SetWindowTextW(addr, cwd);
+        SetFocus(list);
+        break;
+    case -6:
+        SetFocus(list);
+        if (visible)
+            ListView_SetItemState(list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+        break;
+    case -7: focusEdit(window); break;
+    case -8: ListView_SetItemState(list,-1,LVIS_SELECTED,LVIS_SELECTED); break;
+    case -9: SetWindowTextW(status,UI(295)); break;
+    }
+}
+void lx_event_stop(void)
+{
     stopListing();
     resetJobs();
     rxFilter(L"");
-    return 0;
 }
 
 #ifdef VEYNDIR_SHOTS

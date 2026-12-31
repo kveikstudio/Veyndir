@@ -3,7 +3,6 @@ namespace veyndir
 // All paths stay UTF-16, including when moved between history and tabs.
 extern service Ui {
     fn start() -> i32 = "lx_start"
-    fn event() -> i32 = "lx_event"
     fn seed(action: i32, mut out: [u16]) -> i32 = "lx_seed"
     fn openFile(@ptr path: [u16]) = "lx_open_file"
     fn address() -> u64 = "lx_address"
@@ -105,7 +104,7 @@ fn navigate(mut t: Tab, code: i32, flags: i32) needs { Ui } {
     t.path = next
 }
 
-fn run() -> u8 needs { Ui } {
+fn run() -> u8 needs { Ui, Events } {
     let mode = Ui.start()
     if mode == 0 { return 1 }
     if mode == 2 { return 0 }
@@ -130,8 +129,9 @@ fn run() -> u8 needs { Ui } {
     if tabs[index].tiles { Ui.showGallery(1) }
     let col: i32 = 0
     let desc: i32 = 0
+    let wheel = 0i32
     while true {
-        let code = Ui.event()
+        let code = event_loop(mut wheel)
         if code <= 0 { break }
         let last = index
         if code == 20 || code == 22 || code == 26 || code == 28 {
@@ -180,4 +180,4 @@ fn run() -> u8 needs { Ui } {
     0
 }
 
-pub fn main() -> u8 { provide { Ui } { run() } }
+pub fn main() -> u8 { provide { Ui, Events } { run() } }

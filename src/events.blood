@@ -1,0 +1,109 @@
+namespace veyndir
+
+// Windows x64 MSG, including padding. The native adapter checks the SDK layout.
+@repr(C)
+struct WindowMessage {
+    window: u64 = 0
+    code: u32 = 0
+    padding: u32 = 0
+    word: u64 = 0
+    detail: u64 = 0
+    time: u32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    reserved: u32 = 0
+}
+
+extern service Events {
+    fn start() = "lx_event_start"
+    fn next(mut msg: WindowMessage, window: u64, first: u32, last: u32) -> i32 = "GetMessageW"
+    fn filter(mut msg: WindowMessage) -> i32 = "lx_event_filter"
+    fn translate(mut msg: WindowMessage) -> i32 = "TranslateMessage"
+    fn dispatch(mut msg: WindowMessage) -> i64 = "DispatchMessageW"
+    fn middle(mut msg: WindowMessage, mut index: i32) -> i32 = "lx_event_middle"
+    fn selectRow(index: i32) = "lx_event_select"
+    fn closeTab() = "lx_event_close"
+    fn zoom(window: u64) -> i32 = "lx_event_zoom"
+    fn scale(value: i32) = "lx_event_scale"
+    fn keyState(key: i32) -> i16 = "GetKeyState"
+    fn focus(window: u64, key: i32, mut searching: i32, mut busy: i32) -> i32 = "lx_event_focus"
+    fn control(action: i32, window: u64) = "lx_event_control"
+    fn stop() = "lx_event_stop"
+}
+
+fn wheel_step(word: u64, mut remainder: i32) -> i32 {
+    let ticks = ((word >> 16) & 65535).to_i32()
+    if ticks >= 32768 { ticks -= 65536 }
+    let amount = remainder + ticks*10
+    remainder = amount%120
+    amount/120
+}
+
+fn event_modifiers() -> i32 needs { Events } {
+    let mods = 0i32
+    if Events.keyState(17) < 0 { mods += 1 }
+    if Events.keyState(16) < 0 { mods += 2 }
+    if Events.keyState(18) < 0 { mods += 4 }
+    mods
+}
+
+fn event_loop(mut remainder: i32) -> i32 needs { Events } {
+    Events.start()
+    let msg = WindowMessage {}
+    while Events.next(mut msg,0,0,0) > 0 {
+        if Events.filter(mut msg) != 0 { continue }
+        if msg.code == 0x208 { // WM_MBUTTONUP
+            let index = -1i32
+            let pane = Events.middle(mut msg,mut index)
+            if pane != 0 {
+                if index < 0 { continue }
+                if pane == 1 {
+                    Events.closeTab()
+                    return 1000+index
+                }
+                Events.selectRow(index)
+                return 22
+            }
+        }
+        if msg.code == 0x8001 { return msg.word.to_i32() }
+        if msg.code == 0x20a && (msg.word & 8) != 0 {
+            let zoom = Events.zoom(msg.window)
+            if zoom > 0 {
+                let step = wheel_step(msg.word,mut remainder)
+                Events.scale(zoom+step)
+                continue
+            }
+        }
+        if msg.code == 0x20c { return if ((msg.word >> 16) & 65535) == 1 { 1 } else { 2 } }
+        if msg.code == 0x100 || msg.code == 0x104 {
+            let searching = 0i32
+            let busy = 0i32
+            let key = msg.word.to_i32()
+            let focus = Events.focus(msg.window,if msg.code == 0x100 { key } else { 0 },mut searching,mut busy)
+            if focus >= 0 {
+                let repeated = ((msg.detail >> 30) & 1).to_i32()
+                let action = shortcut(key,event_modifiers(),focus,repeated,searching,busy)
+                if action > 0 { return action }
+                if action < 0 {
+                    if action != -1 { Events.control(action,msg.window) }
+                    continue
+                }
+            }
+        }
+        let _ = Events.translate(mut msg)
+        let _ = Events.dispatch(mut msg)
+    }
+    Events.stop()
+    0
+}
+
+test "high resolution wheel deltas accumulate with signed direction" {
+    let rest = 0i32
+    assert wheel_step(0x00060008,mut rest) == 0 && rest == 60
+    assert wheel_step(0x00060008,mut rest) == 1 && rest == 0
+    assert wheel_step(0xff880008,mut rest) == -10 && rest == 0
+    assert wheel_step(0xfffa0008,mut rest) == 0 && rest == -60
+    assert wheel_step(0x00780008,mut rest) == 9 && rest == 60
+    assert shortcut(80,1,0,0,0,0) == 70
+    assert shortcut(71,1,0,0,0,0) == 50
+}

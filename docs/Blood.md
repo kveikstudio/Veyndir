@@ -2,6 +2,19 @@
 
 Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
 
+## Development since 0.17.0
+
+| Area | Blood | Remaining native work |
+| --- | --- | --- |
+| [Message pump](../src/events.blood) | Win32 message retrieval and dispatch, shortcut routing, mouse navigation, wheel accumulation and tab commands | Control hit testing, focus, modal preview and Quick Path filters, window procedures |
+| [Sidebar](../src/favorites.blood) | Drive enumeration, favorite profile reads, Unicode initialization, slot updates, duplicate and capacity checks | Known-folder identifiers, labels, list controls, profile writes and OLE drop target |
+| [Office containers](../src/office_stream.blood) | ZIP traversal, byte budgets, member selection, short reads and [part order](../src/office.blood) | libarchive, buffer ownership and XmlLite |
+| [Office output](../src/office_output.blood) | Text limits, row and cell assembly, shared strings, cached values, split formulas and UTF-16 boundaries | XML attributes, localized labels and display |
+
+The Office reader accepts up to 4,096 ZIP headers and 128 numbered pages. It limits allocations for member data to 6 MiB per part and 16 MiB in total. These figures exclude XML parser memory and the text output buffers. Excel shared-string storage scales with the XML member size, up to 524,288 UTF-16 units and 16,384 offsets. Parsed part buffers are released before the next part is processed.
+
+The Windows tests post F7, Space with and without the repeat bit, and both navigation mouse buttons to the application queue. The isolated storage test reloads Unicode favorites, checks a prohibited DTD, malformed XML, a large ZIP member and the output limit. The content test checks slide relationships and Excel shared strings, cached results and formulas split across XML nodes.
+
 ## What moved in 0.17.0
 
 | Area | Blood | Remaining native work |
@@ -113,6 +126,7 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.15.0 | 3,148 | 11,449 | 21.6% |
 | 0.16.0 | 3,547 | 11,167 | 24.1% |
 | 0.17.0 | 4,030 | 10,805 | 27.2% |
+| Development | 4,323 | 10,762 | 28.7% |
 
 Run [`./scripts/source-lines.ps1`](../scripts/source-lines.ps1) in a Git checkout to repeat the count.
 

@@ -7,6 +7,12 @@ Package {
  ffi: Ffi {
  symbols: [
   "lx_*",
+  "GetLogicalDrives",
+  "GetPrivateProfileStringW",
+  "GetMessageW",
+  "TranslateMessage",
+  "DispatchMessageW",
+  "GetKeyState",
   "GetFullPathNameW",
   "PathIsRelativeW",
   "PathRemoveFileSpecW",

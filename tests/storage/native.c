@@ -138,6 +138,18 @@ static int storageTest(void)
     WCHAR value[MAX_PATH];
     GetPrivateProfileStringW(L"Orte",L"3",L"",value,MAX_PATH,pinFile);
     MUST(!wcscmp(value,L"C:\\Other"));
+    MUST(applyPins(NULL,1,&duplicates,&overflow,&last)==0 && overflow==2);
+    cp(cwd,L"C:\\Other");
+    MUST(applyPins(NULL,1,&duplicates,&overflow,&last)==1);
+    cp(cwd,L"C:\\\u65e5\u672c\\\u00dcbersicht");
+    MUST(applyPins(NULL,1,&duplicates,&overflow,&last)==1);
+    MUST(!placeCount && !basePlaces);
+    pins();
+    MUST(placeCount==10 && !wcscmp(places[3],cwd));
+    MUST(applyPins(NULL,1,&duplicates,&overflow,&last)==1);
+    pins();
+    MUST(placeCount==9 && !wcscmp(places[3],L"C:\\demo4"));
+    placeCount=0;
     Row demo[13]={0};Row *ptr[13];
     for(int i=0;i<13;i++){demo[i].bytes=i+1;ptr[i]=&demo[i];}
     demo[0].state=1;demo[1].state=2;
@@ -156,7 +168,7 @@ static int storageTest(void)
     MUST(area==1600*900);
     rows=NULL;
     count=0;
-    puts("PASS favorite slots, duplicates, limits and treemap coverage");
+    puts("PASS favorite slots, duplicates, limits, Unicode sidebar reload, removal and treemap coverage");
     return 0;
 }
 

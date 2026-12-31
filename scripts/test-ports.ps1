@@ -78,14 +78,17 @@ try{
     'PASS filters and reset'
     # The third file is largest. Pressing Down chooses the second-largest
     # file in the treemap, which is b.txt at index 4 in the sorted view.
-    Send-ProbeMessage $main 32769 82
+    Send-ProbeMessage $list 256 118 # F7 through the message pump
     $chart=Wait-ProbeWindow VeyndirUsage
     Send-ProbeMessage $chart 256 40
     Send-ProbeMessage $chart 256 13
     $selected=[PortProbe]::SendMessageW($list,0x100C,-1,2)
     if($selected -ne 4){throw "Unexpected treemap selection $selected"}
     'PASS treemap ranking and navigation'
-    Send-ProbeMessage $main 32769 51
+    if(![PortProbe]::PostMessageW($list,256,32,0x40000001)){throw 'Cannot post repeated Space'}
+    Start-Sleep -Milliseconds 180
+    if([PortProbe]::Find($p.Id,'VeyndirQuickLook') -ne [IntPtr]::Zero){throw 'Repeated Space opened a preview'}
+    Send-ProbeMessage $list 256 32
     $preview=Wait-ProbeWindow VeyndirQuickLook
     for($i=0;$i -lt 50;$i++){
         $text=[PortProbe]::GetDlgItem($preview,0)
@@ -149,10 +152,14 @@ try{
         if(![PortProbe]::SetWindowTextW($address,$path)){throw 'Address edit failed'}
         Send-ProbeMessage $address 256 13
         Confirm-Count $main 14 0
+        Send-ProbeMessage $list 0x020C 0x10000 # XBUTTON1 back
+        Confirm-Count $main 14 8
+        Send-ProbeMessage $list 0x020C 0x20000 # XBUTTON2 forward
+        Confirm-Count $main 14 0
         Send-ProbeMessage $main 32769 3
         Confirm-Count $main 14 8
     }
-    'PASS relative paths, environment expansion, quotes and parent'
+    'PASS relative paths, environment expansion, quotes and parent, mouse back and forward'
     Send-ProbeMessage $main 16 0
     if(!$p.WaitForExit(4000) -or $p.ExitCode){throw 'Unclean exit'}
 }finally{
