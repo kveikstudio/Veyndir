@@ -101,6 +101,87 @@ static BYTE *videoFrame(IMFSample *sample, UINT w, UINT h, LONG stride, RECT cro
     IMFMediaBuffer_Release(buffer);
     return frame;
 }
+typedef struct {
+    VeyndirVideo *v;
+    IMFSourceReader *reader;
+    IMFSample *sample;
+    UINT w,h;
+    LONG stride;
+    RECT crop;
+    BYTE *frame;
+    int width,height;
+} VideoReader;
+typedef struct { LONGLONG position,seek; int playing,quit; } VideoState;
+_Static_assert(sizeof(VideoState)==24,"Blood video snapshot");
+extern int lx_video_play(VideoReader *,HANDLE);
+extern void lx_video_control(LONGLONG,LONGLONG,int,int,int,LONGLONG *,int *);
+void lx_video_state(VideoReader *r,VideoState *state)
+{
+    VeyndirVideo *v=r->v;
+    AcquireSRWLockExclusive(&v->lock);
+    *state=(VideoState){v->position,v->seek,v->playing,v->quit};
+    if(v->seek>=0){v->seek=-1;v->ended=0;}
+    ReleaseSRWLockExclusive(&v->lock);
+}
+int lx_video_seek(VideoReader *r,LONGLONG target)
+{
+    PROPVARIANT at={.vt=VT_I8};
+    at.hVal.QuadPart=target;
+    static const GUID format={0};
+    return SUCCEEDED(IMFSourceReader_SetCurrentPosition(r->reader,&format,&at));
+}
+void lx_video_drop(VideoReader *r)
+{
+    if(r->sample)IMFSample_Release(r->sample);
+    r->sample=NULL;
+}
+int lx_video_read(VideoReader *r,LONGLONG *stamp)
+{
+    DWORD flags=0;
+    HRESULT hr=IMFSourceReader_ReadSample(r->reader,MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+        0,NULL,&flags,stamp,&r->sample);
+    if(FAILED(hr) || (flags&MF_SOURCE_READERF_ERROR) ||
+        ((flags&MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) &&
+         !videoFormat(r->reader,&r->w,&r->h,&r->stride,&r->crop))){
+        lx_video_drop(r);
+        return 0;
+    }
+    if(flags&MF_SOURCE_READERF_ENDOFSTREAM){lx_video_drop(r);return 1;}
+    return r->sample?3:2;
+}
+int lx_video_decode(VideoReader *r)
+{
+    r->frame=videoFrame(r->sample,r->w,r->h,r->stride,r->crop,&r->width,&r->height);
+    lx_video_drop(r);
+    return r->frame!=NULL;
+}
+int lx_video_present(VideoReader *r,LONGLONG stamp,int force)
+{
+    VeyndirVideo *v=r->v;
+    AcquireSRWLockExclusive(&v->lock);
+    int publish=!v->quit && v->seek<0 && (force || v->playing);
+    if(publish){
+        free(v->data);
+        v->data=r->frame;
+        v->width=r->width;
+        v->height=r->height;
+        v->position=stamp;
+        videoChanged(v);
+    }
+    ReleaseSRWLockExclusive(&v->lock);
+    if(!publish)free(r->frame);
+    r->frame=NULL;
+    return publish;
+}
+int lx_video_ended(VideoReader *r)
+{
+    VeyndirVideo *v=r->v;
+    AcquireSRWLockExclusive(&v->lock);
+    int ready=v->data!=NULL || v->seek>=0;
+    if(v->seek<0){v->playing=0;v->ended=1;videoChanged(v);}
+    ReleaseSRWLockExclusive(&v->lock);
+    return ready;
+}
 static DWORD WINAPI videoWorker(void *param)
 {
     VeyndirVideo *v = param;
@@ -155,112 +236,8 @@ static DWORD WINAPI videoWorker(void *param)
         ReleaseSRWLockExclusive(&v->lock);
     }
     PropVariantClear(&pv);
-    LONGLONG target = 0, origin = -1;
-    ULONGLONG clock = 0;
-    BOOL need = TRUE;
-    int skips = 0;
-    for (;;)
-    {
-        AcquireSRWLockShared(&v->lock);
-        int quit = v->quit, playing = v->playing;
-        LONGLONG seek = v->seek, position = v->position;
-        ReleaseSRWLockShared(&v->lock);
-        if (quit)
-        {
-            failed = FALSE;
-            break;
-        }
-        if (seek >= 0)
-        {
-            AcquireSRWLockExclusive(&v->lock);
-            target = v->seek;
-            v->seek = -1;
-            v->ended = 0;
-            ReleaseSRWLockExclusive(&v->lock);
-            PROPVARIANT at = {.vt = VT_I8};
-            at.hVal.QuadPart = target;
-            static const GUID timeFormat = {0};
-            if (FAILED(IMFSourceReader_SetCurrentPosition(reader, &timeFormat, &at)))
-                target = 0;
-            need = TRUE;
-            origin = -1;
-            skips = 0;
-        }
-        if (!playing && !need)
-        {
-            origin = -1;
-            WaitForSingleObject(v->wake, INFINITE);
-            continue;
-        }
-        if (playing && origin < 0)
-        {
-            origin = need ? target : position;
-            clock = GetTickCount64();
-        }
-        DWORD flags = 0;
-        LONGLONG stamp = 0;
-        IMFSample *sample = NULL;
-        HRESULT hr = IMFSourceReader_ReadSample(reader, stream, 0, NULL, &flags, &stamp, &sample);
-        if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR) ||
-            ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) && !videoFormat(reader, &w, &h, &stride, &crop)))
-        {
-            if (sample)
-                IMFSample_Release(sample);
-            break;
-        }
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
-        {
-            if (sample)
-                IMFSample_Release(sample);
-            if (!v->data)
-                break;
-            AcquireSRWLockExclusive(&v->lock);
-            v->playing = 0;
-            v->ended = 1;
-            videoChanged(v);
-            ReleaseSRWLockExclusive(&v->lock);
-            need = FALSE;
-            continue;
-        }
-        if (!sample)
-        {
-            if (++skips > 512)
-                break;
-            continue;
-        }
-        if (stamp < target - 330000 && ++skips < 240)
-        {
-            IMFSample_Release(sample);
-            continue;
-        }
-        int outW = 0, outH = 0;
-        BYTE *data = videoFrame(sample, w, h, stride, crop, &outW, &outH);
-        IMFSample_Release(sample);
-        if (!data)
-            break;
-        if (playing && !need && stamp > origin)
-        {
-            LONGLONG wait = (stamp - origin) / 10000 - (LONGLONG)(GetTickCount64() - clock);
-            if (wait > 0)
-                WaitForSingleObject(v->wake, (DWORD)min(wait, 1000));
-        }
-        AcquireSRWLockExclusive(&v->lock);
-        if (!v->quit && v->seek < 0 && (need || v->playing))
-        {
-            free(v->data);
-            v->data = data;
-            data = NULL;
-            v->width = outW;
-            v->height = outH;
-            v->position = max(0, stamp);
-            need = FALSE;
-            skips = 0;
-            target = 0;
-            videoChanged(v);
-        }
-        ReleaseSRWLockExclusive(&v->lock);
-        free(data);
-    }
+    VideoReader session={.v=v,.reader=reader,.w=w,.h=h,.stride=stride,.crop=crop};
+    failed=!lx_video_play(&session,v->wake);
 done:
     if (failed)
     {
@@ -293,20 +270,7 @@ static void videoControl(VeyndirVideo *v, int delta, int permille)
     AcquireSRWLockExclusive(&v->lock);
     if (!v->error)
     {
-        if (delta || permille >= 0)
-        {
-            if (v->duration > 0)
-            {
-                LONGLONG to = delta ? v->position + delta * 10000000LL : v->duration * permille / 1000;
-                v->seek = max(0, min(to, v->duration - 500000));
-            }
-        }
-        else
-        {
-            if (v->ended)
-                v->seek = 0;
-            v->playing = !v->playing;
-        }
+        lx_video_control(v->duration,v->position,v->ended,delta,permille,&v->seek,&v->playing);
         SetEvent(v->wake);
     }
     ReleaseSRWLockExclusive(&v->lock);

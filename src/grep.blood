@@ -46,40 +46,27 @@ pub fn grep_quote(text: [u16], mut out: [u16]) -> i32 {
 // Windows owns FIND_DATA and the process handles. Each open call yields
 // an opaque cursor closed on every exit path, including cancellation.
 extern service GrepIO {
-    fn open(ctx: u64, prefix: i32, @ptr mut storage: [u64]) -> i32 = "lx_grep_open"
-    fn next(ctx: u64, @ptr mut cursor: [u64], mut length: i32, mut size: u64) -> i32 = "lx_grep_next"
-    fn close(@ptr mut cursor: [u64]) = "lx_grep_close"
+    fn error(ctx: u64) = "lx_grep_error"
     fn skip(ctx: u64) = "lx_grep_skip"
     fn done(ctx: u64) -> i32 = "lx_grep_done"
     fn batch(ctx: u64) = "lx_grep_batch"
     fn position(ctx: u64) -> i32 = "lx_grep_position"
-    fn add(ctx: u64, length: i32) = "lx_grep_add"
+    fn add(ctx: u64, @ptr path: [u16], length: i32) = "lx_grep_add"
 }
 
-fn grep_walk(ctx: u64, prefix: i32, depth: i32) needs { GrepIO } {
-    if prefix < 1 || prefix > 32768-265 || depth >= 128 { GrepIO.skip(ctx); return }
-    let storage = [0u64; 82]
-    let cursor = GrepIO.open(ctx,prefix,mut storage)
-    if cursor == 0 { return }
-    while GrepIO.done(ctx) == 0 {
-        let length = 0i32
-        let size = 0u64
-        let kind = GrepIO.next(ctx,mut storage,mut length,mut size)
-        if kind == 0 { break }
-        if kind == 3 || (kind == 1 && size > 67108864) { GrepIO.skip(ctx); continue }
-        if kind == 2 { grep_walk(ctx,length,depth+1); continue }
-        if GrepIO.position(ctx)+length+4 >= 32768 { GrepIO.batch(ctx) }
-        if GrepIO.done(ctx) != 0 { break }
-        if GrepIO.position(ctx)+length+4 >= 32768 { GrepIO.skip(ctx); continue }
-        GrepIO.add(ctx,length)
-    }
-    GrepIO.close(mut storage)
+fn grep_file(ctx: u64, path: [u16], length: i32) needs { GrepIO } {
+    if GrepIO.position(ctx)+length+4 >= 32768 { GrepIO.batch(ctx) }
+    if GrepIO.done(ctx) != 0 { return }
+    if GrepIO.position(ctx)+length+4 >= 32768 { GrepIO.skip(ctx); return }
+    GrepIO.add(ctx,path,length)
 }
 
 @export("lx_grep_search")
-pub fn grep_search(ctx: u64, length: i32) {
-    provide { GrepIO } {
-        grep_walk(ctx,length,0)
+pub fn grep_search(ctx: u64, mut path: [u16]) {
+    provide { GrepIO, DuplicateFiles, Directory, DirectoryPage } {
+        let budget = CandidateBudget {}
+        let n = path_length(path)
+        scan_local(ctx,mut path,n,0,false,mut budget)
         GrepIO.batch(ctx)
     }
 }

@@ -26,6 +26,19 @@ fn find_leaf(data: [u16]) -> u64 {
     n
 }
 
+// On-disk-only walks use the provider's metadata only for reparse points.
+// Never silently retry a failed scan without the on-disk-only flag.
+const disk_only: u32 = 4
+const no_more_files: u32 = 18
+const missing_file: u32 = 2
+
+fn disk_kind(data: [u16], search: i32) -> i32 needs { DirectoryPage } {
+    let attr = find_attributes(data)
+    let tag = data[18].to_u32() | (data[19].to_u32() << 16)
+    let cloud = if (attr & 1024) != 0 { DirectoryPage.cloud(data) } else { 0 }
+    walk_kind(attr,tag,cloud,search)
+}
+
 test "Windows directory fields keep high attribute bits and ignore dot entries" {
     let data = [0u16;296]
     data[0] = 16

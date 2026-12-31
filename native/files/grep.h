@@ -12,7 +12,7 @@ typedef struct {
 } Grep;
 extern int lx_grep_line(WCHAR *,size_t);
 extern int lx_grep_quote(const WCHAR *,size_t,WCHAR *,size_t);
-extern void lx_grep_search(Grep *,int);
+extern void lx_grep_search(Grep *,WCHAR *,size_t);
 static void grepLine(Grep *g)
 {
     if(g->hits>=500 || !g->used) return;
@@ -82,36 +82,12 @@ end:
     if(result>1) InterlockedIncrement(&g->errors);
     if(!pi.hProcess) InterlockedExchange(&g->stop,1);
 }
-typedef struct { HANDLE h; WIN32_FIND_DATAW data; int len,first; } GrepCursor;
-_Static_assert(sizeof(GrepCursor)<=82*sizeof(U),"Blood cursor storage");
-int lx_grep_open(Grep *g,int len,GrepCursor *c)
-{
-    if(g->path[len-1]!='\\')g->path[len++]='\\';
-    wcscpy(g->path+len,L"*");
-    c->len=len;
-    c->first=1;
-    c->h=cloudFindFirst(g->path,&c->data,0);
-    if(c->h!=INVALID_HANDLE_VALUE)return 1;
-    if(GetLastError()!=ERROR_FILE_NOT_FOUND)InterlockedIncrement(&g->errors);
-    return 0;
-}
-int lx_grep_next(Grep *g,GrepCursor *c,int *length,U *size)
-{
-    do{
-        if(!c->first && !FindNextFileW(c->h,&c->data))return 0;
-        c->first=0;
-    }while(dots(c->data.cFileName));
-    wcscpy(g->path+c->len,c->data.cFileName);
-    *length=c->len+(int)wcslen(c->data.cFileName);
-    *size=bytes(&c->data);
-    return cloudWalkKind(&c->data,0);
-}
-void lx_grep_close(GrepCursor *c){FindClose(c->h);}
+void lx_grep_error(Grep *g){InterlockedIncrement(&g->errors);}
 void lx_grep_skip(Grep *g){InterlockedIncrement(&g->skipped);}
 int lx_grep_position(Grep *g){return g->pos;}
-void lx_grep_add(Grep *g,int len)
+void lx_grep_add(Grep *g,const WCHAR *path,int len)
 {
-    StringCchPrintfW(g->args+g->pos,N-g->pos,L" \"%s\"",g->path);
+    StringCchPrintfW(g->args+g->pos,N-g->pos,L" \"%s\"",path);
     g->pos+=len+3;
     InterlockedIncrement(&g->files);
 }
@@ -128,7 +104,7 @@ static DWORD WINAPI grepWorker(void *arg)
     out+=n;
     wcscpy(out,L"\" --");
     g->pos=g->base=(int)wcslen(g->args);
-    lx_grep_search(g,(int)wcslen(g->path));
+    lx_grep_search(g,g->path,N);
     return 0;
 }
 static void grepClear(Grep *g)

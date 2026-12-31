@@ -41,7 +41,7 @@ fn walk(job: u64, mut path: [u16], used: u64, depth: u32, search: i32, hidden: i
     }
     let data = [0u16;296]
     if append_leaf(mut path,used,[42u16]) == 0 { Disk.partial(job); return 0 }
-    let options = if search != 0 { 6u32 } else { 4u32 }
+    let options = if search != 0 { disk_only | 2 } else { disk_only }
     let handle = Directory.first(path,1,mut data,0,0,options)
     path[used] = 0
     if handle == invalid_find { Disk.partial(job); return 0 }
@@ -49,9 +49,7 @@ fn walk(job: u64, mut path: [u16], used: u64, depth: u32, search: i32, hidden: i
     while Disk.stale(job) == 0 {
         let attr = find_attributes(data)
         if !find_dots(data) && (search == 0 || hidden != 0 || (attr & 6) == 0) {
-            let tag = data[18].to_u32() | (data[19].to_u32() << 16)
-            let cloud = if (attr & 1024) != 0 { DirectoryPage.cloud(data) } else { 0 }
-            let kind = walk_kind(attr,tag,cloud,search)
+            let kind = disk_kind(data,search)
             if search != 0 && search_hit(job,search,term,limit,kind,data) {
                 Disk.collect(job,data,path[..used+1],kind)
             }

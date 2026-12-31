@@ -91,10 +91,6 @@ static int px(int n)
 {
     return MulDiv(n, dpi, 96);
 }
-static int dots(const WCHAR *s)
-{
-    return s[0] == '.' && (!s[1] || (s[1] == '.' && !s[2]));
-}
 extern int lx_join(WCHAR *,size_t,const WCHAR *,size_t,const WCHAR *,size_t);
 static HRESULT join(WCHAR *out, const WCHAR *dir, const WCHAR *leaf)
 {
@@ -137,6 +133,8 @@ static void pretty(U size, WCHAR *s)
 #include "files/archivebrowser.h"
 #include "media/office.h"
 #include "media/pdf.h"
+typedef struct { int width, height, swap, transform; } RasterPlan;
+extern int lx_raster_plan(int, int, int, int, int, int, RasterPlan *);
 #include "media/video.h"
 #include "media/preview.h"
 #include "files/tags.h"
@@ -151,7 +149,6 @@ static int searchMode;
 static void welcome(void);
 static const WCHAR *dualPath(void);
 #include "files/actions.h"
-#include "files/cloudsize.h"
 static HWND pathBar;
 static WCHAR crumbTarget[N];
 static void pathSync(void);

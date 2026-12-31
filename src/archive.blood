@@ -15,7 +15,9 @@ fn ar_eq_ascii(name: [u16], expected: [u8]) -> bool {
 // Values correspond to AR_ZIP through AR_ZSTD in archive.h.
 // A raw .gz/.xz/etc. file is not a TAR container.
 @export("lx_archive_type")
-pub fn archive_type(path: [u16]) -> i32 {
+pub fn archive_type(path: [u16]) -> i32 { archive_format(path) }
+
+fn archive_format(path: [u16]) -> i32 {
     let p = path.len()
     while p > 0 && path[p - 1] != 46 { p -= 1 }
     if p == 0 { return 0 }

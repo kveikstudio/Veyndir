@@ -19,6 +19,10 @@ copy assets\Veyndir.ico "%PROBE%\assets\Veyndir.ico" >nul || exit /b 1
 copy package.blood "%PROBE%\package.blood" >nul || exit /b 1
 copy native\native.c "%PROBE%\native\app.c" >nul || exit /b 1
 if /i "%~1"=="session" goto session
+if /i "%~1"=="video" (
+    if not exist "%~f2" exit /b 1
+    copy /b "%~f2" "%PROBE%\sample.mp4" >nul || exit /b 1
+)
 copy /y tests\storage\native.c "%PROBE%\native\native.c" >nul || exit /b 1
 copy tests\storage\selection.blood "%PROBE%\src\selection_probe.blood" >nul || exit /b 1
 pushd "%PROBE%" || exit /b 1

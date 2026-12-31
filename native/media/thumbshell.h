@@ -60,12 +60,10 @@ static BYTE *thumbCached(const WCHAR *path, int maxW, int maxH, int *w, int *h)
     DeleteDC(dc);
     if (lines != sh)
         goto done;
-    int dw = min(sw, maxW), dh = max(1, MulDiv(sh, dw, sw));
-    if (dh > maxH)
-    {
-        dh = maxH;
-        dw = max(1, MulDiv(sw, dh, sh));
-    }
+    RasterPlan plan;
+    if (!lx_raster_plan(sw, sh, maxW, maxH, 1, 1, &plan))
+        goto done;
+    int dw = plan.width, dh = plan.height;
     pixels = malloc(dw * dh * 4);
     if (!pixels)
         goto done;

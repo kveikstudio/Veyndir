@@ -17,11 +17,65 @@ struct ComparePair {
 }
 
 extern service CompareIO {
+    fn cancelled(job: u64) -> i32 = "lx_cmp_cancelled"
+    fn limit(job: u64) = "lx_cmp_limit"
+    fn append(side: u64, @ptr data: [u16], kind: i32, grow: i32, units: u64) -> i32 = "lx_cmp_add"
+    fn sort(side: u64) = "lx_cmp_sort"
     fn open(ctx: u64, level: i32, a: u64, b: u64, mut nl: i32, mut nr: i32) -> i32 = "lx_cmp_open"
     fn close(ctx: u64, level: i32) = "lx_cmp_close"
     fn skip(ctx: u64, level: i32) = "lx_cmp_skip"
     fn peek(ctx: u64, level: i32, i: i32, j: i32, mut pair: ComparePair) -> i32 = "lx_cmp_peek"
     fn emit(ctx: u64, level: i32, i: i32, j: i32, reason: i32) = "lx_cmp_emit"
+}
+
+// The native adapter asserts the x64 item and pointer sizes. Include
+// allocator overhead and retained parent lists in the 12 MiB limit.
+fn compare_cost(units: u64, extra: i32) -> u64 {
+    32 + 2*units + 16 + 8*extra.to_u64()
+}
+
+fn compare_side(job: u64, side: u64, path: [u16], mut scratch: u64) -> bool needs { Directory, DirectoryPage, CompareIO } {
+    let data = [0u16;296]
+    let handle = start_listing(path,mut data,disk_only)
+    if handle == 0 { return false }
+    if handle == invalid_find { return true }
+    let count = 0i32
+    let capacity = 0i32
+    let complete = false
+    while CompareIO.cancelled(job) == 0 {
+        if !find_dots(data) {
+            let n = find_leaf(data)
+            if n == 0 { break }
+            let grow = 0i32
+            let extra = 0i32
+            if count == capacity {
+                grow = if capacity == 0 { 32 } else { capacity*2 }
+                extra = grow-capacity
+                capacity = grow
+            }
+            scratch += compare_cost(n,extra)
+            if scratch > 12582912 || CompareIO.append(side,data,disk_kind(data,0),grow,n) == 0 {
+                CompareIO.limit(job)
+                break
+            }
+            count += 1
+        }
+        if Directory.next(handle,mut data) == 0 {
+            complete = Directory.error() == no_more_files
+            break
+        }
+    }
+    let _ = Directory.close(handle)
+    if !complete || CompareIO.cancelled(job) != 0 { return false }
+    if count > 1 { CompareIO.sort(side) }
+    true
+}
+
+@export("lx_compare_side")
+pub fn compare_enumerate(job: u64, side: u64, path: [u16], mut scratch: u64) -> i32 {
+    provide { Directory, DirectoryPage, CompareIO } {
+        if compare_side(job,side,path,mut scratch) { 1 } else { 0 }
+    }
 }
 
 // Negative means descend, zero means identical. Positive values are the
@@ -79,4 +133,9 @@ fn compare_walk(ctx: u64, level: i32, a: u64, b: u64) needs { CompareIO } {
 @export("lx_compare")
 pub fn compare_folders(ctx: u64, a: u64, b: u64) {
     provide { CompareIO } { compare_walk(ctx, 0, a, b) }
+}
+
+test "compare scratch includes UTF-16 names and newly allocated pointer slots" {
+    assert compare_cost(5,32) == 314
+    assert compare_cost(5,0) == 58
 }

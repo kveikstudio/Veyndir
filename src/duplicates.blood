@@ -3,16 +3,25 @@ namespace veyndir
 // The worker owns a single native array throughout the scan. Use indices
 // into that array, so grouping needs no extra vectors or copied filenames.
 extern service DuplicateFiles {
+    fn candidate(ctx: u64, @ptr path: [u16], bytes: u64, grow: i32) -> i32 = "lx_dup_candidate"
+    fn full(ctx: u64) = "lx_dup_full"
     fn stopped(job: u64) -> i32 = "lx_dup_stopped"
     fn order_sizes(job: u64) = "lx_dup_order_sizes"
     fn size(job: u64, index: i32) -> u64 = "lx_dup_size"
-    fn hash_into(job: u64, index: i32, slot: i32) -> i32 = "lx_dup_hash_into"
+    fn commit(job: u64, index: i32, slot: i32, id: u64, @ptr hash: [u8]) = "lx_dup_commit"
+    fn error(job: u64) = "lx_dup_error"
+    fn acquire(mut provider: u64, container: u64, name: u64, kind: u32, flags: u32) -> i32 = "CryptAcquireContextW"
+    fn release(provider: u64, flags: u32) -> i32 = "CryptReleaseContext"
+    fn create(provider: u64, algorithm: u32, key: u64, flags: u32, mut hash: u64) -> i32 = "CryptCreateHash"
+    fn destroy(hash: u64) -> i32 = "CryptDestroyHash"
+    fn update(hash: u64, @ptr data: [u8], n: u32, flags: u32) -> i32 = "CryptHashData"
+    fn digest(hash: u64, parameter: u32, @ptr mut out: [u8], mut n: u32, flags: u32) -> i32 = "CryptGetHashParam"
+    fn seek(file: u64, offset: i64, pos: u64, origin: u32) -> i32 = "SetFilePointerEx"
     fn order_hashes(job: u64, start: i32, count: i32) = "lx_dup_order_hashes"
     fn equal_hash(job: u64, a: i32, b: i32) -> i32 = "lx_dup_equal_hash"
     fn identity(job: u64, index: i32) -> u64 = "lx_dup_identity"
     fn open(job: u64, index: i32) -> u64 = "lx_dup_open"
-    fn same(job: u64, handle: u64, index: i32) -> i32 = "lx_dup_same"
-    fn close(handle: u64) = "lx_dup_close"
+    fn equal(@ptr a: [u8], @ptr b: [u8], n: u32) -> i32 = "lx_dup_bytes"
     fn skip(job: u64, count: i32) = "lx_dup_skip"
     fn limit(job: u64) = "lx_dup_limit"
     fn publish(job: u64, first: i32, other: i32, group: i32) = "lx_dup_publish"
@@ -23,15 +32,90 @@ fn duplicate_alias(previous: u64, current: u64) -> bool {
     current != 0 && current == previous
 }
 
+// The file is opened without write sharing, link traversal or cloud recall.
+// Compare the handle metadata with the original enumeration before any read.
+fn candidate_handle(job: u64, index: i32, first: bool, mut id: u64) -> u64 needs { DuplicateFiles, FileBytes } {
+    let file = DuplicateFiles.open(job,index)
+    if file == invalid_find { return 0 }
+    let info = [0u32;13]
+    if FileBytes.inspect(file,mut info) != 0 && (info[0] & 0x441410) == 0 &&
+       file_length(info[8],info[9]) == DuplicateFiles.size(job,index) {
+        id = file_length(info[11],info[12])
+        if first || id == DuplicateFiles.identity(job,index) { return file }
+    }
+    let _ = FileBytes.release(file)
+    0
+}
+
+fn read_amount(remaining: u64) -> u32 {
+    if remaining > 65536 { 65536u32 } else { remaining.to_u32() }
+}
+
+// Keep the existing Windows SHA-256 provider. Acquire it lazily when
+// encountering the first repeated size. Each file has its own hash handle.
+fn hash_file(job: u64, index: i32, slot: i32, mut provider: u64, mut buffer: [u8]) -> bool needs { DuplicateFiles, FileBytes } {
+    if provider == 0 && DuplicateFiles.acquire(mut provider,0,0,24,0xf0000040) == 0 {
+        DuplicateFiles.error(job)
+        return false
+    }
+    let id = 0u64
+    let file = candidate_handle(job,index,true,mut id)
+    if file == 0 { return false }
+    let hash = 0u64
+    let ok = false
+    if DuplicateFiles.create(provider,0x800c,0,0,mut hash) == 0 { DuplicateFiles.error(job) }
+    else {
+        let remain = DuplicateFiles.size(job,index)
+        while remain != 0 && DuplicateFiles.stopped(job) == 0 {
+            let got = 0u32
+            let want = read_amount(remain)
+            if FileBytes.read(file,mut buffer,want,mut got,0) == 0 || got == 0 || got > want { break }
+            if DuplicateFiles.update(hash,buffer,got,0) == 0 { DuplicateFiles.error(job); break }
+            remain -= got.to_u64()
+        }
+        if remain == 0 {
+            let sum = [0u8;32]
+            let n = 32u32
+            if DuplicateFiles.digest(hash,2,mut sum,mut n,0) != 0 && n == 32 {
+                DuplicateFiles.commit(job,index,slot,id,sum)
+                ok = true
+            } else { DuplicateFiles.error(job) }
+        }
+        let _ = DuplicateFiles.destroy(hash)
+    }
+    let _ = FileBytes.release(file)
+    ok
+}
+
+fn confirm_bytes(job: u64, left: u64, index: i32, mut a: [u8], mut b: [u8]) -> bool needs { DuplicateFiles, FileBytes } {
+    let id = 0u64
+    let right = candidate_handle(job,index,false,mut id)
+    if right == 0 { return false }
+    let remain = DuplicateFiles.size(job,index)
+    if DuplicateFiles.seek(left,0,0,0) != 0 {
+        while remain > 0 && DuplicateFiles.stopped(job) == 0 {
+            let want = read_amount(remain)
+            let got = 0u32
+            if FileBytes.read(left,mut a,want,mut got,0) == 0 || got != want ||
+               FileBytes.read(right,mut b,want,mut got,0) == 0 || got != want ||
+               DuplicateFiles.equal(a,b,want) == 0 { break }
+            remain -= want.to_u64()
+        }
+    }
+    let _ = FileBytes.release(right)
+    remain == 0
+}
+
 // The first confirmed match publishes both rows in a single UI update.
 fn duplicate_rows(new_group: bool) -> i32 {
     if new_group { 2 } else { 1 }
 }
 
-fn duplicate_confirm(job: u64, first: i32, end: i32, capacity: i32, mut shown: i32, mut groups: i32) needs { DuplicateFiles } {
-    let handle = DuplicateFiles.open(job, first)
+fn duplicate_confirm(job: u64, first: i32, end: i32, capacity: i32, mut shown: i32, mut groups: i32, mut a: [u8], mut b: [u8]) needs { DuplicateFiles, FileBytes } {
+    let first_id = 0u64
+    let handle = candidate_handle(job,first,false,mut first_id)
     if handle == 0 { DuplicateFiles.skip(job, end - first); return }
-    let previous = DuplicateFiles.identity(job, first)
+    let previous = first_id
     let new_group = true
     let j = first + 1
     while j < end && DuplicateFiles.stopped(job) == 0 {
@@ -47,20 +131,21 @@ fn duplicate_confirm(job: u64, first: i32, end: i32, capacity: i32, mut shown: i
                 break
             }
             // Never publish based on the digest alone.
-            if DuplicateFiles.same(job, handle, j) != 0 {
+            if confirm_bytes(job,handle,j,mut a,mut b) {
                 if new_group { groups += 1 }
                 DuplicateFiles.publish(job, if new_group { first } else { -1 }, j, groups)
                 shown += needed
                 new_group = false
-            }
+            } else { DuplicateFiles.skip(job,1) }
         }
         j += 1
     }
-    DuplicateFiles.close(handle)
+    let _ = FileBytes.release(handle)
 }
 
-fn duplicate_scan(job: u64, count: i32, capacity: i32) needs { DuplicateFiles } {
+fn duplicate_scan(job: u64, count: i32, capacity: i32, mut a: [u8], mut b: [u8]) needs { DuplicateFiles, FileBytes } {
     if count < 2 || DuplicateFiles.stopped(job) != 0 { return }
+    let provider = 0u64
     DuplicateFiles.order_sizes(job)
     let shown = 0i32
     let groups = 0i32
@@ -74,7 +159,7 @@ fn duplicate_scan(job: u64, count: i32, capacity: i32) needs { DuplicateFiles } 
             let slot = start
             let i = start
             while i < end && DuplicateFiles.stopped(job) == 0 {
-                if DuplicateFiles.hash_into(job, i, slot) != 0 { slot += 1 }
+                if hash_file(job,i,slot,mut provider,mut a) { slot += 1 }
                 else { DuplicateFiles.skip(job, 1) }
                 i += 1
             }
@@ -85,7 +170,7 @@ fn duplicate_scan(job: u64, count: i32, capacity: i32) needs { DuplicateFiles } 
                     let next = first + 1
                     while next < slot && DuplicateFiles.equal_hash(job, first, next) != 0 { next += 1 }
                     if next > first + 1 {
-                        duplicate_confirm(job, first, next, capacity, mut shown, mut groups)
+                        duplicate_confirm(job, first, next, capacity, mut shown, mut groups,mut a,mut b)
                     }
                     first = next
                 }
@@ -93,11 +178,13 @@ fn duplicate_scan(job: u64, count: i32, capacity: i32) needs { DuplicateFiles } 
         }
         start = end
     }
+    if provider != 0 { let _ = DuplicateFiles.release(provider,0) }
 }
 
 @export("lx_duplicates")
-pub fn duplicates(job: u64, count: i32, capacity: i32) {
-    provide { DuplicateFiles } { duplicate_scan(job, count, capacity) }
+pub fn duplicates(job: u64, count: i32, capacity: i32, mut a: [u8], mut b: [u8]) {
+    if a.len() != 65536 || b.len() != 65536 { return }
+    provide { DuplicateFiles, FileBytes } { duplicate_scan(job,count,capacity,mut a,mut b) }
 }
 
 test "duplicate aliases require a nonzero file identity" {

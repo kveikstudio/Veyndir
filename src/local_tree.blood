@@ -1,0 +1,98 @@
+namespace veyndir
+
+// A partial candidate list remains useful. Stop enumerating at the input
+// limit, but still let the duplicate worker compare the accepted files.
+struct CandidateBudget {
+    files: i32 = 0
+    capacity: i32 = 0
+    units: u64 = 0
+    full: bool = false
+}
+
+fn candidate_fits(files: i32, units: u64, length: u64) -> bool {
+    files < 65536 && units < 4194304 && length < 4194304-units
+}
+
+fn remember_candidate(ctx: u64, path: [u16], n: u64, bytes: u64, mut budget: CandidateBudget) needs { DuplicateFiles } {
+    if !candidate_fits(budget.files,budget.units,n) {
+        budget.full = true
+        DuplicateFiles.full(ctx)
+        return
+    }
+    let grow = 0i32
+    if budget.files == budget.capacity {
+        grow = if budget.capacity == 0 { 128 } else { budget.capacity*2 }
+        budget.capacity = grow
+    }
+    if DuplicateFiles.candidate(ctx,path,bytes,grow) != 0 {
+        budget.files += 1
+        budget.units += n+1
+    }
+}
+
+fn local_skip(ctx: u64, duplicates: bool, error: bool) needs { GrepIO, DuplicateFiles } {
+    if duplicates { DuplicateFiles.skip(ctx,1) }
+    else if error { GrepIO.error(ctx) }
+    else { GrepIO.skip(ctx) }
+}
+
+fn local_kind(data: [u16], duplicates: bool) -> i32 needs { DirectoryPage } {
+    if !duplicates { return disk_kind(data,0) }
+    let attr = find_attributes(data)
+    if (attr & 0x441400) != 0 { return 3 }
+    if (attr & 16) != 0 { 2 } else { 1 }
+}
+
+fn scan_local(ctx: u64, mut path: [u16], used: u64, depth: u32, duplicates: bool, mut budget: CandidateBudget) needs { GrepIO, DuplicateFiles, Directory, DirectoryPage } {
+    if path.len() != 32768 || used == 0 || used > 32768-265 || depth >= 128 {
+        local_skip(ctx,duplicates,false)
+        return
+    }
+    let data = [0u16;296]
+    if append_leaf(mut path,used,[42u16]) == 0 { local_skip(ctx,duplicates,false); return }
+    let handle = Directory.first(path,1,mut data,0,0,disk_only)
+    if handle == invalid_find {
+        if Directory.error() != missing_file { local_skip(ctx,duplicates,true) }
+        path[used] = 0
+        return
+    }
+    while !budget.full {
+        if duplicates {
+            if DuplicateFiles.stopped(ctx) != 0 { break }
+        } else if GrepIO.done(ctx) != 0 { break }
+        let n = find_leaf(data)
+        if n != 0 {
+            let kind = local_kind(data,duplicates)
+            let bytes = find_bytes(data)
+            let omit = if duplicates { bytes == 0 } else { bytes > 67108864 }
+            let end = append_leaf(mut path,used,data[find_name..find_name+n])
+            if end == 0 || kind == 3 || (kind == 1 && omit) { local_skip(ctx,duplicates,false) }
+            else if kind == 2 { scan_local(ctx,mut path,end,depth+1,duplicates,mut budget) }
+            else if duplicates { remember_candidate(ctx,path,end,bytes,mut budget) }
+            else { grep_file(ctx,path,end.to_i32()) }
+        }
+        if budget.full { break }
+        if Directory.next(handle,mut data) == 0 {
+            if Directory.error() != no_more_files { local_skip(ctx,duplicates,true) }
+            break
+        }
+    }
+    let _ = Directory.close(handle)
+    path[used] = 0
+}
+
+@export("lx_dup_paths")
+pub fn duplicate_paths(ctx: u64, mut path: [u16]) {
+    provide { GrepIO, DuplicateFiles, Directory, DirectoryPage } {
+        let budget = CandidateBudget {}
+        let n = path_length(path)
+        scan_local(ctx,mut path,n,0,true,mut budget)
+    }
+}
+
+test "duplicate candidate limits include the UTF-16 terminator" {
+    assert candidate_fits(65535,4194300,3)
+    assert !candidate_fits(65536,0,1)
+    assert !candidate_fits(0,4194300,4)
+    assert !candidate_fits(0,4194304,0)
+}

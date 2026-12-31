@@ -1,0 +1,29 @@
+namespace veyndir
+
+// Win32 synchronous binary I/O. Only callers with valid, terminated
+// UTF-16 paths and bounded byte buffers use these services.
+extern service FileBytes {
+    fn write(file: u64, @ptr data: [u8], count: u32, mut done: u32, asyncPtr: u64) -> i32 = "WriteFile"
+    fn disposition(file: u64, kind: u32, @ptr value: [u8], length: u32) -> i32 = "SetFileInformationByHandle"
+    fn time(file: u64, created: u64, accessed: u64, @ptr modified: [u64]) -> i32 = "SetFileTime"
+    fn metadata(@ptr path: [u16], level: u32, @ptr mut info: [u32]) -> i32 = "GetFileAttributesExW"
+    fn open(@ptr path: [u16], access: u32, share: u32, security: u64, mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn inspect(file: u64, @ptr mut info: [u32]) -> i32 = "GetFileInformationByHandle"
+    fn read(file: u64, @ptr mut data: [u8], limit: u32, mut done: u32, asyncPtr: u64) -> i32 = "ReadFile"
+    fn release(file: u64) -> i32 = "CloseHandle"
+}
+
+fn file_length(high: u32, low: u32) -> u64 {
+    (high.to_u64() << 32) | low.to_u64()
+}
+
+fn discard_output(file: u64) -> bool needs { FileBytes } {
+    // FileDispositionInfo on this newly created handle, never by path.
+    FileBytes.disposition(file,4,[1u8],1) != 0
+}
+
+fn write_all(file: u64, data: [u8], amount: u32) -> bool needs { FileBytes } {
+    if amount.to_u64() > data.len() { return false }
+    let written = 0u32
+    FileBytes.write(file,data,amount,mut written,0) != 0 && written == amount
+}

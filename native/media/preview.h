@@ -61,22 +61,16 @@ static void previewDecode(PreviewData *d)
             orientation = v.uiVal;
         PropVariantClear(&v);
     }
-    int swap = orientation >= 5 && orientation <= 8;
+    RasterPlan plan;
+    if (!lx_raster_plan(w, h, d->width, d->height, orientation, 0, &plan))
+        goto done;
+    int swap = plan.swap;
     d->sourceWidth = swap ? h : w;
     d->sourceHeight = swap ? w : h;
-    UINT mx = swap ? d->height : d->width, my = swap ? d->width : d->height;
-    if (w > mx || h > my)
+    if (w != (UINT)plan.width || h != (UINT)plan.height)
     {
-        if ((U)w * my > (U)h * mx)
-        {
-            h = max(1, (UINT)((U)h * mx / w));
-            w = mx;
-        }
-        else
-        {
-            w = max(1, (UINT)((U)w * my / h));
-            h = my;
-        }
+        w = plan.width;
+        h = plan.height;
         if (FAILED(IWICImagingFactory_CreateBitmapScaler(f, &scaler)) ||
             FAILED(IWICBitmapScaler_Initialize(scaler, src, w, h, WICBitmapInterpolationModeFant)))
             goto done;
@@ -87,11 +81,10 @@ static void previewDecode(PreviewData *d)
                                               WICBitmapPaletteTypeCustom)))
         goto done;
     src = (IWICBitmapSource *)convert;
-    if (orientation > 1 && orientation <= 8)
+    if (plan.transform)
     {
-        static const DWORD transform[] = {0, 0, 8, 2, 16, 9, 1, 17, 3};
         if (FAILED(IWICImagingFactory_CreateBitmapFlipRotator(f, &rotator)) ||
-            FAILED(IWICBitmapFlipRotator_Initialize(rotator, src, (WICBitmapTransformOptions)transform[orientation])))
+            FAILED(IWICBitmapFlipRotator_Initialize(rotator, src, (WICBitmapTransformOptions)plan.transform)))
             goto done;
         src = (IWICBitmapSource *)rotator;
     }
@@ -133,99 +126,44 @@ done:
     if (f)
         IWICImagingFactory_Release(f);
 }
-extern int lx_preview_type(const WCHAR *,size_t);
-extern int lx_text_bom(const BYTE *,size_t);
-extern U lx_text_length(const WCHAR *,size_t);
+extern int lx_preview_read(PreviewData *,const WCHAR *,size_t,const WCHAR *,size_t,DWORD);
+extern size_t lx_preview_decode_text(const BYTE *,size_t,int,WCHAR *,size_t,size_t *);
 extern void lx_text_expand(WCHAR *,size_t,U);
 extern int lx_preview_key(int,int,int,int,int,int);
-static void previewReadText(PreviewData *d)
+int lx_preview_store(PreviewData *d,const BYTE *data,size_t bytes,int bom,size_t capacity)
 {
-    HANDLE f = CreateFileW(d->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                           OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (f == INVALID_HANDLE_VALUE)
-        return;
-    const DWORD limit = 131072;
-    BYTE *bytes = malloc(limit + 1);
-    DWORD n = 0;
-    BOOL ok = bytes && ReadFile(f, bytes, limit + 1, &n, NULL);
-    CloseHandle(f);
-    if (!ok)
-    {
-        free(bytes);
-        return;
+    size_t original=0;
+    WCHAR *text=malloc(capacity*sizeof *text);
+    if(!text)return 0;
+    size_t needed=lx_preview_decode_text(data,bytes,bom,text,capacity,&original);
+    if(!needed){free(text);return 0;}
+    if(needed>capacity){
+        WCHAR *lines=realloc(text,needed*sizeof *text);
+        if(!lines){free(text);return 0;}
+        text=lines;
     }
-    if (n > limit)
-    {
-        n = limit;
-        cp(d->note, UI(18));
+    if(needed>original+1)lx_text_expand(text,needed,original);
+    d->text=text;
+    return 1;
+}
+int lx_preview_media(PreviewData *d,int kind)
+{
+    switch(kind){
+    case 1:
+        if(SUCCEEDED(pdfRender(d->path,d->page,&d->width,&d->height,&d->pixels,&d->pages)))
+            fmt(d->note,UI(23),d->page+1,d->pages);
+        break;
+    case 2:previewDecode(d);break;
+    case 4:d->text=officePreview(d->path);break;
+    case 5:d->text=archiveListing(d->path);break;
     }
-    int bom=lx_text_bom(bytes,n);
-    if (bom==2)
-    {
-        d->text = calloc(n / 2 + 1, sizeof(WCHAR));
-        if (d->text)
-            memcpy(d->text, bytes + 2, (n - 2) & ~1u);
-    }
-    else if (bom>=0)
-    {
-        int skip=bom;
-        d->text = calloc(n + 1, sizeof(WCHAR));
-        if (d->text && n > skip &&
-            !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)bytes + skip, n - skip, d->text, n))
-            MultiByteToWideChar(CP_ACP, 0, (char *)bytes + skip, n - skip, d->text, n);
-    }
-    free(bytes);
-    if (!d->text)
-        return;
-    size_t len = wcslen(d->text);
-    size_t expanded=lx_text_length(d->text,len);
-    if(expanded>len){
-        WCHAR *lines=realloc(d->text,(expanded+1)*sizeof *lines);
-        if(!lines) return;
-        d->text=lines;
-        lx_text_expand(lines,expanded+1,len);
-    }
+    return d->pixels || d->text;
 }
 static void previewRead(PreviewData *d)
 {
-    if (d->attr & DIR)
-    {
-        cp(d->note, UI(19));
-        return;
-    }
-    DWORD a = GetFileAttributesW(d->path);
-    if (a == INVALID_FILE_ATTRIBUTES)
-    {
-        cp(d->note, UI(20));
-        return;
-    }
-    if (a & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))
-    {
-        cp(d->note, UI(21));
-        return;
-    }
-    if (videoType(d->path)) {
-        d->video=1;
-        return;
-    }
-    int type=lx_preview_type(d->title,wcslen(d->title));
-    if (type==1) {
-        if (SUCCEEDED(pdfRender(d->path,d->page,&d->width,&d->height,&d->pixels,&d->pages)))
-            fmt(d->note,UI(23),d->page+1,d->pages);
-    }
-    else if (officeType(d->path)) {
-        d->text=officePreview(d->path);
-        cp(d->note,officeType(d->path)==4?UI(24):UI(25));
-    }
-    else if (archiveType(d->path))
-    {
-        d->text = archiveListing(d->path);
-        cp(d->note, UI(26));
-    }
-    else if(type==2) previewDecode(d);
-    else if(type==3) previewReadText(d);
-    if (!d->pixels && !d->text)
-        cp(d->note, UI(29));
+    int note=lx_preview_read(d,d->path,wcslen(d->path)+1,d->title,wcslen(d->title),d->attr);
+    if(note<0)d->video=1;
+    else if(note)cp(d->note,UI(note));
 }
 static DWORD WINAPI previewWorker(void *unused)
 {

@@ -81,10 +81,11 @@ static BYTE *thumbVideoPixels(IMFSample *sample, UINT w, UINT h, LONG stride, RE
     if (SUCCEEDED(IMFMediaBuffer_Lock(buffer, &src, NULL, &len)))
     {
         int cw = crop.right - crop.left, ch = crop.bottom - crop.top;
-        int dw = min(cw, min(mw, max(1, MulDiv(cw, mh, ch))));
-        int dh = min(ch, min(mh, max(1, MulDiv(ch, mw, cw))));
-        if ((U)abs(stride) * (h - 1) + w * 4 <= len && (data = malloc((size_t)dw * dh * 4)))
+        RasterPlan plan;
+        if (lx_raster_plan(cw, ch, mw, mh, 1, 1, &plan) &&
+            (U)abs(stride) * (h - 1) + w * 4 <= len && (data = malloc((size_t)plan.width * plan.height * 4)))
         {
+            int dw = plan.width, dh = plan.height;
             if (stride < 0)
                 src += abs(stride) * (h - 1);
             src += crop.top * stride + crop.left * 4;

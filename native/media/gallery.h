@@ -83,12 +83,10 @@ static BYTE *thumbImage(IWICImagingFactory *f, const WCHAR *path,int maxW,int ma
         h > 65535)
         goto cleanup;
     // At most ~80 KiB per cached thumbnail, independent of screen DPI.
-    int dw = min(maxW, (int)w), dh = max(1, MulDiv(dw, h, w));
-    if (dh > maxH)
-    {
-        dh = maxH;
-        dw = max(1, MulDiv(dh, w, h));
-    }
+    RasterPlan plan;
+    if (!lx_raster_plan(w, h, maxW, maxH, 1, 1, &plan))
+        goto cleanup;
+    int dw = plan.width, dh = plan.height;
     if (FAILED(IWICImagingFactory_CreateBitmapScaler(f, &scaler)) ||
         FAILED(
             IWICBitmapScaler_Initialize(scaler, (IWICBitmapSource *)frame, dw, dh, WICBitmapInterpolationModeFant)) ||

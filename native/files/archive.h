@@ -232,6 +232,7 @@ static size_t arNormalize(WCHAR *out,size_t cap,const WCHAR *raw,int dir)
     }
     return count;
 }
+extern int lx_archive_folders(WCHAR *,size_t,size_t);
 static int arPath(LxArchiveJob *j, const WCHAR *entry, int dir)
 {
     size_t len=wcslen(j->output);
@@ -239,19 +240,8 @@ static int arPath(LxArchiveJob *j, const WCHAR *entry, int dir)
     cp(j->work,j->output);
     j->work[len++]='\\';
     WCHAR *relative=j->work+len;
-    if(!arNormalize(relative,N-len,entry,dir)) return 0;
-    // The full path was checked before creating anything. Verify each
-    // newly visited directory against the filesystem, including links.
-    for(WCHAR *p=relative;*p;p++) {
-        if(*p!='/') continue;
-        *p=0;
-        if(!CreateDirectoryW(j->work,NULL) && GetLastError()!=ERROR_ALREADY_EXISTS) return 0;
-        DWORD a=GetFileAttributesW(j->work);
-        if(a==INVALID_FILE_ATTRIBUTES || (a & (LINK|DIR))!=DIR) return 0;
-        if(!p[1]) break;
-        *p='\\';
-    }
-    return 1;
+    size_t units=arNormalize(relative,N-len,entry,dir);
+    return units && lx_archive_folders(j->work,len+units,len);
 }
 static int arChosen(LxArchiveJob *j,void *e)
 {
@@ -265,12 +255,12 @@ static int arChosen(LxArchiveJob *j,void *e)
 typedef struct {
     LxArchiveJob *job;
     void *reader,*entry;
-    HANDLE file;
-    int status,prefix;
+    int status;
     unsigned seen;
 } ArchiveStream;
-extern int lx_archive_stream(ArchiveStream *,int,int,int,int,int);
-extern int lx_archive_create(ArchiveStream *);
+extern int lx_archive_stream(ArchiveStream *,int,int,int,int,int,BYTE *,size_t);
+extern int lx_archive_create(const WCHAR *,size_t,WCHAR *,size_t);
+_Static_assert(sizeof(FILE_DISPOSITION_INFO)==1 && FileDispositionInfo==4,"Blood disposition ABI");
 int lx_ar_header(ArchiveStream *s,DWORD *flags)
 {
     s->status=ar.read_next_header(s->reader,&s->entry);
@@ -284,52 +274,27 @@ int lx_ar_header(ArchiveStream *s,DWORD *flags)
     return 0;
 }
 void lx_ar_skip(ArchiveStream *s){s->job->skipped++;}
-int lx_ar_path(ArchiveStream *s,int dir)
+HANDLE lx_ar_path(ArchiveStream *s,int dir)
 {
-    if(!arPath(s->job,ar.entry_pathname_w(s->entry),dir))return 0;
-    if(dir)return 1;
-    s->file=CreateFileW(s->job->work,GENERIC_WRITE|DELETE,0,NULL,CREATE_NEW,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
-    return s->file!=INVALID_HANDLE_VALUE;
+    if(!arPath(s->job,ar.entry_pathname_w(s->entry),dir))return NULL;
+    if(dir)return (HANDLE)(UINT_PTR)1;
+    return CreateFileW(s->job->work,GENERIC_WRITE|DELETE,0,NULL,CREATE_NEW,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
 }
-int lx_ar_read(ArchiveStream *s)
+int lx_ar_read(ArchiveStream *s,BYTE *data,DWORD capacity)
 {
-    return (int)ar.read_data(s->reader,s->job->buffer,sizeof s->job->buffer);
+    return (int)ar.read_data(s->reader,data,capacity);
 }
-int lx_ar_write(ArchiveStream *s,DWORD count)
+int lx_ar_modified(ArchiveStream *s,int64_t *seconds)
 {
-    DWORD written=0;
-    return count<=sizeof s->job->buffer && WriteFile(s->file,s->job->buffer,count,&written,NULL) && written==count;
-}
-int lx_ar_close(ArchiveStream *s,int complete)
-{
-    if(!complete){
-        FILE_DISPOSITION_INFO drop={TRUE};
-        SetFileInformationByHandle(s->file,FileDispositionInfo,&drop,sizeof drop);
-    }else if(ar.entry_mtime_is_set(s->entry)){
-        int64_t seconds=ar.entry_mtime(s->entry);
-        if(seconds>=-11644473600LL && seconds<=253402300799LL){
-            U stamp=(U)(seconds+11644473600LL)*10000000ULL;
-            FILETIME last={(DWORD)stamp,(DWORD)(stamp>>32)};
-            SetFileTime(s->file,NULL,NULL,&last);
-        }
-    }
-    return CloseHandle(s->file);
-}
-int lx_ar_create(ArchiveStream *s,int attempt)
-{
-    LxArchiveJob *j=s->job;
-    HRESULT hr=attempt==1?fmt(j->output,L"%.*s",s->prefix,j->source)
-                        :fmt(j->output,L"%.*s (%d)",s->prefix,j->source,attempt);
-    if(FAILED(hr))return -1;
-    if(CreateDirectoryW(j->output,NULL))return 1;
-    DWORD error=GetLastError();
-    return error==ERROR_ALREADY_EXISTS || error==ERROR_FILE_EXISTS?0:-1;
+    if(!ar.entry_mtime_is_set(s->entry))return 0;
+    *seconds=ar.entry_mtime(s->entry);
+    return 1;
 }
 static int arCheckZip(LxArchiveJob *j)
 {
     ArchiveStream s={.job=j,.reader=arOpenKey(j->source,j->key)};
     if(!s.reader)return 0;
-    int result=lx_archive_stream(&s,1,1,!!ar.read_add_passphrase,!!*j->key,0);
+    int result=lx_archive_stream(&s,1,1,!!ar.read_add_passphrase,!!*j->key,0,j->buffer,sizeof j->buffer);
     ar.read_free(s.reader);
     SecureZeroMemory(j->buffer,sizeof j->buffer);
     if(result==-2)j->external=1;
@@ -344,14 +309,14 @@ static int arUnpack(LxArchiveJob *j)
     WCHAR *dot=wcsrchr(j->source,'.');
     if(!dot)return 0;
     if(type>AR_TAR && dot-j->source>=4 && !_wcsnicmp(dot-4,L".tar",4))dot-=4;
-    ArchiveStream s={.job=j,.reader=arOpenKey(j->source,j->key),.prefix=(int)(dot-j->source)};
+    ArchiveStream s={.job=j,.reader=arOpenKey(j->source,j->key)};
     if(!s.reader){j->external=type==AR_7Z || type==AR_RAR;return 0;}
-    if(!lx_archive_create(&s)){
+    if(!lx_archive_create(j->source,(size_t)(dot-j->source),j->output,N)){
         j->output[0]=0;
         ar.read_free(s.reader);
         return 0;
     }
-    int result=lx_archive_stream(&s,0,type==AR_ZIP,!!ar.read_add_passphrase,!!*j->key,j->selection && *j->selection);
+    int result=lx_archive_stream(&s,0,type==AR_ZIP,!!ar.read_add_passphrase,!!*j->key,j->selection && *j->selection,j->buffer,sizeof j->buffer);
     if(result==-2 || (s.status<0 && (type==AR_7Z || type==AR_RAR) &&
         (!s.seen || (ar.read_has_encrypted_entries && ar.read_has_encrypted_entries(s.reader)>0)))) j->external=1;
     ar.read_free(s.reader);
@@ -366,94 +331,39 @@ static intptr_t arSend(void *zip, void *context, const void *data, size_t size)
                : -1;
 }
 typedef struct { LxArchiveJob *job; void *zip; size_t start; } ArchivePack;
-typedef struct { HANDLE h; WIN32_FIND_DATAW data; size_t n; int first; } PackCursor;
-_Static_assert(sizeof(PackCursor)<=82*sizeof(U),"Blood pack cursor storage");
-extern int lx_pack_items(ArchivePack *,int);
-int lx_pack_select(ArchivePack *s,int i)
+_Static_assert(sizeof(WIN32_FILE_ATTRIBUTE_DATA)==36 &&
+    offsetof(WIN32_FILE_ATTRIBUTE_DATA,ftLastWriteTime)==20 &&
+    offsetof(WIN32_FILE_ATTRIBUTE_DATA,nFileSizeHigh)==28 &&
+    sizeof(BY_HANDLE_FILE_INFORMATION)==52 &&
+    offsetof(BY_HANDLE_FILE_INFORMATION,nFileSizeHigh)==32,"Blood archive metadata layout");
+extern int lx_pack_items(ArchivePack *,int,WCHAR *,size_t,BYTE *,size_t);
+int lx_pack_select(ArchivePack *s,int i,WCHAR *path)
 {
     LxArchiveJob *j=s->job;
-    if(FAILED(join(j->work,j->source,j->names[i])))return 0;
-    s->start=wcslen(j->work)-wcslen(j->names[i]);
+    if(FAILED(join(path,j->source,j->names[i])))return 0;
+    s->start=wcslen(path)-wcslen(j->names[i]);
     return 1;
 }
-int lx_pack_emit(ArchivePack *s)
+void lx_pack_skip(ArchivePack *s){s->job->skipped++;}
+int lx_pack_header(ArchivePack *s,const WCHAR *path,int dir,U length,int64_t seconds)
 {
-    LxArchiveJob *j=s->job;
-    void *zip=s->zip;
-    size_t start=s->start;
-    WIN32_FILE_ATTRIBUTE_DATA d;
-    if (!GetFileAttributesExW(j->work, GetFileExInfoStandard, &d))
-        return 0;
-    if (d.dwFileAttributes & LINK)
-    {
-        j->skipped++;
-        return 1;
-    }
-    int dir = !!(d.dwFileAttributes & DIR);
-    void *e = ar.entry_new();
-    if (!e)
-        return 0;
-    U length = dir ? 0 : ((U)d.nFileSizeHigh << 32) | d.nFileSizeLow;
-    ar.entry_copy_pathname_w(e, j->work + start);
-    ar.entry_set_mode(e, dir ? LX_AR_DIR | 0755 : LX_AR_FILE | 0644);
-    ar.entry_set_size(e, length);
-    U stamp = ((U)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
-    ar.entry_set_mtime(e, (int64_t)(stamp / 10000000ULL) - 11644473600LL, 0);
-    int header = ar.write_header(zip, e);
+    void *e=ar.entry_new();
+    if(!e)return 0;
+    ar.entry_copy_pathname_w(e,path+s->start);
+    ar.entry_set_mode(e,dir ? LX_AR_DIR|0755 : LX_AR_FILE|0644);
+    ar.entry_set_size(e,length);
+    ar.entry_set_mtime(e,seconds,0);
+    int status=ar.write_header(s->zip,e);
     ar.entry_free(e);
-    if (header != 0)
-        return 0;
-    if (!dir)
-    {
-        HANDLE f = CreateFileW(j->work, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                               FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-        if (f == INVALID_HANDLE_VALUE)
-            return 0;
-        BY_HANDLE_FILE_INFORMATION info;
-        int ok = GetFileInformationByHandle(f, &info) && !(info.dwFileAttributes & LINK) &&
-                 (((U)info.nFileSizeHigh << 32) | info.nFileSizeLow) == length;
-        while (ok && length)
-        {
-            DWORD got = 0;
-            ok = ReadFile(f, j->buffer, sizeof j->buffer, &got, NULL) && got && got <= length &&
-                 ar.write_data(zip, j->buffer, got) == got;
-            length -= got;
-        }
-        CloseHandle(f);
-        if (!ok)
-            return 0;
-    }
-    if (ar.write_finish_entry(zip) != 0)
-        return 0;
-    return dir?2:1;
+    return status==0;
 }
-int lx_pack_open(ArchivePack *s,PackCursor *c)
+int lx_pack_write(ArchivePack *s,const BYTE *data,DWORD length)
 {
-    WCHAR *path=s->job->work;
-    c->n=wcslen(path);
-    if(c->n>N-264)return -1;
-    wcscpy(path+c->n,L"\\*");
-    c->first=1;
-    c->h=FindFirstFileExW(path,FindExInfoBasic,&c->data,FindExSearchNameMatch,NULL,0);
-    if(c->h!=INVALID_HANDLE_VALUE)return 1;
-    DWORD error=GetLastError();
-    path[c->n]=0;
-    return error==ERROR_FILE_NOT_FOUND?0:-1;
+    return length<=LX_AR_BUFFER && ar.write_data(s->zip,data,length)==length;
 }
-int lx_pack_next(ArchivePack *s,PackCursor *c)
-{
-    do{
-        if(!c->first && !FindNextFileW(c->h,&c->data))return GetLastError()==ERROR_NO_MORE_FILES?0:-1;
-        c->first=0;
-    }while(dots(c->data.cFileName));
-    wcscpy(s->job->work+c->n+1,c->data.cFileName);
-    return 1;
-}
-void lx_pack_close(ArchivePack *s,PackCursor *c)
-{
-    FindClose(c->h);
-    s->job->work[c->n]=0;
-}
+int lx_pack_finish(ArchivePack *s){return ar.write_finish_entry(s->zip)==0;}
+extern HANDLE lx_pack_output(const WCHAR *,size_t,const WCHAR *,size_t,WCHAR *,size_t);
+extern int lx_pack_close(HANDLE,int);
 static int arPack(LxArchiveJob *j)
 {
     if (!InitOnceExecuteOnce(&arOnce, lxArchiveLoad, NULL, NULL))
@@ -468,22 +378,7 @@ static int arPack(LxArchiveJob *j)
         if (!arComponent(base) || wcslen(base) > 230)
             cp(base, UI(588));
     }
-    HANDLE f = INVALID_HANDLE_VALUE;
-    for (int k = 1; k < 1000; k++)
-    {
-        WCHAR leaf[260];
-        if (k == 1)
-            fmt(leaf, L"%s.zip", base);
-        else
-            fmt(leaf, L"%s (%d).zip", base, k);
-        if (FAILED(join(j->output, j->source, leaf)))
-            break;
-        f = CreateFileW(j->output, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (f != INVALID_HANDLE_VALUE)
-            break;
-        if (GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS)
-            break;
-    }
+    HANDLE f=lx_pack_output(j->source,wcslen(j->source),base,wcslen(base),j->output,N);
     if (f == INVALID_HANDLE_VALUE)
     {
         j->output[0] = 0;
@@ -494,21 +389,16 @@ static int arPack(LxArchiveJob *j)
              ar.write_set_format_option(zip, "zip", "hdrcharset", "UTF-8") == 0 &&
              ar.write_open(zip, f, NULL, arSend, NULL) == 0;
     ArchivePack stream={.job=j,.zip=zip};
-    if(ok)ok=lx_pack_items(&stream,j->count);
+    if(ok)ok=lx_pack_items(&stream,j->count,j->work,N,j->buffer,sizeof j->buffer);
     if (zip)
     {
         if (ar.write_close(zip) != 0)
             ok = 0;
         ar.write_free(zip);
     }
-    if (!ok)
-    {
-        FILE_DISPOSITION_INFO drop = {TRUE};
-        if (SetFileInformationByHandle(f, FileDispositionInfo, &drop, sizeof drop))
-            j->output[0] = 0;
-    }
-    CloseHandle(f);
-    return ok;
+    int result=lx_pack_close(f,ok);
+    if(result<0)j->output[0]=0;
+    return result>0;
 }
 static DWORD WINAPI arWorker(void *data)
 {

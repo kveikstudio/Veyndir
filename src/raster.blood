@@ -1,0 +1,61 @@
+namespace veyndir
+
+@repr(C)
+struct RasterPlan {
+    width: i32 = 0
+    height: i32 = 0
+    swap: i32 = 0
+    transform: i32 = 0
+}
+
+// WIC scales before rotating. Thumbnails use nearest integer rounding,
+// full previews truncate. Never upscale or drop a dimension to zero.
+@export("lx_raster_plan")
+pub fn raster_plan(w: i32, h: i32, mx: i32, my: i32, orientation: i32, thumb: i32, mut plan: RasterPlan) -> i32 {
+    if w <= 0 || h <= 0 || mx <= 0 || my <= 0 || w > 65536 || h > 65536 { return 0 }
+    let x = mx
+    let y = my
+    plan.swap = 0
+    plan.transform = 0
+    if orientation >= 5 && orientation <= 8 {
+        plan.swap = 1
+        x = my
+        y = mx
+    }
+    if orientation == 2 { plan.transform = 8 }
+    if orientation == 3 { plan.transform = 2 }
+    if orientation == 4 { plan.transform = 16 }
+    if orientation == 5 { plan.transform = 9 }
+    if orientation == 6 { plan.transform = 1 }
+    if orientation == 7 { plan.transform = 17 }
+    if orientation == 8 { plan.transform = 3 }
+    plan.width = w
+    plan.height = h
+    if w <= x && h <= y { return 1 }
+    let a = w.to_i64()*y.to_i64()
+    let b = h.to_i64()*x.to_i64()
+    if a > b {
+        plan.width = x
+        if thumb != 0 { b = b + w.to_i64()/2 }
+        plan.height = (b/w.to_i64()).to_i32()
+        if plan.height < 1 { plan.height = 1 }
+    } else {
+        plan.height = y
+        if thumb != 0 { a = a + h.to_i64()/2 }
+        plan.width = (a/h.to_i64()).to_i32()
+        if plan.width < 1 { plan.width = 1 }
+    }
+    1
+}
+
+test "raster fits before rotation and respects thumbnail rounding" {
+    let p = RasterPlan {}
+    assert raster_plan(400,300,90,160,6,0,mut p) == 1
+    assert p.width == 120 && p.height == 90 && p.swap == 1 && p.transform == 1
+    assert raster_plan(400,300,10,10,1,1,mut p) == 1
+    assert p.width == 10 && p.height == 8 && p.swap == 0 && p.transform == 0
+    assert raster_plan(400,300,10,10,1,0,mut p) == 1 && p.height == 7
+    assert raster_plan(1,65536,100,100,1,1,mut p) == 1 && p.width == 1 && p.height == 100
+    assert raster_plan(12,9,100,100,1,1,mut p) == 1 && p.width == 12 && p.height == 9
+    assert raster_plan(0,9,100,100,1,1,mut p) == 0
+}

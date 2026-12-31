@@ -4,8 +4,6 @@
 // All state is allocated on demand. A worker first lists metadata and opens only
 // files whose size occurs more than once. SHA-256 narrows the candidate set;
 // only byte-for-byte matches appear in the read-only list.
-#define DUP_MAX_FILES 65536
-#define DUP_MAX_PATH_BYTES (8u*1024*1024)
 #define DUP_MAX_RESULTS 4096
 #define DUP_CHUNK 65536
 typedef struct {
@@ -18,11 +16,8 @@ typedef struct {
     HWND h,table,info,button;
     BOOL closing;
     HANDLE thread;
-    HCRYPTPROV provider;
     volatile LONG stop,files,hashed,skipped,shown,groups,limited,error,phase;
     DupFile *all;
-    int capacity;
-    size_t names;
     WCHAR path[N];
     BYTE left[DUP_CHUNK],right[DUP_CHUNK];
     DupRow rows[DUP_MAX_RESULTS];
@@ -33,53 +28,20 @@ static BOOL dupAllowed(DWORD a)
     return a!=INVALID_FILE_ATTRIBUTES &&
         !(a&(LINK|FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_OPEN|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
 }
-static void dupAdd(DupScan *d,U size)
+extern void lx_dup_paths(DupScan *,WCHAR *,size_t);
+void lx_dup_full(DupScan *d){InterlockedExchange(&d->limited,1);}
+int lx_dup_candidate(DupScan *d,const WCHAR *path,U size,int grow)
 {
-    size_t cost=(wcslen(d->path)+1)*sizeof(WCHAR);
-    if(d->files>=DUP_MAX_FILES || d->names+cost>DUP_MAX_PATH_BYTES) {
-        InterlockedExchange(&d->limited,1);return;
+    if(grow){
+        DupFile *p=realloc(d->all,(size_t)grow*sizeof *p);
+        if(!p){InterlockedExchange(&d->error,1);return 0;}
+        d->all=p;
     }
-    if(d->files==d->capacity){
-        int n=d->capacity?d->capacity*2:128;
-        DupFile *p=realloc(d->all,n*sizeof *p);
-        if(!p){InterlockedExchange(&d->error,1);return;}
-        d->all=p;d->capacity=n;
-    }
-    WCHAR *name=_wcsdup(d->path);
-    if(!name){InterlockedExchange(&d->error,1);return;}
+    WCHAR *name=_wcsdup(path);
+    if(!name){InterlockedExchange(&d->error,1);return 0;}
     d->all[d->files]=(DupFile){.path=name,.size=size};
-    d->names+=cost;
     InterlockedIncrement(&d->files);
-}
-static void dupWalk(DupScan *d,int depth)
-{
-    size_t len=wcslen(d->path);
-    if(!len || len>N-265 || depth>=128){InterlockedIncrement(&d->skipped);return;}
-    if(d->path[len-1]!='\\')d->path[len++]='\\';
-    wcscpy(d->path+len,L"*");
-    WIN32_FIND_DATAW f;
-    HANDLE find=cloudFindFirst(d->path,&f,0);
-    if(find==INVALID_HANDLE_VALUE){
-        if(GetLastError()!=ERROR_FILE_NOT_FOUND)InterlockedIncrement(&d->skipped);
-        return;
-    }
-    for(;;){
-        if(d->stop || d->error || d->limited)break;
-        if(!dots(f.cFileName)){
-            if(!dupAllowed(f.dwFileAttributes))InterlockedIncrement(&d->skipped);
-            else{
-                wcscpy(d->path+len,f.cFileName);
-                if(f.dwFileAttributes&DIR)dupWalk(d,depth+1);
-                else if(bytes(&f))dupAdd(d,bytes(&f));
-                else InterlockedIncrement(&d->skipped);
-            }
-        }
-        if(!FindNextFileW(find,&f)){
-            if(GetLastError()!=ERROR_NO_MORE_FILES)InterlockedIncrement(&d->skipped);
-            break;
-        }
-    }
-    FindClose(find);
+    return 1;
 }
 static int dupSizeOrder(const void *a,const void *b)
 {
@@ -93,70 +55,10 @@ static int dupHashOrder(const void *a,const void *b)
     if(order)return order;
     return (x->id>y->id)-(x->id<y->id);
 }
-// Bind size and identity to the open handle. Deny concurrent writers and do not
-// follow a replacement reparse point, even when the path changed after listing.
-static HANDLE dupReadHandle(DupFile *f,BOOL first)
-{
-    HANDLE h=CreateFileW(f->path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,
-        FILE_FLAG_SEQUENTIAL_SCAN|FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_OPEN_NO_RECALL,NULL);
-    if(h==INVALID_HANDLE_VALUE)return h;
-    BY_HANDLE_FILE_INFORMATION info;
-    if(GetFileInformationByHandle(h,&info) && dupAllowed(info.dwFileAttributes) &&
-       !(info.dwFileAttributes&DIR) && f->size==(((U)info.nFileSizeHigh<<32)|info.nFileSizeLow)){
-        U id=((U)info.nFileIndexHigh<<32)|info.nFileIndexLow;
-        if(first) f->id=id;
-        if(f->id==id)return h;
-    }
-    CloseHandle(h);return INVALID_HANDLE_VALUE;
-}
-static BOOL dupHash(DupScan *d,DupFile *f)
-{
-    HANDLE h=dupReadHandle(f,TRUE);
-    if(h==INVALID_HANDLE_VALUE)return FALSE;
-    HCRYPTHASH hash=0;
-    BOOL ok=FALSE;
-    if(!CryptCreateHash(d->provider,CALG_SHA_256,0,0,&hash)){
-        InterlockedExchange(&d->error,1);
-    }else{
-        U remaining=f->size;
-        while(remaining && !d->stop){
-            DWORD n=0,want=(DWORD)min(remaining,DUP_CHUNK);
-            if(!ReadFile(h,d->left,want,&n,NULL) || !n)break;
-            if(!CryptHashData(hash,d->left,n,0)){InterlockedExchange(&d->error,1);break;}
-            remaining-=n;
-        }
-        DWORD n=32;
-        if(!remaining){
-            ok=CryptGetHashParam(hash,HP_HASHVAL,f->digest,&n,0) && n==32;
-            if(!ok)InterlockedExchange(&d->error,1);
-        }
-        CryptDestroyHash(hash);
-    }
-    CloseHandle(h);
-    if(ok)InterlockedIncrement(&d->hashed);
-    return ok;
-}
-static BOOL dupSame(DupScan *d,HANDLE left,DupFile *other)
-{
-    HANDLE right=dupReadHandle(other,FALSE);
-    if(right==INVALID_HANDLE_VALUE){InterlockedIncrement(&d->skipped);return FALSE;}
-    U remain=other->size;
-    LARGE_INTEGER zero={0};
-    if(SetFilePointerEx(left,zero,NULL,FILE_BEGIN)){
-        while(remain && !d->stop){
-            DWORD n=0,m=0,want=(DWORD)min(remain,DUP_CHUNK);
-            if(!ReadFile(left,d->left,want,&n,NULL) || n!=want ||
-               !ReadFile(right,d->right,want,&m,NULL) || m!=want || memcmp(d->left,d->right,n))break;
-            remain-=n;
-        }
-    }
-    CloseHandle(right);
-    if(remain)InterlockedIncrement(&d->skipped);
-    return remain==0;
-}
-// Blood groups candidates and chooses rows. Keep file handles, native array
-// ownership and the UI publication barrier on this side of the ABI.
-extern void lx_duplicates(DupScan *d,int count,int capacity);
+_Static_assert(CALG_SHA_256==0x800c && HP_HASHVAL==2 && PROV_RSA_AES==24 &&
+    (CRYPT_VERIFYCONTEXT|CRYPT_SILENT)==0xf0000040 && offsetof(BY_HANDLE_FILE_INFORMATION,nFileIndexHigh)==44,
+    "Blood duplicate provider ABI");
+extern void lx_duplicates(DupScan *,int,int,BYTE *,size_t,BYTE *,size_t);
 int lx_dup_stopped(DupScan *d) { return d->stop || d->error || d->limited==2; }
 void lx_dup_skip(DupScan *d,int count) { InterlockedExchangeAdd(&d->skipped,count); }
 void lx_dup_limit(DupScan *d) { InterlockedExchange(&d->limited,2); }
@@ -166,16 +68,15 @@ void lx_dup_order_sizes(DupScan *d)
     qsort(d->all,d->files,sizeof *d->all,dupSizeOrder);
 }
 U lx_dup_size(DupScan *d,int i) { return d->all[i].size; }
-int lx_dup_hash_into(DupScan *d,int i,int slot)
+void lx_dup_error(DupScan *d){InterlockedExchange(&d->error,1);}
+void lx_dup_commit(DupScan *d,int i,int slot,U id,const BYTE *digest)
 {
-    if(!d->provider && !CryptAcquireContextW(&d->provider,NULL,NULL,PROV_RSA_AES,CRYPT_VERIFYCONTEXT|CRYPT_SILENT)){
-        InterlockedExchange(&d->error,1);return 0;
-    }
-    if(!dupHash(d,d->all+i))return 0;
+    d->all[i].id=id;
+    memcpy(d->all[i].digest,digest,32);
     if(i!=slot){
         DupFile tmp=d->all[slot];d->all[slot]=d->all[i];d->all[i]=tmp;
     }
-    return 1;
+    InterlockedIncrement(&d->hashed);
 }
 void lx_dup_order_hashes(DupScan *d,int start,int count)
 {
@@ -188,11 +89,10 @@ int lx_dup_equal_hash(DupScan *d,int a,int b)
 U lx_dup_identity(DupScan *d,int i) { return d->all[i].id; }
 HANDLE lx_dup_open(DupScan *d,int i)
 {
-    HANDLE h=dupReadHandle(d->all+i,FALSE);
-    return h==INVALID_HANDLE_VALUE ? NULL : h;
+    return CreateFileW(d->all[i].path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,
+        FILE_FLAG_SEQUENTIAL_SCAN|FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_OPEN_NO_RECALL,NULL);
 }
-int lx_dup_same(DupScan *d,HANDLE left,int other) { return dupSame(d,left,d->all+other); }
-void lx_dup_close(HANDLE h) { CloseHandle(h); }
+int lx_dup_bytes(const BYTE *a,const BYTE *b,DWORD n){return n<=DUP_CHUNK && !memcmp(a,b,n);}
 void lx_dup_publish(DupScan *d,int first,int other,int group)
 {
     LONG next=d->shown;
@@ -211,9 +111,8 @@ static DWORD WINAPI dupWorker(void *arg)
     DupScan *d=arg;
     SetThreadPriority(GetCurrentThread(),THREAD_MODE_BACKGROUND_BEGIN);
     exposeCloudMetadata();
-    dupWalk(d,0);
-    lx_duplicates(d,d->files,DUP_MAX_RESULTS);
-    if(d->provider)CryptReleaseContext(d->provider,0);
+    lx_dup_paths(d,d->path,N);
+    lx_duplicates(d,d->files,DUP_MAX_RESULTS,d->left,DUP_CHUNK,d->right,DUP_CHUNK);
     for(int i=0;i<d->files;i++)free(d->all[i].path);
     free(d->all);d->all=NULL;
     return 0;

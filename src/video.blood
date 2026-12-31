@@ -1,0 +1,137 @@
+namespace veyndir
+
+// Media Foundation timestamps are in 100 ns units. The worker takes
+// one atomic snapshot, consuming a pending seek under the same lock.
+@repr(C)
+struct VideoState {
+    position: i64 = 0
+    seek: i64 = -1
+    playing: i32 = 0
+    quit: i32 = 0
+}
+
+extern service Video {
+    fn state(ctx: u64, mut state: VideoState) = "lx_video_state"
+    fn seek(ctx: u64, target: i64) -> i32 = "lx_video_seek"
+    fn read(ctx: u64, mut stamp: i64) -> i32 = "lx_video_read"
+    fn drop(ctx: u64) = "lx_video_drop"
+    fn decode(ctx: u64) -> i32 = "lx_video_decode"
+    fn present(ctx: u64, stamp: i64, force: i32) -> i32 = "lx_video_present"
+    fn ended(ctx: u64) -> i32 = "lx_video_ended"
+    fn wait(event: u64, milliseconds: u32) -> u32 = "WaitForSingleObject"
+    fn clock() -> u64 = "GetTickCount64"
+}
+
+fn video_delay(stamp: i64, origin: i64, elapsed: u64) -> u32 {
+    if origin < 0 || stamp <= origin { return 0 }
+    let due = ((stamp-origin)/10000).to_u64()
+    if due <= elapsed { return 0 }
+    if due-elapsed > 1000 { return 1000 }
+    (due-elapsed).to_u32()
+}
+
+fn video_player(ctx: u64, wake: u64) -> i32 needs { Video } {
+    let target = 0i64
+    let origin = -1i64
+    let clock = 0u64
+    let need = 1i32
+    let skips = 0i32
+    let state = VideoState {}
+    while true {
+        Video.state(ctx,mut state)
+        if state.quit != 0 { return 1 }
+        if state.seek >= 0 {
+            target = state.seek
+            if Video.seek(ctx,target) == 0 { target = 0 }
+            need = 1
+            origin = -1
+            skips = 0
+        }
+        if state.playing == 0 && need == 0 {
+            origin = -1
+            if Video.wait(wake,0xffffffff) == 0xffffffff { return 0 }
+            continue
+        }
+        if state.playing != 0 && origin < 0 {
+            origin = if need != 0 { target } else { state.position }
+            clock = Video.clock()
+        }
+        let stamp = 0i64
+        let result = Video.read(ctx,mut stamp)
+        if result == 0 { return 0 }
+        if result == 1 {
+            if Video.ended(ctx) == 0 { return 0 }
+            need = 0
+            continue
+        }
+        if result == 2 {
+            skips += 1
+            if skips > 512 { return 0 }
+            continue
+        }
+        // Seek may land on an earlier keyframe. Limit pre-roll work.
+        if stamp < target-330000 {
+            skips += 1
+            if skips < 240 { Video.drop(ctx); continue }
+        }
+        if Video.decode(ctx) == 0 { return 0 }
+        if state.playing != 0 && need == 0 && stamp > origin {
+            let delay = video_delay(stamp,origin,Video.clock()-clock)
+            if delay != 0 { let _ = Video.wait(wake,delay) }
+        }
+        if Video.present(ctx,if stamp > 0 { stamp } else { 0 },need) != 0 {
+            need = 0
+            skips = 0
+            target = 0
+        }
+    }
+    0
+}
+
+@export("lx_video_play")
+pub fn play_video(ctx: u64, wake: u64) -> i32 {
+    provide { Video } { video_player(ctx,wake) }
+}
+
+fn video_target(duration: i64, position: i64, delta: i32, fraction: i32) -> i64 {
+    if duration <= 0 || duration >= 86400000000000i64 { return -1 }
+    if duration <= 500000 { return 0 }
+    let end = duration-500000
+    let base = if position < 0 { 0i64 } else if position > duration { duration } else { position }
+    let part = if fraction > 1000 { 1000i32 } else { fraction }
+    let to = if delta != 0 { base + delta.to_i64()*10000000 } else { duration*part.to_i64()/1000 }
+    if to < 0 { return 0 }
+    if to > end { end } else { to }
+}
+
+@export("lx_video_control")
+pub fn video_control(duration: i64, position: i64, ended: i32, delta: i32, fraction: i32, mut seek: i64, mut playing: i32) {
+    if delta != 0 || fraction >= 0 {
+        let target = video_target(duration,position,delta,fraction)
+        if target >= 0 { seek = target }
+    } else {
+        if ended != 0 { seek = 0 }
+        playing = if playing == 0 { 1 } else { 0 }
+    }
+}
+
+test "video seeks clamp, preserve pause and restart after end" {
+    assert video_target(100000000,0,-5,-1) == 0
+    assert video_target(100000000,60000000,5,-1) == 99500000
+    assert video_target(100000000,0,0,250) == 25000000
+    assert video_target(10000,0,0,500) == 0
+    assert video_target(0,0,5,-1) == -1
+    let seek = -1i64
+    let playing = 0i32
+    video_control(100000000,0,0,5,-1,mut seek,mut playing)
+    assert seek == 50000000 && playing == 0
+    video_control(100000000,0,1,0,-1,mut seek,mut playing)
+    assert seek == 0 && playing == 1
+}
+
+test "video pacing subtracts elapsed time and bounds long waits" {
+    assert video_delay(333333,0,10) == 23
+    assert video_delay(333333,0,40) == 0
+    assert video_delay(50000,50001,0) == 0
+    assert video_delay(200000000,0,0) == 1000
+}

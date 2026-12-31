@@ -2,11 +2,6 @@ namespace veyndir
 
 // Classify already-enumerated metadata. Never open a placeholder to decide
 // whether to descend. The four variant bits belong to the Cloud Files family.
-@export("lx_walk_kind")
-pub fn native_walk_kind(attr: u32, tag: u32, cloud: i32, search: i32) -> i32 {
-    walk_kind(attr,tag,cloud,search)
-}
-
 fn walk_kind(attr: u32, tag: u32, cloud: i32, search: i32) -> i32 {
     let dir = (attr & 16) != 0
     let link = (attr & 1024) != 0

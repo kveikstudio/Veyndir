@@ -8,7 +8,7 @@ typedef struct {
     int kind;
 } CompareStamp;
 typedef struct { CompareStamp stamp; WCHAR name[1]; } CompareItem;
-typedef struct { CompareItem **items; int count,capacity; } CompareSide;
+typedef struct { CompareItem **items; int count; } CompareSide;
 typedef struct { CompareStamp left,right; int reason; WCHAR name[1]; } CompareDiff;
 typedef struct {
     LONG refs;
@@ -52,40 +52,24 @@ static void compareDispose(CompareSide *s)
     for(int i=0;i<s->count;i++) free(s->items[i]);
     free(s->items);
 }
-// path ends in a backslash. Never infer absence from a failed enumeration.
-static int compareEnumerate(CompareJob *c,CompareSide *s,WCHAR *path,size_t len)
+_Static_assert(sizeof(CompareItem)==32 && sizeof(void *)==8,"Blood comparison budget");
+extern int lx_compare_side(CompareJob *,CompareSide *,const WCHAR *,size_t,size_t *);
+int lx_cmp_cancelled(CompareJob *c){return c->cancel || c->limited;}
+void lx_cmp_limit(CompareJob *c){c->limited=1;}
+void lx_cmp_sort(CompareSide *s){qsort(s->items,s->count,sizeof *s->items,compareNames);}
+int lx_cmp_add(CompareSide *s,const WIN32_FIND_DATAW *f,int kind,int grow,size_t length)
 {
-    WIN32_FIND_DATAW f;
-    path[len]='*'; path[len+1]=0;
-    HANDLE h=cloudFindFirst(path,&f,0);
-    DWORD err=GetLastError();
-    path[len]=0;
-    if(h==INVALID_HANDLE_VALUE) return err==ERROR_FILE_NOT_FOUND;
-    int ok=0;
-    do {
-        if(c->cancel) break;
-        if(dots(f.cFileName)) continue;
-        if(s->count==s->capacity) {
-            int n=s->capacity?s->capacity*2:32;
-            c->scratch+=(n-s->capacity)*sizeof(CompareItem*);
-            if(c->scratch>12*1024*1024) { c->limited=1; break; }
-            CompareItem **v=realloc(s->items,n*sizeof *v);
-            if(!v) { c->limited=1; break; }
-            s->items=v; s->capacity=n;
-        }
-        size_t cost=sizeof(CompareItem)+wcslen(f.cFileName)*sizeof(WCHAR);
-        c->scratch+=cost+16;
-        if(c->scratch>12*1024*1024) { c->limited=1; break; }
-        CompareItem *v=malloc(cost);
-        if(!v) { c->limited=1; break; }
-        wcscpy(v->name,f.cFileName);
-        v->stamp=(CompareStamp){bytes(&f),f.ftLastWriteTime,f.dwFileAttributes,cloudWalkKind(&f,0)};
-        s->items[s->count++]=v;
-    } while(FindNextFileW(h,&f));
-    if(!c->limited && !c->cancel && GetLastError()==ERROR_NO_MORE_FILES) ok=1;
-    FindClose(h);
-    if(ok && s->count>1) qsort(s->items,s->count,sizeof *s->items,compareNames);
-    return ok;
+    if(grow){
+        CompareItem **v=realloc(s->items,(size_t)grow*sizeof *v);
+        if(!v)return 0;
+        s->items=v;
+    }
+    CompareItem *v=malloc(sizeof *v+length*sizeof(WCHAR));
+    if(!v)return 0;
+    memcpy(v->name,f->cFileName,(length+1)*sizeof(WCHAR));
+    v->stamp=(CompareStamp){bytes(f),f->ftLastWriteTime,f->dwFileAttributes,kind};
+    s->items[s->count++]=v;
+    return 1;
 }
 // Blood drives the sorted merge, descent and metadata decisions. The worker
 // lends one bounded set of frames for the duration of lx_compare. No frame
@@ -110,8 +94,8 @@ int lx_cmp_open(CompareStack *ctx,int level,size_t a,size_t b,int *nl,int *nr)
     CompareJob *c=ctx->job;
     CompareLevel *f=&ctx->levels[level];
     *f=(CompareLevel){.la=a,.lb=b,.memory=c->scratch};
-    if(c->cancel || c->limited || !compareEnumerate(c,&f->left,c->a,a) ||
-       !compareEnumerate(c,&f->right,c->b,b)) return 0;
+    if(c->cancel || c->limited || !lx_compare_side(c,&f->left,c->a,a,&c->scratch) ||
+       !lx_compare_side(c,&f->right,c->b,b,&c->scratch)) return 0;
     *nl=f->left.count;
     *nr=f->right.count;
     return 1;

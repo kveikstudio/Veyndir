@@ -19,12 +19,16 @@ fn preview_ext(path: [u16], names: [u8]) -> bool {
 }
 
 @export("lx_video_type")
-pub fn video_type(path: [u16]) -> i32 {
+pub fn video_type(path: [u16]) -> i32 { video_format(path) }
+
+fn video_format(path: [u16]) -> i32 {
     if preview_ext(path,b"mp4 mov m4v wmv avi mkv webm mpg mpeg 3gp m2ts mts") { 1 } else { 0 }
 }
 
 @export("lx_office_type")
-pub fn office_type(path: [u16]) -> i32 {
+pub fn office_type(path: [u16]) -> i32 { office_format(path) }
+
+fn office_format(path: [u16]) -> i32 {
     if preview_ext(path,b"docx docm dotx dotm") { return 1 }
     if preview_ext(path,b"xlsx xlsm xltx xltm") { return 2 }
     if preview_ext(path,b"pptx pptm ppsx ppsm potx potm") { return 3 }
@@ -32,8 +36,7 @@ pub fn office_type(path: [u16]) -> i32 {
     0
 }
 
-@export("lx_preview_type")
-pub fn preview_type(name: [u16]) -> i32 {
+fn preview_type(name: [u16]) -> i32 {
     if gallery_ext(name,b"pdf") { return 1 }
     if preview_ext(name,b"png jpg jpeg bmp gif ico webp avif heic heif tif tiff jpe jfif wdp jxr") { return 2 }
     if ar_eq_ascii(name,b"license") || ar_eq_ascii(name,b"readme") ||
@@ -42,8 +45,7 @@ pub fn preview_type(name: [u16]) -> i32 {
 }
 
 // -1 binary, 0 ordinary UTF-8/ANSI, 2 UTF-16LE, 3 UTF-8 BOM.
-@export("lx_text_bom")
-pub fn text_bom(data: [u8]) -> i32 {
+fn text_bom(data: [u8]) -> i32 {
     if data.len() >= 2 && data[0] == 255 && data[1] == 254 { return 2 }
     for i in 0..data.len() { if data[i] == 0 { return -1 } }
     if data.len() >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { return 3 }
@@ -52,8 +54,7 @@ pub fn text_bom(data: [u8]) -> i32 {
 
 // Count expansion first. The adapter only grows the existing buffer when
 // necessary, and the backwards pass cannot overwrite unread source text.
-@export("lx_text_length")
-pub fn text_length(text: [u16]) -> u64 {
+fn text_length(text: [u16]) -> u64 {
     let n = text.len()
     for i in 0..text.len() {
         if text[i] == 10 && (i == 0 || text[i-1] != 13) { n += 1 }

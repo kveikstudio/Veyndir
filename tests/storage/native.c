@@ -36,10 +36,23 @@ static int archiveTest(void)
     MUST(arPath(j,L"folder/\u65e5\u672c/x.txt",0));
     HANDLE f=CreateFileW(j->work,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     MUST(f!=INVALID_HANDLE_VALUE);
-    DWORD n=0; MUST(WriteFile(f,"ABCDEF",6,&n,NULL)); CloseHandle(f);
+    enum { PAYLOAD=2*LX_AR_BUFFER+3 };
+    BYTE *data=malloc(PAYLOAD),*restored=malloc(PAYLOAD+1);
+    MUST(data && restored);
+    for(int i=0;i<PAYLOAD;i++)data[i]=(BYTE)((i*37)^(i>>12));
+    DWORD n=0; MUST(WriteFile(f,data,PAYLOAD,&n,NULL) && n==PAYLOAD); CloseHandle(f);
     cp(j->source,j->output);
+    // Exercise collision handling and handle-only cleanup on a failed pack.
+    f=lx_pack_output(j->source,wcslen(j->source),L"folder",6,j->output,N);
+    MUST(f!=INVALID_HANDLE_VALUE && lx_pack_close(f,1)==1);
+    WCHAR previous[MAX_PATH];
+    cp(previous,j->output);
+    f=lx_pack_output(j->source,wcslen(j->source),L"folder",6,j->output,N);
+    MUST(f!=INVALID_HANDLE_VALUE && !wcscmp(PathFindFileNameW(j->output),L"folder (2).zip"));
+    MUST(lx_pack_close(f,0)==-1 && !PathFileExistsW(j->output) && PathFileExistsW(previous));
     WCHAR *names[]={L"folder"};j->names=names;j->count=1;
     MUST(arPack(j));
+    MUST(!wcscmp(PathFindFileNameW(j->output),L"folder (2).zip"));
     MUST(archiveType(j->output)==1);
     ArBrowser *b=calloc(1,sizeof *b); MUST(b); b->refs=2;
     cp(b->source,j->output);
@@ -54,9 +67,11 @@ static int archiveTest(void)
     MUST(arUnpack(j));
     MUST(join(j->work,j->output,L"folder\\\u65e5\u672c\\x.txt")==0);
     f=CreateFileW(j->work,GENERIC_READ,0,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL); MUST(f!=INVALID_HANDLE_VALUE);
-    BYTE buf[12]; MUST(ReadFile(f,buf,sizeof buf,&n,NULL)&&n==6&&!memcmp(buf,"ABCDEF",6)); CloseHandle(f);
+    MUST(ReadFile(f,restored,PAYLOAD+1,&n,NULL) && n==PAYLOAD && !memcmp(data,restored,PAYLOAD));
+    CloseHandle(f);
+    free(data);free(restored);
     free(j);
-    puts("PASS native path validation, ZIP packing, archive browser, selective extraction and content check");
+    puts("PASS native path validation, ZIP packing, archive browser, selective extraction and three-block byte equality");
     return 0;
 }
 
@@ -422,9 +437,152 @@ static int directoryTest(void)
     return 0;
 }
 
+static int treeTest(void)
+{
+    MUST(CreateDirectoryW(L"left",NULL) && CreateDirectoryW(L"right",NULL));
+    MUST(CreateDirectoryW(L"left\\child",NULL) && CreateDirectoryW(L"right\\child",NULL));
+    const WCHAR *names[]={L"left\\child\\one.txt",L"left\\two.txt",L"left\\three.txt",L"left\\zero",L"right\\child\\other.txt"};
+    BYTE *block=calloc(1,DUP_CHUNK);
+    MUST(block);
+    for(int i=0;i<5;i++){
+        HANDLE f=CreateFileW(names[i],GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+        MUST(f!=INVALID_HANDLE_VALUE);
+        DWORD written=0;
+        if(i!=3){
+            MUST(WriteFile(f,block,DUP_CHUNK,&written,NULL) && written==DUP_CHUNK);
+            MUST(WriteFile(f,i==2?"ABX":"ABC",3,&written,NULL) && written==3);
+        }
+        CloseHandle(f);
+    }
+    free(block);
+    WCHAR left[MAX_PATH],right[MAX_PATH];
+    DWORD a=GetFullPathNameW(L"left",MAX_PATH,left,NULL),b=GetFullPathNameW(L"right",MAX_PATH,right,NULL);
+    MUST(a && a<MAX_PATH && b && b<MAX_PATH);
+    DupScan *d=calloc(1,sizeof *d);
+    MUST(d);cp(d->path,left);
+    d->stop=1;
+    lx_dup_paths(d,d->path,N);
+    MUST(!d->files && !wcscmp(d->path,left));
+    d->stop=0;
+    HANDLE worker=CreateThread(NULL,0,dupWorker,d,0,NULL);
+    MUST(worker && WaitForSingleObject(worker,15000)==WAIT_OBJECT_0);
+    CloseHandle(worker);
+    MUST(!d->error && !d->limited && d->files==3 && d->skipped==1);
+    MUST(d->hashed==3 && d->groups==1 && d->shown==2 && !wcscmp(d->path,left));
+    for(int i=0;i<2;i++){
+        MUST(!wcsstr(d->rows[i].path,L"three") && d->rows[i].size==DUP_CHUNK+3);
+        free(d->rows[i].path);
+    }
+    free(d);
+    for(int mode=0;mode<4;mode++){
+        CompareJob *c=calloc(1,sizeof *c);
+        MUST(c);
+        c->refs=1;
+        fmt(c->a,L"%s\\",left);
+        fmt(c->b,mode==1?L"%s\\absent\\":L"%s\\",right);
+        c->prefix=wcslen(c->a);
+        c->cancel=mode==2;
+        c->scratch=mode==3 ? 12*1024*1024 : 0;
+        CompareStack stack={.job=c};
+        lx_compare(&stack,c->prefix,wcslen(c->b));
+        if(mode==0){
+            MUST(c->used==5 && !c->skips && !c->limited);
+            MUST(!wcscmp(c->diffs[0]->name,L"child\\one.txt") && c->diffs[0]->reason==CMP_LEFT);
+            MUST(!wcscmp(c->diffs[1]->name,L"child\\other.txt") && c->diffs[1]->reason==CMP_RIGHT);
+        }
+        if(mode==1)MUST(c->used==1 && c->skips==1 && c->diffs[0]->reason==CMP_SKIP);
+        if(mode==2)MUST(!c->used && !c->limited);
+        if(mode==3)MUST(!c->used && c->limited);
+        MUST(c->scratch==(mode==3?12*1024*1024:0));
+        compareRelease(c);
+    }
+    puts("PASS duplicate byte confirmation, empty files, nested comparison, missing side, cancellation and memory limit");
+    return 0;
+}
+
+// Optional: run with a local two-to-five-second MP4 fixture.
+static int videoTest(void)
+{
+    if(!PathFileExistsW(L"sample.mp4"))return 0;
+    VeyndirVideo *v=calloc(1,sizeof *v);
+    MUST(v);
+    v->refs=2;
+    v->seek=-1;
+    v->wake=CreateEventW(NULL,FALSE,FALSE,NULL);
+    v->h=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,320,120,NULL,NULL,GetModuleHandleW(NULL),NULL);
+    MUST(v->wake && v->h && GetFullPathNameW(L"sample.mp4",N,v->name,NULL));
+    HANDLE worker=CreateThread(NULL,0,videoWorker,v,0,NULL);
+    MUST(worker);
+    for(int stage=0;stage<5;stage++){
+        if(stage==1)videoControl(v,0,500);
+        if(stage==2 || stage==3 || stage==4)videoControl(v,0,-1);
+        int ready=0;
+        for(int i=0;i<500 && !ready;i++){
+            Sleep(20);
+            AcquireSRWLockShared(&v->lock);
+            int failed=v->error;
+            if(stage==0)ready=v->data && v->width && v->height && v->duration>0 && !v->playing;
+            if(stage==1)ready=!v->playing && v->position>=v->duration/2-330000;
+            if(stage==2)ready=v->ended && !v->playing;
+            if(stage==3)ready=v->playing && !v->ended && v->position<v->duration/2;
+            if(stage==4)ready=!v->playing;
+            ReleaseSRWLockShared(&v->lock);
+            MUST(!failed);
+        }
+        if(!ready)fprintf(stderr,"video stage %d timeout\n",stage);
+        MUST(ready);
+    }
+    AcquireSRWLockExclusive(&v->lock);
+    v->quit=1;
+    SetEvent(v->wake);
+    ReleaseSRWLockExclusive(&v->lock);
+    MUST(WaitForSingleObject(worker,5000)==WAIT_OBJECT_0 && v->refs==1);
+    CloseHandle(worker);
+    DestroyWindow(v->h);
+    videoRelease(v);
+    puts("PASS Media Foundation first frame, paused seek, playback, end, replay, pause and shutdown");
+    return 0;
+}
+
+static int textTest(void)
+{
+    const BYTE utf8[]={239,187,191,195,164,10,65,13,10};
+    const BYTE utf16[]={255,254,0xe5,0x65,10,0,65,0,42};
+    const BYTE binary[]={65,0,66};
+    BYTE *large=malloc(131073);
+    MUST(large);
+    memset(large,'x',131073);
+    const BYTE *content[]={utf8,utf16,binary,binary,large,large};
+    DWORD lengths[]={sizeof utf8,sizeof utf16,sizeof binary,0,131072,131073};
+    for(int i=0;i<6;i++){
+        PreviewData *d=calloc(1,sizeof *d);
+        MUST(d);
+        fmt(d->title,L"text-%d.txt",i);
+        MUST(GetFullPathNameW(d->title,N,d->path,NULL));
+        HANDLE f=CreateFileW(d->path,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+        MUST(f!=INVALID_HANDLE_VALUE);
+        DWORD written=0;
+        MUST(WriteFile(f,content[i],lengths[i],&written,NULL) && written==lengths[i]);
+        CloseHandle(f);
+        int note=lx_preview_read(d,d->path,wcslen(d->path)+1,d->title,wcslen(d->title),0);
+        if(i==2){MUST(note==29 && !d->text);}
+        else{
+            MUST(d->text && note==(i==5?18:0));
+            if(i==0)MUST(!wcscmp(d->text,L"\u00e4\r\nA\r\n"));
+            if(i==1)MUST(!wcscmp(d->text,L"\u65e5\r\nA"));
+            if(i==3)MUST(!*d->text);
+            if(i>=4)MUST(wcslen(d->text)==131072);
+        }
+        previewFree(d);
+    }
+    free(large);
+    puts("PASS text preview UTF-8 BOM, odd UTF-16LE, binary, empty, exact limit and truncation");
+    return 0;
+}
+
 int lx_start(void)
 {
-    if(measureTest() || quickListTest() || directoryTest() || storageTest() || archiveTest() || transferTest()) ExitProcess(1);
+    if(textTest() || videoTest() || treeTest() || measureTest() || quickListTest() || directoryTest() || storageTest() || archiveTest() || transferTest()) ExitProcess(1);
     HANDLE ok=CreateFileW(L"checks.passed",GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     if(ok==INVALID_HANDLE_VALUE) ExitProcess(2);
     CloseHandle(ok);
