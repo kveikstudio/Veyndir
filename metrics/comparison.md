@@ -1,63 +1,65 @@
 # Five Windows file managers compared
 
-[Back to Veyndir](../README.md) · [Mixed runs](comparison-0.16.csv) · [Shared shell](shell-0.16.csv) · [Direct comparison](pair-0.16.csv) · [Thumbnails](#thumbnail-memory) · [Reproduce](#repeat-the-test)
+[Back to Veyndir](../README.md) · [Mixed runs](comparison-0.17.csv) · [Shared shell](shell-0.17.csv) · [Direct comparison](pair-0.17.csv) · [Thumbnails](#thumbnail-memory) · [Reproduce](#repeat-the-test)
 
 ## Responding window and memory
 
 | App | Responding, 100 | Responding, 2,000 | Private MiB (100 / 2,000) | Working set MiB (100 / 2,000) |
 | --- | ---: | ---: | ---: | ---: |
-| **Veyndir 0.16.0** | 61.2 ms | 58.9 ms | 3.55 / 3.71 | 22.60 / 22.71 |
-| Veyndir 0.15.0 | 63.0 ms | 65.5 ms | 3.59 / 3.73 | 22.57 / 22.71 |
-| Blood Explorer v0.2.0 | 153.3 ms | 154.8 ms | 142.35 / 142.69 | 143.28 / 143.54 |
-| Opah v0.1.1 | 156.5 ms | 149.1 ms | 133.98 / 141.35 | 92.62 / 93.20 |
-| VeinExplorer 0.4.1 | 115.3 ms | 118.3 ms | 174.02 / 173.77 | 160.05 / 160.77 |
-| Windows Explorer, new process | 733.9 ms | 858.7 ms | 174.44 / 175.26 | 250.45 / 251.37 |
-| Windows Explorer, existing shell (memory delta) | 372.4 ms | 365.3 ms | +1.63 / +1.68 | +2.13 / +2.07 |
+| **Veyndir 0.17.0** | 55.1 ms | 55.8 ms | 3.59 / 3.69 | 22.61 / 22.73 |
+| Veyndir 0.16.0 | 54.2 ms | 59.8 ms | 3.59 / 3.68 | 22.57 / 22.73 |
+| Blood Explorer v0.2.0 | 135.4 ms | 133.8 ms | 142.66 / 143.15 | 143.27 / 143.50 |
+| Opah v0.1.1 | 132.1 ms | 134.2 ms | 132.96 / 140.88 | 92.58 / 93.32 |
+| VeinExplorer 0.4.1 | 112.8 ms | 114.2 ms | 173.05 / 173.52 | 160.00 / 160.44 |
+| Windows Explorer, new process | 762.3 ms | 769.2 ms | 174.61 / 174.67 | 249.81 / 251.71 |
+| Windows Explorer, existing shell (memory delta) | 334.1 ms | 338.7 ms | +1.61 / +1.60 | +2.12 / +2.01 |
 
 The first two columns after the app name are medians to a responding window in folders containing 100 and 2,000 files. Only the last row subtracts a memory baseline. Windows 11 build 26300, explorer.exe file version 10.0.26100.1421, Ryzen AI Max+ 395. Recorded 31 December 2026. Each series excludes one warm-up per folder. Decimal commas in the CSV files are quoted. Background CPU load varied during this session. Use measurements from the same series when comparing builds.
 
 | App | Visible, 100 | Visible, 2,000 | Response range, 100 | Response range, 2,000 |
 | --- | ---: | ---: | ---: | ---: |
-| **Veyndir 0.16.0** | 36.6 ms | 35.4 ms | 54.8–196.7 ms | 52.6–131.0 ms |
-| Veyndir 0.15.0 | 37.9 ms | 40.5 ms | 55.3–65.5 ms | 53.1–365.7 ms |
-| Blood Explorer v0.2.0 | 118.3 ms | 116.7 ms | 139.3–378.2 ms | 133.4–220.0 ms |
-| Opah v0.1.1 | 115.9 ms | 113.2 ms | 134.2–308.6 ms | 129.4–398.8 ms |
-| VeinExplorer 0.4.1 | 108.0 ms | 110.5 ms | 107.7–220.9 ms | 110.1–272.8 ms |
-| Windows Explorer, new process | 664.6 ms | 743.6 ms | 648.1–901.1 ms | 762.7–1124.5 ms |
-| Windows Explorer, existing shell (memory delta) | 304.2 ms | 302.8 ms | 352.6–653.0 ms | 346.4–597.1 ms |
+| **Veyndir 0.17.0** | 36.3 ms | 35.6 ms | 53.4–65.1 ms | 54.4–59.2 ms |
+| Veyndir 0.16.0 | 35.6 ms | 35.7 ms | 52.7–56.3 ms | 55.9–67.0 ms |
+| Blood Explorer v0.2.0 | 104.1 ms | 99.4 ms | 132.7–141.1 ms | 130.2–140.3 ms |
+| Opah v0.1.1 | 99.4 ms | 99.3 ms | 130.2–134.2 ms | 129.4–135.0 ms |
+| VeinExplorer 0.4.1 | 104.1 ms | 107.1 ms | 109.1–116.0 ms | 110.5–196.9 ms |
+| Windows Explorer, new process | 676.6 ms | 688.0 ms | 756.5–787.1 ms | 763.0–810.2 ms |
+| Windows Explorer, existing shell (memory delta) | 277.6 ms | 279.5 ms | 330.4–342.5 ms | 329.9–357.8 ms |
 
 Only the existing Windows shell row measures changes across a shared process. Other rows show total process sizes. Use the longer paired series below to compare the two Veyndir builds.
 
-## Veyndir 0.15.0 and 0.16.0 head to head
+## Veyndir 0.16.0 and 0.17.0 head to head
 
 Ten alternating warm launches per folder and executable. Medians average the central observations.
 
-| Files | Visible, 0.15.0 → 0.16.0 | Responding, 0.15.0 → 0.16.0 | Private MiB, 0.15.0 → 0.16.0 |
+| Files | Visible, 0.16.0 → 0.17.0 | Responding, 0.16.0 → 0.17.0 | Private MiB, 0.16.0 → 0.17.0 |
 | ---: | ---: | ---: | ---: |
-| 100 | 63.70 → 57.40 ms | 111.25 → 87.35 ms | 3.550 → 3.560 |
-| 2,000 | 73.30 → 52.05 ms | 119.45 → 84.55 ms | 3.720 → 3.710 |
+| 100 | 37.70 → 35.90 ms | 54.85 → 55.60 ms | 3.560 → 3.585 |
+| 2,000 | 35.85 → 35.75 ms | 58.60 → 57.50 ms | 3.695 → 3.715 |
 
-A second series used 25 measured starts per executable and folder without waiting 1.2 seconds to sample memory. [Startup data](rapid-0.16.csv)
+A second series used 25 measured starts per executable and folder without waiting 1.2 seconds to sample memory. [Startup data](rapid-0.17.csv)
 
-| Files | Visible, 0.15.0 → 0.16.0 | Responding, 0.15.0 → 0.16.0 |
+| Files | Visible, 0.16.0 → 0.17.0 | Responding, 0.16.0 → 0.17.0 |
 | ---: | ---: | ---: |
-| 100 | 38.6 → 38.5 ms | 58.9 → 58.4 ms |
-| 2,000 | 37.8 → 38.0 ms | 61.4 → 62.1 ms |
+| 100 | 35.5 → 35.3 ms | 51.9 → 51.6 ms |
+| 2,000 | 35.5 → 34.9 ms | 53.7 → 52.5 ms |
 
-In 25 warm starts per folder, median response time changed by −0.5 ms at 100 files and +0.7 ms at 2,000 files. Private memory in the ten-round run changed by +0.010 and −0.010 MiB respectively. Listing 20,000 files took 134.60 ms versus 143.99 ms. Small differences can reflect system load.
+In 25 warm starts per folder, median response time changed by −0.3 ms at 100 files and −1.2 ms at 2,000 files. Private memory in the ten-round run changed by +0.025 and +0.020 MiB respectively. Listing 20,000 files took 132.20 ms versus 132.55 ms. Small differences can reflect system load.
 
-**Within-round differences.** For each pass, subtract the time for 0.15.0 from the time for 0.16.0. Across 25 passes, the middle half of these differences ran from −4.9 to +2.6 ms with 100 files and −1.6 to +2.7 ms with 2,000 files. Version 0.16.0 responded sooner in 13 of 25 and 11 of 25 passes respectively. At 20,000 files the median paired difference was −2.10 ms. The difference between the two separate medians can be larger. These samples do not establish a consistent launch speed improvement.
+**Within-round differences.** Subtracting the previous build's response time from the new build's in each of 25 rounds gave a median of +0.3 ms for 100 files and −1.1 ms for 2,000 files. The middle half of the differences ranged from −1.1 to +1.0 ms and −3.2 to +1.3 ms respectively. The new build responded sooner in 11 and 15 rounds, with a tie in each series. Paired differences can have a different median from the difference between the two separate medians. These samples do not establish a consistent launch speed improvement.
 
-The unsigned ZIP includes the measured executable from [Windows build 53016260175](https://github.com/kveikstudio/Veyndir/actions/runs/53016260175) and updated documentation and measurements. EXE SHA-256 `bbb7bb6c243a7bde61bcab3ad88d527602d921bb73a5c4294610e647dc24ab6a`. See [the Blood migration](../docs/Blood.md) and [the previous startup analysis](https://github.com/kveikstudio/Veyndir/blob/v0.10.1/metrics/comparison.md#where-the-startup-time-went).
+In the memory series, the new build used more private memory in 7 of 10 rounds at 100 files and 8 of 10 at 2,000 files. Median within-round differences were +0.015 and +0.030 MiB. At 20,000 files the median paired difference was −0.008 MiB for private memory and +0.94 ms for listing time.
+
+The unsigned ZIP includes the measured executable from [Windows build 53020841469](https://github.com/kveikstudio/Veyndir/actions/runs/53020841469) and updated documentation and measurements. EXE SHA-256 `c015d2f1e396227ce98c1f0cfa05427a10a73441d37ea32d14a2de514ebd4e4f`. See [the Blood migration](../docs/Blood.md) and [the previous startup analysis](https://github.com/kveikstudio/Veyndir/blob/v0.10.1/metrics/comparison.md#where-the-startup-time-went).
 
 ## Large folder and regex filtering
 
-[Fifteen alternating runs per build](large-0.16.csv) after one warm-up each. The [large folder test](../scripts/benchmark-large.ps1) creates 20,000 empty TXT files in a temporary directory, waits until the list reports 20,000 entries, measures process memory after another 1.2 seconds, applies a regular expression and clears it. Each run must produce 1,000 matches and restore all 20,000 entries. The sequential, zero-padded names may already be in the requested order. Since 0.11, Veyndir checks adjacent entries using the active comparator and skips a redundant sort only when all entries are ordered. Mixed names and other sort keys may see smaller gains. Times include UI updates. A full count does not guarantee every pixel has been painted.
+[Fifteen alternating runs per build](large-0.17.csv) after one warm-up each. The [large folder test](../scripts/benchmark-large.ps1) creates 20,000 empty TXT files in a temporary directory, waits until the list reports 20,000 entries, measures process memory after another 1.2 seconds, applies a regular expression and clears it. Each run must produce 1,000 matches and restore all 20,000 entries. The sequential, zero-padded names may already be in the requested order. Since 0.11, Veyndir checks adjacent entries using the active comparator and skips a redundant sort only when all entries are ordered. Mixed names and other sort keys may see smaller gains. Times include UI updates. A full count does not guarantee every pixel has been painted.
 
 | Release | Full list | Private MiB | Working set MiB | Regex | Clear filter |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 0.15.0 | 143.99 ms | 5.656 | 24.477 | 5.14 ms | 7.78 ms |
-| 0.16.0 | 134.60 ms | 5.645 | 24.492 | 5.08 ms | 7.75 ms |
+| 0.16.0 | 132.55 ms | 5.637 | 24.500 | 4.91 ms | 7.30 ms |
+| 0.17.0 | 132.20 ms | 5.633 | 24.500 | 4.88 ms | 7.39 ms |
 
 ## Thumbnail memory
 
@@ -67,30 +69,23 @@ Windows cache hits reuse existing thumbnails. On misses, Windows image codecs ha
 
 | Stage | Private MiB | Working set MiB |
 | --- | ---: | ---: |
-| Default details | 3.62 | 22.67 |
-| Gallery, first screen | 6.16 | 27.03 |
-| After scrolling through 144 JPEGs | 15.18 | 36.04 |
-| Back to details after 5.4 seconds | 4.33 | 25.48 |
+| Default details | 3.53 | 22.57 |
+| Gallery, first screen | 6.13 | 26.97 |
+| After scrolling through 144 JPEGs | 15.16 | 35.98 |
+| Back to details after 5.4 seconds | 4.74 | 25.34 |
 
 For a separate retention check, each build switched between the gallery and Details five times within one process. Samples show private MiB 5.4 seconds after returning to Details. Both builds ran back to back on the same PC.
 
 | Build | Cycle 1 | Cycle 2 | Cycle 3 | Cycle 4 | Cycle 5 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [0.15.0](previous-cycles-0.16.csv) | 4.84 | 5.20 | 4.38 | 4.34 | 4.48 |
-| [0.16.0](cycles-0.16.csv) | 5.09 | 5.55 | 4.34 | 5.16 | 5.07 |
+| [0.16.0](previous-cycles-0.17.csv) | 4.34 | 6.41 | 5.14 | 5.34 | 4.21 |
+| [0.17.0](cycles-0.17.csv) | 4.40 | 6.38 | 4.90 | 4.41 | 4.34 |
 
-The five-cycle median was 4.48 MiB in 0.15.0 and 5.09 MiB in 0.16.0. These measurements share one process per version. Five cycles cannot establish a trend or rule out a leak. [Previous measurements](https://github.com/kveikstudio/Veyndir/blob/b2a331a/metrics/comparison.md#thumbnail-memory) also illustrate run-to-run variation.
-
-A second run reversed the launch order. Median private memory back in Details was 5.13 MiB for 0.16.0 and 5.09 MiB for 0.15.0. The gap narrowed from 0.61 MiB to 0.04 MiB. Both runs measured a higher median for 0.16.0, with substantial variation between processes.
-
-| Build in launch order | Cycle 1 | Cycle 2 | Cycle 3 | Cycle 4 | Cycle 5 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| [0.16.0](reverse-cycles-0.16.csv) | 5.13 | 4.60 | 5.38 | 5.18 | 4.61 |
-| [0.15.0](reverse-cycles-0.15.csv) | 5.09 | 5.52 | 5.40 | 4.67 | 4.69 |
+The five-cycle median was 5.14 MiB in 0.16.0 and 4.41 MiB in 0.17.0. These measurements share one process per version. Five cycles cannot establish a trend or rule out a leak. [Previous measurements](https://github.com/kveikstudio/Veyndir/blob/b2a331a/metrics/comparison.md#thumbnail-memory) also illustrate run-to-run variation.
 
 The image cache is allocated on demand. Up to 144 scaled images at 168 × 118 pixels and four bytes per pixel need at most 10.89 MiB of cached pixels. Leaving the gallery frees those buffers. Codecs, image lists, in-flight work and allocator overhead affect total memory, so the process can stay above its initial size. The worker exits after four idle seconds.
 
-[Three runs](gallery-0.16.csv) with 144 synthetic 960 × 640 JPEGs each. The [gallery script](../scripts/benchmark-gallery.ps1) switches views, scrolls in steps of nine files, measures at fixed intervals and verifies the active view. These samples are medians, not peak memory or image decode latency.
+[Three runs](gallery-0.17.csv) with 144 synthetic 960 × 640 JPEGs each. The [gallery script](../scripts/benchmark-gallery.ps1) switches views, scrolls in steps of nine files, measures at fixed intervals and verifies the active view. These samples are medians, not peak memory or image decode latency.
 
 The 0.11.0 interactive release check also tested mixed thumbnails, gallery zoom and resetting the tile size.
 
@@ -106,7 +101,7 @@ These are documented capabilities of the tested versions. Only the launch and me
 
 | App | Reasons to try it | Where to check the details |
 | --- | --- | --- |
-| Veyndir | Zoomable mixed-media tiles, cached folder sizes, quick path, temporary shelf, regex, color tags, duplicate finder, Space previews and optional Windows dialog helper | [0.16.0 guide](../docs/Handbuch.md) |
+| Veyndir | Zoomable mixed-media tiles, cached folder sizes, quick path, temporary shelf, regex, color tags, duplicate finder, Space previews and optional Windows dialog helper | [0.17.0 guide](../docs/Handbuch.md) |
 | Blood Explorer | A focused details view with tabs, favorites, light and dark modes, name filtering and safeguards for conflicting copies | [v0.2.0 README](https://github.com/DhruvProgrammer/blood-explorer/tree/v0.2.0#readme) |
 | Opah | Duplicate finder, tags, regex filters, converters, password-protected archives, two panes and 49 languages. The project identifies Linux as its primary platform. | [v0.1.1 README and Windows status](https://github.com/regueiroangel/opah/tree/v0.1.1#readme) |
 | VeinExplorer | Two panes, nested archives with an external tool, appearance customization and optional Windows folder and dialog integration | [0.4.1 README](https://github.com/davidsmorais/vein/tree/0.4.1#readme) |
@@ -122,26 +117,26 @@ These are documented capabilities of the tested versions. Only the launch and me
 
 ## Repeat the test
 
-Use an interactive Windows desktop and PowerShell 7.3+. Get the Windows binaries from [Veyndir 0.16.0](https://github.com/kveikstudio/Veyndir/releases/tag/v0.16.0), [Veyndir 0.15.0](https://github.com/kveikstudio/Veyndir/releases/tag/v0.15.0), [Blood Explorer](https://github.com/DhruvProgrammer/blood-explorer/releases/tag/v0.2.0), [Opah](https://github.com/regueiroangel/opah/releases/tag/v0.1.1) and [VeinExplorer](https://github.com/davidsmorais/vein/releases/tag/0.4.1). Use the GUI executable for Opah. The Blood Explorer release tag is v0.2.0 although its EXE metadata reports 0.1.0.
+Use an interactive Windows desktop and PowerShell 7.3+. Get the Windows binaries from [Veyndir 0.17.0](https://github.com/kveikstudio/Veyndir/releases/tag/v0.17.0), [Veyndir 0.16.0](https://github.com/kveikstudio/Veyndir/releases/tag/v0.16.0), [Blood Explorer](https://github.com/DhruvProgrammer/blood-explorer/releases/tag/v0.2.0), [Opah](https://github.com/regueiroangel/opah/releases/tag/v0.1.1) and [VeinExplorer](https://github.com/davidsmorais/vein/releases/tag/0.4.1). Use the GUI executable for Opah. The Blood Explorer release tag is v0.2.0 although its EXE metadata reports 0.1.0.
 
 Close other copies of the test apps first. Avoid opening windows or interacting with them during the test. The script closes its standalone test processes, forcibly if they do not exit, and closes only verified new Explorer windows. Temporary profiles remain in the directory printed at completion.
 
 ```powershell
 $apps = @{
   Veyndir = 'C:\Apps\Veyndir\Veyndir.exe'
-  Baseline = 'C:\Apps\Veyndir150\Veyndir.exe'
+  Baseline = 'C:\Apps\Veyndir160\Veyndir.exe'
   BloodExplorer = 'C:\Apps\blood-explorer.exe'
   Opah = 'C:\Apps\opah\opah.exe'
   VeinExplorer = 'C:\Apps\VeinExplorer.exe'
 }
-./scripts/compare.ps1 @apps -Out comparison-0.16.csv
-./scripts/compare.ps1 @apps -ShellOnly -Out shell-0.16.csv
-./scripts/compare.ps1 @apps -PairOnly -Rounds 10 -Out pair-0.16.csv
-./scripts/compare.ps1 @apps -PairOnly -StartupOnly -Rounds 25 -Out rapid-0.16.csv
-./scripts/benchmark-large.ps1 -Veyndir $apps.Veyndir -Baseline $apps.Baseline -Rounds 15 -Out large-0.16.csv
-./scripts/benchmark-gallery.ps1 -Veyndir $apps.Veyndir -Out gallery-0.16.csv
-./scripts/benchmark-gallery.ps1 -Veyndir $apps.Baseline -Rounds 1 -Cycles 5 -Out previous-cycles-0.16.csv
-./scripts/benchmark-gallery.ps1 -Veyndir $apps.Veyndir -Rounds 1 -Cycles 5 -Out cycles-0.16.csv
+./scripts/compare.ps1 @apps -Out comparison-0.17.csv
+./scripts/compare.ps1 @apps -ShellOnly -Out shell-0.17.csv
+./scripts/compare.ps1 @apps -PairOnly -Rounds 10 -Out pair-0.17.csv
+./scripts/compare.ps1 @apps -PairOnly -StartupOnly -Rounds 25 -Out rapid-0.17.csv
+./scripts/benchmark-large.ps1 -Veyndir $apps.Veyndir -Baseline $apps.Baseline -Rounds 15 -Out large-0.17.csv
+./scripts/benchmark-gallery.ps1 -Veyndir $apps.Veyndir -Out gallery-0.17.csv
+./scripts/benchmark-gallery.ps1 -Veyndir $apps.Baseline -Rounds 1 -Cycles 5 -Out previous-cycles-0.17.csv
+./scripts/benchmark-gallery.ps1 -Veyndir $apps.Veyndir -Rounds 1 -Cycles 5 -Out cycles-0.17.csv
 ```
 
 Use a new PowerShell session for each invocation if modifying the embedded C# probe. No third-party executables are redistributed here.

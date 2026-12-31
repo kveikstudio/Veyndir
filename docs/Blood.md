@@ -2,6 +2,19 @@
 
 Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
 
+## What moved in 0.17.0
+
+| Area | Blood | Remaining native work |
+| --- | --- | --- |
+| [Local files](../src/local_tree.blood) | Shared recursion for content search and duplicate discovery, depth and memory bounds | Search process, batch storage and progress signals |
+| [Duplicates](../src/duplicates.blood) | File identity, streamed Windows hashing and byte confirmation | Windows cryptography provider, memory comparison and result display |
+| [Folder comparison](../src/compare.blood) | Directory enumeration on each side, cancellation and memory budget | Native storage and control updates |
+| [Archives](../src/archive_stream.blood) | ZIP tree traversal, collision retries, stream validation, timestamps and incomplete output cleanup | libarchive and Windows file operations |
+| [Text preview](../src/preview_read.blood) | Bounded reads, binary detection, encoding and truncation | Windows text conversion and display |
+| [Video](../src/video.blood) and [images](../src/raster.blood) | Playback loop, frame pacing, seek and replay, scale and orientation plans | Media Foundation, WIC, synchronization and pixel buffers |
+
+Run `./scripts/test-storage.cmd` to exercise local file operations and preview boundaries. For playback coverage, pass a short local MP4, for example `./scripts/test-storage.cmd video C:\Samples\sample.mp4`. The release check used a three-second clip.
+
 ## What moved in 0.16.0
 
 | Area | Blood | Remaining native work |
@@ -99,6 +112,7 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.14.0 | 2,818 | 11,686 | 19.4% |
 | 0.15.0 | 3,148 | 11,449 | 21.6% |
 | 0.16.0 | 3,547 | 11,167 | 24.1% |
+| 0.17.0 | 4,030 | 10,805 | 27.2% |
 
 Run [`./scripts/source-lines.ps1`](../scripts/source-lines.ps1) in a Git checkout to repeat the count.
 
