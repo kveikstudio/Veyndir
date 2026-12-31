@@ -18,16 +18,15 @@ static unsigned iconSample(int x,int y,int file)
     if(y<52)return 0xffe89014;
     return 0xffff0000u | ((215-(y-52)*3/4)<<8) | (85-(y-52));
 }
-static void addListIcons(HWND target)
+static HIMAGELIST makeIcons(int w,int h)
 {
-    int w=px(30),h=px(32);
     HIMAGELIST icons=ImageList_Create(w,h,ILC_COLOR32,2,0);
-    if(!icons)return;
+    if(!icons)return NULL;
     BITMAPINFO bi={0};
     bi.bmiHeader=(BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
     DWORD *bits=NULL;
     HBITMAP image=CreateDIBSection(NULL,&bi,DIB_RGB_COLORS,(void**)&bits,NULL,0);
-    if(!image){ImageList_Destroy(icons);return;}
+    if(!image){ImageList_Destroy(icons);return NULL;}
     for(int file=0;file<=1;file++){
         for(int y=0;y<h;y++)for(int x=0;x<w;x++){
             unsigned a=0,r=0,g=0,b=0;
@@ -40,5 +39,10 @@ static void addListIcons(HWND target)
         ImageList_Add(icons,image,NULL);
     }
     DeleteObject(image);
-    ListView_SetImageList(target,icons,LVSIL_SMALL);
+    return icons;
+}
+static void addListIcons(HWND target)
+{
+    HIMAGELIST icons=makeIcons(px(30),px(32));
+    if(icons) ListView_SetImageList(target,icons,LVSIL_SMALL);
 }

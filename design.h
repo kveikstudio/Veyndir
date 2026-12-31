@@ -281,7 +281,10 @@ static LRESULT detailNotify(NMHDR *nm)
         return CDRF_NOTIFYITEMDRAW;
     if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
         return CDRF_NOTIFYSUBITEMDRAW | CDRF_NOTIFYPOSTPAINT;
-    if (cd->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT) tagsDetail(cd);
+    if (cd->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT) {
+        if (thumbFlags & 1) thumbDetail(cd);
+        tagsDetail(cd);
+    }
     if (cd->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT && largest)
     {
         int i = (int)cd->nmcd.dwItemSpec;

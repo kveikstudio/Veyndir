@@ -1,0 +1,10 @@
+790|Miniaturansichten
+791|Kleine Bilder in der Detailansicht
+792|Videovorschau
+793|Erste PDF-Seite
+794|Ordnervorschau
+795|Windows-Miniaturbildcache verwenden
+796|Zoom mit Strg+Mausrad
+797|Galeriezoom zurücksetzen
+798|Galerie\tStrg+G
+799|Die Einstellungen für Miniaturansichten konnten nicht gespeichert werden.

@@ -107,6 +107,7 @@ static void extraMenu(void)
     HMENU settings=CreatePopupMenu();
     languageMenu(settings);
     themeMenu(settings);
+    thumbMenu(settings);
     AppendMenuW(settings,MF_STRING | (sessionEnabled()?MF_CHECKED:0),85,UI(566));
     AppendMenuW(settings,MF_STRING | (shellOptionEnabled()?MF_CHECKED:0),86,UI(567));
     AppendMenuW(settings,MF_SEPARATOR,0,NULL);

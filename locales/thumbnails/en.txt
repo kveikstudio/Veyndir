@@ -1,0 +1,10 @@
+790|Thumbnails
+791|Small images in Details
+792|Video thumbnails
+793|First PDF page
+794|Folder covers
+795|Use Windows thumbnail cache
+796|Zoom with Ctrl+mouse wheel
+797|Reset gallery zoom
+798|Gallery\tCtrl+G
+799|Could not save thumbnail preferences.

@@ -38,6 +38,7 @@ static HWND win, list, tabs, addr, filter, side, status, buttons[18];
 static HFONT font, bold;
 static HBRUSH pale, white, accent;
 #include "theme.h"
+#include "thumbsettings.h"
 static int dpi, flags, column, descending, visible, count, cap, pending, quiet;
 static int loading, listingError;
 static Row **rows, **view;
@@ -882,6 +883,7 @@ static void searchTree(void)
 static void toolsAction(int code);
 void lx_action(int code)
 {
+    if(code>=250 && code<=256){thumbSetting(code);return;}
     if(code==210){toolsAction(code);return;}
     if(code>=211 && code<=229){tagsAction(code);return;}
     if(code>=230 && code<=249){themeAction(code);return;}
@@ -1565,6 +1567,7 @@ static void loadPlaces(void)
 }
 int lx_start(void)
 {
+    thumbChild();
     languageInit();
     if(vMode())return 2;
     exposeCloudMetadata();
@@ -1577,6 +1580,7 @@ int lx_start(void)
     bold = CreateFontW(-px(14), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     initDesign();
     themeInit();
+    thumbSettingsInit();
     WNDCLASSW cls = {.lpfnWndProc = proc,
                      .hInstance = GetModuleHandleW(NULL),
                      .hCursor = LoadCursorW(NULL, IDC_ARROW),
@@ -1679,6 +1683,15 @@ int lx_event(void)
             ShowWindow(pathBar, SW_HIDE);
         if (m.message == CMD)
             return (int)m.wParam;
+        if (m.message == WM_MOUSEWHEEL && gallery && (thumbFlags & 32) &&
+            (GET_KEYSTATE_WPARAM(m.wParam) & MK_CONTROL) && (m.hwnd == list || m.hwnd == win))
+        {
+            static int remainder;
+            remainder += GET_WHEEL_DELTA_WPARAM(m.wParam) * 10;
+            galleryZoom(galZoom + remainder / WHEEL_DELTA);
+            remainder %= WHEEL_DELTA;
+            continue;
+        }
         if (m.message == WM_XBUTTONUP)
             return GET_XBUTTON_WPARAM(m.wParam) == XBUTTON1 ? 1 : 2;
         if ((m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) && !ListView_GetEditControl(list))

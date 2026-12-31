@@ -1,0 +1,10 @@
+790|Miniaturas
+791|Imagens pequenas em Detalhes
+792|Miniaturas de vídeos
+793|Primeira página dos PDFs
+794|Capas de pastas
+795|Usar o cache de miniaturas do Windows
+796|Zoom com Ctrl+roda do mouse
+797|Redefinir zoom da galeria
+798|Galeria\tCtrl+G
+799|Não foi possível salvar as preferências de miniaturas.

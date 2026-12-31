@@ -7,20 +7,32 @@
 #define GAL_CAP 144
 static int gallery;
 static HIMAGELIST galImages;
-static HICON galFolder, galFile;
+#include "thumbshell.h"
+#include "thumbvideo.h"
+#include "thumbpdf.h"
+#include "thumbworker.h"
+
+static HIMAGELIST makeIcons(int w,int h);
+static HIMAGELIST galFallback;
+static int galZoom = 100;
+static int galScale(int value) { return MulDiv(value, galZoom, 100); }
+static _Thread_local unsigned workerOptions;
+enum { PHOTO, MOVIE, DOCUMENT, COVER };
 static LONG galToken;
 static U galClock;
 typedef struct
 {
     int item, w, h;
     LONG token;
-    U stamp;
+    U stamp, seconds;
     BYTE *data;
 } GalTile;
 typedef struct GalRequest
 {
     struct GalRequest *next;
     HWND recipient;
+    unsigned options;
+    int type, compactRow;
     GalTile tile;
     WCHAR name[1];
 } GalRequest;
@@ -30,21 +42,24 @@ static SRWLOCK galLock = SRWLOCK_INIT;
 static CONDITION_VARIABLE galWork = CONDITION_VARIABLE_INIT;
 static int galRunning;
 
-// Keep the codec library completely unloaded in list mode. WIC receives a
+// Keep the codec library unloaded in default list mode. WIC receives a
 // non-recalling handle, never a path which could trigger a cloud download.
 static const GUID galClass = {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
 static const GUID galIID = {0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}};
 static const GUID galBGRA = {0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
 #define GAL_SKIP                                                                                                       \
     (DIR | LINK | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-static void galDecode(IWICImagingFactory *f, GalRequest *q)
+static BYTE *thumbImage(IWICImagingFactory *f, const WCHAR *path,int maxW,int maxH,int *outW,int *outH)
 {
+    BYTE *result = NULL;
+    if ((workerOptions & 16) && (result = thumbCached(path,maxW,maxH,outW,outH)))
+        return result;
     if (!f)
-        return;
-    HANDLE fd = CreateFileW(q->name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        return NULL;
+    HANDLE fd = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                             OPEN_EXISTING, FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (fd == INVALID_HANDLE_VALUE)
-        return;
+        return NULL;
     IWICBitmapDecoder *decoder = NULL;
     IWICBitmapFrameDecode *frame = NULL;
     IWICBitmapScaler *scaler = NULL;
@@ -60,10 +75,10 @@ static void galDecode(IWICImagingFactory *f, GalRequest *q)
         h > 65535)
         goto cleanup;
     // At most ~80 KiB per cached thumbnail, independent of screen DPI.
-    int dw = min(168, (int)w), dh = max(1, MulDiv(dw, h, w));
-    if (dh > 118)
+    int dw = min(maxW, (int)w), dh = max(1, MulDiv(dw, h, w));
+    if (dh > maxH)
     {
-        dh = 118;
+        dh = maxH;
         dw = max(1, MulDiv(dh, w, h));
     }
     if (FAILED(IWICImagingFactory_CreateBitmapScaler(f, &scaler)) ||
@@ -88,9 +103,9 @@ static void galDecode(IWICImagingFactory *f, GalRequest *q)
         p[k + 1] += bg;
         p[k + 2] += bg;
     }
-    q->tile.data = p;
-    q->tile.w = dw;
-    q->tile.h = dh;
+    result = p;
+    *outW = dw;
+    *outH = dh;
 cleanup:
     if (convert)
         IWICFormatConverter_Release(convert);
@@ -101,6 +116,27 @@ cleanup:
     if (decoder)
         IWICBitmapDecoder_Release(decoder);
     CloseHandle(fd);
+    return result;
+}
+#include "thumbfolder.h"
+
+static void galDecode(IWICImagingFactory *f, GalRequest *q)
+{
+    GalTile *t = &q->tile;
+    const WCHAR *path = q->name;
+    workerOptions = q->options;
+    int mw = q->compactRow ? 32 : 168, mh = q->compactRow ? 32 : 118;
+    if (q->type == PHOTO)
+        t->data = thumbImage(f,path,mw,mh,&t->w,&t->h);
+    else if (q->type == COVER)
+        t->data = thumbFolder(f,path,mw,mh,&t->w,&t->h);
+    else if ((workerOptions & 16) && (t->data = thumbCached(path,mw,mh,&t->w,&t->h)))
+    {
+        if (q->type == MOVIE)
+            t->seconds = thumbVideoDuration(path);
+    }
+    else
+        t->data = thumbIsolated(path,q->type == MOVIE,&t->w,&t->h,&t->seconds);
 }
 static DWORD WINAPI galWorker(void *unused)
 {
@@ -118,6 +154,7 @@ static DWORD WINAPI galWorker(void *unused)
             {
                 galRunning = 0;
                 ReleaseSRWLockExclusive(&galLock);
+                thumbCacheClose();
                 if (factory)
                     IWICImagingFactory_Release(factory);
                 if (SUCCEEDED(init))
@@ -163,10 +200,11 @@ static LRESULT galleryReady(void *ptr)
         if (g->token != q->tile.token)
             continue;
         g->data = q->tile.data;
+        g->seconds = q->tile.seconds;
         g->w = q->tile.w;
         g->h = q->tile.h;
         q->tile.data = NULL;
-        if (gallery && g->item < visible)
+        if (g->data && g->item < visible)
             ListView_RedrawItems(list, g->item, g->item);
         break;
     }
@@ -177,9 +215,20 @@ static LRESULT galleryReady(void *ptr)
 static GalTile *galGet(int i)
 {
     Row *r = view[i];
-    if ((r->attr & GAL_SKIP) || r->bytes > 64 * 1024 * 1024 ||
-        !PathMatchSpecW(r->name,
-                        L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff;*.tif;*.webp;*.heic;*.avif;*.ico;*.jpe;*.jfif"))
+    if (r->attr & (GAL_SKIP & ~DIR))
+        return NULL;
+    int type = PHOTO;
+    if (r->attr & DIR)
+    {
+        if (!gallery || !(thumbFlags & 8)) return NULL;
+        type = COVER;
+    }
+    else if (gallery && (thumbFlags & 2) && PathMatchSpecW(r->name,L"*.mp4;*.mov;*.avi;*.m4v;*.wmv;*.mkv;*.webm"))
+        type = MOVIE;
+    else if (gallery && (thumbFlags & 4) && PathMatchSpecW(r->name,L"*.pdf"))
+        type = DOCUMENT;
+    else if (r->bytes > 64 * 1024 * 1024 ||
+        !PathMatchSpecW(r->name,L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff;*.tif;*.webp;*.heic;*.avif;*.ico;*.jpe;*.jfif"))
         return NULL;
     GalTile *slot = galCache;
     for (int k = 0; k < GAL_CAP; k++)
@@ -223,6 +272,9 @@ static GalTile *galGet(int i)
         return NULL;
     StringCchPrintfW(q->name, len, L"%s%s%s", cwd, cwd[wcslen(cwd) - 1] == '\\' ? L"" : L"\\", r->name);
     q->recipient = win;
+    q->options = thumbFlags;
+    q->type = type;
+    q->compactRow = !gallery;
     LONG oldToken = slot->token;
     free(slot->data);
     *slot = (GalTile){.token = InterlockedIncrement(&galToken), .item = i, .stamp = ++galClock};
@@ -259,6 +311,32 @@ static int galleryImage(int row)
 {
     return gallery ? 0 : ((view[row]->attr & DIR) ? 0 : 1);
 }
+static void thumbDetail(NMLVCUSTOMDRAW *cd)
+{
+    int i = (int)cd->nmcd.dwItemSpec;
+    RECT r;
+    HDC dc = cd->nmcd.hdc;
+    if (i<0 || i>=visible || !ListView_GetItemRect(list,i,&r,LVIR_ICON) || !RectVisible(dc,&r)) return;
+    GalTile *g = galGet(i);
+    if (!g || !g->data) return;
+    int saved = SaveDC(dc);
+    int w = r.right-r.left, h = r.bottom-r.top;
+    int size = min(w,h)-2;
+    if (size>0)
+    {
+        SetDCBrushColor(dc,ListView_GetItemState(list,i,LVIS_SELECTED) ? highlight : surface);
+        FillRect(dc,&r,GetStockObject(DC_BRUSH));
+        BITMAPINFO bi = {0};
+        bi.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER),g->w,-g->h,1,32,BI_RGB};
+        int dw = max(1,MulDiv(size,g->w,max(g->w,g->h)));
+        int dh = max(1,MulDiv(size,g->h,max(g->w,g->h)));
+        SetStretchBltMode(dc,HALFTONE);
+        SetBrushOrgEx(dc,0,0,NULL);
+        StretchDIBits(dc,r.left+(w-dw)/2,r.top+(h-dh)/2,dw,dh,0,0,g->w,g->h,g->data,&bi,DIB_RGB_COLORS,SRCCOPY);
+    }
+    RestoreDC(dc,saved);
+}
+
 static LRESULT galleryNotify(NMHDR *nm)
 {
     NMLVCUSTOMDRAW *cd = (void *)nm;
@@ -276,7 +354,8 @@ static LRESULT galleryNotify(NMHDR *nm)
         return CDRF_DODEFAULT;
     HDC dc = cd->nmcd.hdc;
     int cx = (icon.left + icon.right) / 2, cy = (icon.top + icon.bottom) / 2;
-    RECT tile = {cx - px(90), cy - px(62), cx + px(90), cy + px(87)};
+    int half = px(galScale(62)), wide = px(galScale(90));
+    RECT tile = {cx-wide,cy-half,cx+wide,cy+half+px(25)};
     if (!RectVisible(dc, &tile))
         return CDRF_SKIPDEFAULT;
     int chosen = (ListView_GetItemState(list, i, LVIS_SELECTED) != 0);
@@ -292,18 +371,34 @@ static LRESULT galleryNotify(NMHDR *nm)
     {
         BITMAPINFO bi = {0};
         bi.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), g->w, -g->h, 1, 32, BI_RGB};
-        int w = px(g->w), h = px(g->h);
+        int w = max(1,px(galScale(g->w))), h = max(1,px(galScale(g->h)));
         SetStretchBltMode(dc, HALFTONE);
         SetBrushOrgEx(dc, 0, 0, NULL);
         StretchDIBits(dc, cx - w / 2, cy - h / 2, w, h, 0, 0, g->w, g->h, g->data, &bi, DIB_RGB_COLORS, SRCCOPY);
+        if (g->seconds)
+        {
+            WCHAR duration[40];
+            U s = g->seconds;
+            if (s>=3600) StringCchPrintfW(duration,40,L"%llu:%02u:%02u",s/3600,(unsigned)(s/60%60),(unsigned)(s%60));
+            else StringCchPrintfW(duration,40,L"%u:%02u",(unsigned)(s/60),(unsigned)(s%60));
+            SelectObject(dc,bold);
+            SIZE size;
+            GetTextExtentPoint32W(dc,duration,lstrlenW(duration),&size);
+            RECT badge = {tile.right-px(15)-size.cx,cy+half-px(10)-size.cy,tile.right-px(5),cy+half-px(6)};
+            SetDCBrushColor(dc,RGB(23,31,45));
+            SetDCPenColor(dc,RGB(23,31,45));
+            RoundRect(dc,badge.left,badge.top,badge.right,badge.bottom,px(6),px(6));
+            SetBkMode(dc,TRANSPARENT);
+            SetTextColor(dc,RGB(255,255,255));
+            DrawTextW(dc,duration,-1,&badge,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+        }
     }
-    else
+    else if (galFallback)
     {
         int dim = px(52);
-        DrawIconEx(dc, cx - dim / 2, cy - dim / 2, (view[i]->attr & DIR) ? galFolder : galFile, dim, dim, 0, NULL,
-                   DI_NORMAL);
+        ImageList_Draw(galFallback,(view[i]->attr & DIR)?0:1,dc,cx-dim/2,cy-dim/2,ILD_TRANSPARENT);
     }
-    RECT name = {tile.left + px(6), cy + px(59), tile.right - px(6), tile.bottom - px(3)};
+    RECT name = {tile.left+px(6),cy+half-px(3),tile.right-px(6),tile.bottom-px(3)};
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, chosen ? teal : ink);
     SelectObject(dc, chosen ? bold : font);
@@ -314,8 +409,53 @@ static LRESULT galleryNotify(NMHDR *nm)
 }
 static void gallerySpacing(void){
  RECT rc;GetClientRect(list,&rc);int width=rc.right-GetSystemMetrics(SM_CXVSCROLL)-px(6);
- int cols=max(1,width/px(186));
- ListView_SetIconSpacing(list,max(px(184),width/cols),px(164));
+ int cols=max(1,width/px(galScale(180)+6));
+ ListView_SetIconSpacing(list,max(px(galScale(180)+4),width/cols),px(galScale(124)+40));
+}
+// Rescale existing pixels during wheel gestures. No extra reads or decode
+// requests for the same items, and the pixel budget stays independent of DPI.
+static void galleryGeometry(void)
+{
+    HIMAGELIST next = ImageList_Create(px(galScale(176)),px(galScale(124)),ILC_COLOR32,1,1);
+    if (!next) return;
+    ImageList_SetImageCount(next,1);
+    ListView_SetImageList(list,next,LVSIL_NORMAL);
+    if (galImages) ImageList_Destroy(galImages);
+    galImages = next;
+    gallerySpacing();
+    ListView_Arrange(list,LVA_DEFAULT);
+}
+static void galleryZoom(int percent)
+{
+    percent = min(180,max(55,percent));
+    if (galZoom == percent) return;
+    galZoom = percent;
+    saveNumber(L"ThumbnailZoom",percent);
+    if (!gallery) return;
+    int anchor = selected();
+    RECT r,area;
+    GetClientRect(list,&area);
+    if (anchor<0 || !ListView_GetItemRect(list,anchor,&r,LVIR_BOUNDS) || !IntersectRect(&r,&area,&r))
+    {
+        LVHITTESTINFO hit = {.pt={px(24),px(24)}};
+        anchor = ListView_HitTest(list,&hit);
+    }
+    SendMessageW(list,WM_SETREDRAW,FALSE,0);
+    galleryGeometry();
+    if (anchor>=0) ListView_EnsureVisible(list,anchor,FALSE);
+    SendMessageW(list,WM_SETREDRAW,TRUE,0);
+    InvalidateRect(list,NULL,TRUE);
+}
+static void thumbChanged(int resetZoom)
+{
+    if (resetZoom)
+    {
+        if (!gallery) saveNumber(L"ThumbnailZoom",100);
+        galleryZoom(100);
+        return;
+    }
+    galleryReset();
+    InvalidateRect(list,NULL,TRUE);
 }
 static void galleryMode(int on)
 {
@@ -327,18 +467,12 @@ static void galleryMode(int on)
     galleryReset();
     if (gallery)
     {
-        SHSTOCKICONINFO si = {.cbSize = sizeof si};
-        if (SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_LARGEICON, &si)))
-            galFolder = si.hIcon;
-        if (SUCCEEDED(SHGetStockIconInfo(SIID_DOCNOASSOC, SHGSI_ICON | SHGSI_LARGEICON, &si)))
-            galFile = si.hIcon;
-        galImages = ImageList_Create(px(176), px(124), ILC_COLOR32, 1, 1);
-        ImageList_SetImageCount(galImages, 1);
-        ListView_SetImageList(list, galImages, LVSIL_NORMAL);
+        DWORD zoom = prefNumber(L"ThumbnailZoom");
+        galZoom = zoom>=55 && zoom<=180 ? (int)zoom : 100;
+        galFallback = makeIcons(px(52),px(52));
         SetWindowLongPtrW(list, GWL_STYLE, GetWindowLongPtrW(list, GWL_STYLE) | LVS_AUTOARRANGE);
         ListView_SetView(list, LV_VIEW_ICON);
-        gallerySpacing();
-        ListView_Arrange(list, LVA_DEFAULT);
+        galleryGeometry();
     }
     else
     {
@@ -347,12 +481,8 @@ static void galleryMode(int on)
         if (galImages)
             ImageList_Destroy(galImages);
         galImages = NULL;
-        if (galFolder)
-            DestroyIcon(galFolder);
-        galFolder = NULL;
-        if (galFile)
-            DestroyIcon(galFile);
-        galFile = NULL;
+        if (galFallback) ImageList_Destroy(galFallback);
+        galFallback = NULL;
     }
     SendMessageW(list, WM_SETREDRAW, TRUE, 0);
     if (pos >= 0)
