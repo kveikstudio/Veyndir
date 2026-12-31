@@ -1,0 +1,46 @@
+namespace veyndir
+
+// Windows x64 WIN32_FIND_DATAW. The native adapter asserts the size and
+// offsets. Each recursive level needs only this record and its handle.
+const find_name: u64 = 22
+const invalid_find: u64 = 0xffffffffffffffff
+
+extern service Directory {
+    fn first(@ptr pattern: [u16], info: i32, @ptr mut data: [u16], mode: i32, filter: u64, flags: u32) -> u64 = "FindFirstFileExW"
+    fn next(handle: u64, @ptr mut data: [u16]) -> i32 = "FindNextFileW"
+    fn close(handle: u64) -> i32 = "FindClose"
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    fn watch(@ptr path: [u16], recursive: i32, mask: u32) -> u64 = "FindFirstChangeNotificationW"
+    fn drive(@ptr root: [u16]) -> u32 = "GetDriveTypeW"
+    fn error() -> u32 = "GetLastError"
+}
+
+fn find_attributes(data: [u16]) -> u32 {
+    data[0].to_u32() | (data[1].to_u32() << 16)
+}
+
+fn find_leaf(data: [u16]) -> u64 {
+    let name = data[find_name..find_name+260]
+    let n = path_length(name)
+    if n == 260 || (name[0] == 46 && (n == 1 || (n == 2 && name[1] == 46))) { return 0 }
+    n
+}
+
+test "Windows directory fields keep high attribute bits and ignore dot entries" {
+    let data = [0u16;296]
+    data[0] = 16
+    data[1] = 64
+    assert find_attributes(data) == 0x400010
+    data[22] = 46
+    assert find_leaf(data) == 0
+    data[23] = 46
+    assert find_leaf(data) == 0
+    data[24] = 97
+    assert find_leaf(data) == 3
+}
+
+// File size is two DWORDs, high word first in WIN32_FIND_DATAW.
+fn find_bytes(data: [u16]) -> u64 {
+    (data[15].to_u64() << 48) | (data[14].to_u64() << 32) |
+    (data[17].to_u64() << 16) | data[16].to_u64()
+}

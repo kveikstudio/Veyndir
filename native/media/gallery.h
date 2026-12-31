@@ -21,10 +21,9 @@ static _Thread_local unsigned workerOptions;
 enum { PHOTO, MOVIE, DOCUMENT, COVER };
 // Blood maintains 1-based slot ordering. The UI owns recent and items.
 // Only pending and galJobs are shared, always under galLock.
-extern int lx_gallery_probe(BYTE *,size_t,const int *,size_t,int);
+extern int lx_tile_lookup(BYTE *,size_t,const int *,size_t,int,const WCHAR *,size_t,U,DWORD,unsigned,int *);
 extern void lx_gallery_push(BYTE *,size_t,BYTE *,size_t,int *,size_t,int,int);
 extern int lx_gallery_pop(BYTE *,size_t);
-extern int lx_gallery_kind(const WCHAR *,size_t,U,int,unsigned);
 static BYTE galRecent[GAL_CAP], galPending[GAL_CAP];
 static int galItems[GAL_CAP];
 static U galTokens[GAL_CAP], galToken;
@@ -129,22 +128,19 @@ cleanup:
 }
 #include "thumbfolder.h"
 
-static void galDecode(IWICImagingFactory *f, GalRequest *q)
+typedef struct { IWICImagingFactory *factory; GalRequest *job; } DecodeContext;
+extern void lx_tile_decode_job(DecodeContext *,int,int,unsigned);
+int lx_tile_decode(DecodeContext *ctx,int mode,int mw,int mh)
 {
-    const WCHAR *path = q->name;
-    workerOptions = q->options;
-    int mw = q->compactRow ? 32 : 168, mh = q->compactRow ? 32 : 118;
-    if (q->type == PHOTO)
-        q->data = thumbImage(f,path,mw,mh,&q->w,&q->h);
-    else if (q->type == COVER)
-        q->data = thumbFolder(f,path,mw,mh,&q->w,&q->h);
-    else if ((workerOptions & 16) && (q->data = thumbCached(path,mw,mh,&q->w,&q->h)))
-    {
-        if (q->type == MOVIE)
-            q->seconds = thumbVideoDuration(path);
+    GalRequest *q=ctx->job;
+    switch(mode){
+    case PHOTO:q->data=thumbImage(ctx->factory,q->name,mw,mh,&q->w,&q->h);break;
+    case COVER:q->data=thumbFolder(ctx->factory,q->name,mw,mh,&q->w,&q->h);break;
+    case MOVIE:case DOCUMENT:q->data=thumbIsolated(q->name,mode==MOVIE,&q->w,&q->h,&q->seconds);break;
+    case 4:q->data=thumbCached(q->name,mw,mh,&q->w,&q->h);break;
+    case 5:q->seconds=thumbVideoDuration(q->name);break;
     }
-    else
-        q->data = thumbIsolated(path,q->type == MOVIE,&q->w,&q->h,&q->seconds);
+    return q->data!=NULL;
 }
 static DWORD WINAPI galWorker(void *unused)
 {
@@ -174,7 +170,9 @@ static DWORD WINAPI galWorker(void *unused)
         GalRequest *q = galJobs[slot];
         galJobs[slot] = NULL;
         ReleaseSRWLockExclusive(&galLock);
-        galDecode(factory, q);
+        workerOptions=q->options;
+        DecodeContext ctx={factory,q};
+        lx_tile_decode_job(&ctx,q->type,q->compactRow,q->options);
         if (!PostMessageW(q->recipient, GAL_READY, 0, (LPARAM)q))
         {
             free(q->data);
@@ -221,33 +219,22 @@ static LRESULT galleryReady(void *ptr)
     free(q);
     return 0;
 }
+int lx_tile_visible(int item)
+{
+    RECT area,bounds;
+    GetClientRect(list,&area);
+    return ListView_GetItemRect(list,item,&bounds,LVIR_BOUNDS) && IntersectRect(&bounds,&area,&bounds);
+}
 static GalTile *galGet(int i)
 {
-    Row *r = view[i];
-    if (r->attr & (GAL_SKIP & ~DIR))
-        return NULL;
+    Row *r=view[i];
+    int type=0;
     size_t nameLen=wcslen(r->name);
-    int type=lx_gallery_kind(r->name,nameLen,r->bytes,!!(r->attr & DIR),gallery ? thumbFlags : 0);
-    if (type<0) return NULL;
-    int probe=lx_gallery_probe(galRecent,GAL_CAP,galItems,GAL_CAP,i);
-    if (probe>0) return &galCache[probe-1];
-    if (!probe) return NULL;
-    int k = -probe - 1;
-    // If even the oldest tile is on screen, ask the list for an offscreen
-    // candidate in eviction order. Never repeatedly decode visible tiles.
-    if (galTokens[k])
-    {
-        RECT area,bounds;
-        GetClientRect(list,&area);
-        int n=GAL_CAP;
-        while (n)
-        {
-            k=galRecent[--n]-1;
-            if (!ListView_GetItemRect(list,galItems[k],&bounds,LVIR_BOUNDS) ||
-                !IntersectRect(&bounds,&area,&bounds)) break;
-            if (!n) return NULL;
-        }
-    }
+    int probe=lx_tile_lookup(galRecent,GAL_CAP,galItems,GAL_CAP,i,r->name,nameLen,r->bytes,
+                             r->attr,gallery ? thumbFlags : 0,&type);
+    if(probe>0)return &galCache[probe-1];
+    if(!probe)return NULL;
+    int k=-probe-1;
     size_t len = wcslen(cwd) + nameLen + 2;
     if (len >= N)
         return NULL;

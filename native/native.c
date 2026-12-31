@@ -53,7 +53,6 @@ static void qOpen(void);
 static void qRemember(const WCHAR *path);
 extern U lx_threshold(const WCHAR *, size_t);
 extern int lx_rank(int, int, U, U, DWORD, DWORD, int, int);
-extern int lx_match_size(U, int, U, int);
 static U threshold, largest;
 static int filterKind;
 extern int lx_filter_kind(const WCHAR *,size_t);
@@ -101,7 +100,7 @@ static HRESULT join(WCHAR *out, const WCHAR *dir, const WCHAR *leaf)
 {
     return lx_join(out,N,dir,wcslen(dir),leaf,wcslen(leaf)) ? S_OK : E_INVALIDARG;
 }
-static U bytes(WIN32_FIND_DATAW *d)
+static U bytes(const WIN32_FIND_DATAW *d)
 {
     return ((U)d->nFileSizeHigh << 32) | d->nFileSizeLow;
 }
@@ -187,45 +186,25 @@ static void discard(Job *j)
     free(j->regex);
     free(j);
 }
-typedef struct
-{
-    HANDLE h;
-    WIN32_FIND_DATAW data;
-    Job *job;
-    size_t len;
-    int first;
-} Cursor;
+_Static_assert(FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY==4 && FIND_FIRST_EX_LARGE_FETCH==2,"Blood directory flags");
 static volatile LONG generation;
 static SRWLOCK lock = SRWLOCK_INIT;
 static int nextRow, dirty;
-extern U lx_measure(Job *);
+extern U lx_measure(Job *,WCHAR *,size_t,int,int,const WCHAR *,size_t,U);
+static U measureJob(Job *j)
+{
+    int mode=!j->hits ? 0 : j->byExtension ? 2 : j->regex ? 3 : 1;
+    return lx_measure(j,j->path,N,mode,j->hidden,j->term,ARRAYSIZE(j->term),j->limit);
+}
+int lx_search_regex(Job *j,const WCHAR *name){return rxMatch(j->regex,name);}
 int lx_stale(Job *j)
 {
     return j->generation != generation || j->found >= 4096;
 }
-int lx_searching(Job *j)
+void lx_collect(Job *j,const WIN32_FIND_DATAW *d,const WCHAR *parent,size_t length,int type)
 {
-    return j->hits != NULL;
-}
-void lx_collect(Cursor *c, int type)
-{
-    Job *j = c->job;
-    WIN32_FIND_DATAW *d = &c->data;
     const WCHAR *name = d->cFileName;
-    if (j->limit)
-    {
-        if (type != 1 || !lx_match_size(j->limit, j->term[0] == '>', bytes(d), 0))
-            return;
-    }
-    else if (j->byExtension)
-    {
-        const WCHAR *dot = wcsrchr(name, '.');
-        if (!dot || type != 1 || lstrcmpiW(dot + 1, j->term + 4))
-            return;
-    }
-    else if (j->regex ? !rxMatch(j->regex,name) : !StrStrIW(name, j->term))
-        return;
-    int n = (int)c->len - j->offset;
+    int n = (int)length - 1 - j->offset;
     size_t len = n + wcslen(name) + 2;
     Row *r = calloc(1, sizeof *r + len * 2);
     if (!r)
@@ -239,7 +218,7 @@ void lx_collect(Cursor *c, int type)
     r->state = type == 2 ? 3 : 0;
     r->bytes = type == 1 ? bytes(d) : 0;
     if (n > 0)
-        StringCchPrintfW(r->name, len, L"%s\\%s", j->path + j->offset + 1, name);
+        StringCchPrintfW(r->name, len, L"%s\\%s", parent + j->offset + 1, name);
     else
         StringCchCopyW(r->name, len, name);
     j->hits[j->found++] = r;
@@ -247,58 +226,6 @@ void lx_collect(Cursor *c, int type)
 void lx_partial(Job *j)
 {
     j->partial = 1;
-}
-Cursor *lx_open(Job *j)
-{
-    size_t len = wcslen(j->path);
-    if (len > N - 265)
-        return NULL;
-    Cursor *c = calloc(1, sizeof *c);
-    if (!c)
-        return NULL;
-    c->job = j;
-    c->len = len;
-    c->first = 1;
-    wcscpy(j->path + len, L"\\*");
-    c->h = cloudFindFirst(j->path, &c->data, j->hits != NULL);
-    j->path[len] = 0;
-    if (c->h == INVALID_HANDLE_VALUE)
-    {
-        free(c);
-        return NULL;
-    }
-    return c;
-}
-int lx_next(Cursor *c)
-{
-    c->job->path[c->len] = 0;
-    do
-    {
-        if (!c->first && !FindNextFileW(c->h, &c->data))
-        {
-            if (GetLastError() != ERROR_NO_MORE_FILES)
-                lx_partial(c->job);
-            return 0;
-        }
-        c->first = 0;
-    } while (dots(c->data.cFileName) || (c->job->hits && !c->job->hidden &&
-                                         (c->data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))));
-    return cloudWalkKind(&c->data, c->job->hits != NULL);
-}
-void lx_down(Cursor *c)
-{
-    WCHAR *p = c->job->path + c->len;
-    *p++ = '\\';
-    wcscpy(p, c->data.cFileName);
-}
-U lx_size(Cursor *c)
-{
-    return bytes(&c->data);
-}
-void lx_close(Cursor *c)
-{
-    FindClose(c->h);
-    free(c);
 }
 #include "files/sizes.h"
 static const WCHAR *kind(Row *r)
@@ -439,27 +366,10 @@ static void stopListing(void)
     listing=INVALID_HANDLE_VALUE;
     loading=0;
 }
-extern int lx_read_page(int,int,int);
-static LARGE_INTEGER pageStart,pageHz;
-int lx_listing_next(void)
-{
-    if(FindNextFileW(listing,&entry)) return 1;
-    return GetLastError()==ERROR_NO_MORE_FILES?0:-1;
-}
-int lx_listing_expired(void)
-{
-    LARGE_INTEGER now;
-    return QueryPerformanceCounter(&now) && (now.QuadPart-pageStart.QuadPart)*1000>=pageHz.QuadPart*7;
-}
-int lx_listing_defer(void) { return !!SetTimer(win,6,10,NULL); }
-int lx_listing_meta(DWORD *attr,DWORD *tag)
-{
-    if(dots(entry.cFileName)) return -1;
-    *attr=entry.dwFileAttributes;
-    *tag=entry.dwReserved0;
-    return cloudState(&entry);
-}
-int lx_listing_append(int state,int cloud)
+extern HANDLE lx_listing_open(const WCHAR *,size_t,WIN32_FIND_DATAW *,size_t);
+extern int lx_read_page(HWND,HANDLE,WIN32_FIND_DATAW *,size_t,int,int,int);
+int lx_listing_cloud(const WIN32_FIND_DATAW *d){return cloudState(d);}
+int lx_listing_append(const WIN32_FIND_DATAW *d,int state,int cloud)
 {
     if(count==cap){
         if(cap>INT_MAX/2) return 0;
@@ -472,24 +382,22 @@ int lx_listing_append(int state,int cloud)
         view=v;
         cap=n;
     }
-    Row *r=calloc(1,sizeof *r+wcslen(entry.cFileName)*2);
+    Row *r=calloc(1,sizeof *r+wcslen(d->cFileName)*2);
     if(!r) return 0;
-    wcscpy(r->name,entry.cFileName);
-    r->time=entry.ftLastWriteTime;
-    r->attr=entry.dwFileAttributes;
+    wcscpy(r->name,d->cFileName);
+    r->time=d->ftLastWriteTime;
+    r->attr=d->dwFileAttributes;
     r->cloud=cloud;
     r->state=state;
     if(state==1){r->rowId=count;pending++;}
-    if(!state) r->bytes=bytes(&entry);
+    if(!state) r->bytes=bytes(d);
     rows[count++]=r;
     return 1;
 }
 static void readPage(int limit)
 {
     if(listing==INVALID_HANDLE_VALUE) return;
-    QueryPerformanceFrequency(&pageHz);
-    QueryPerformanceCounter(&pageStart);
-    int status=lx_read_page(limit,flags,listingLocal);
+    int status=lx_read_page(win,listing,&entry,sizeof entry/sizeof(WCHAR),limit,flags,listingLocal);
     if(status>0){loading=1;return;}
     if(status<0) listingError=1;
     stopListing();
@@ -528,12 +436,9 @@ static void moreRows(void)
 }
 int lx_load(const WCHAR *path, int options)
 {
-    WCHAR pat[N];
-    if (!*path || FAILED(join(pat, path, L"*")))
-        return 0;
     WIN32_FIND_DATAW d;
-    HANDLE h = FindFirstFileExW(pat, FindExInfoBasic, &d, FindExSearchNameMatch, NULL, 0);
-    if (h == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_NOT_FOUND)
+    HANDLE h=lx_listing_open(path,wcslen(path),&d,sizeof d/sizeof(WCHAR));
+    if (!h)
     {
         issue(UI(239));
         SetWindowTextW(addr, cwd);

@@ -20,39 +20,25 @@ static void shelfChanged(void)
         if (buttons[i])
             InvalidateRect(buttons[i], NULL, TRUE);
 }
-// The list, paths and completion bytes stay native. Blood borrows the
-// batch only for one command and cannot retain any pointer to a row.
-extern void lx_shelf_add(int visibleRows);
-extern int lx_shelf_action(int command, int count, U batch);
-extern int lx_shelf_key(int key, int inList, int ctrl);
-typedef struct { BYTE *completed; } ShelfBatch;
+extern void lx_shelf_add(int,int,int);
+extern int lx_shelf_action(int,int);
+extern int lx_shelf_key(int,int,int);
+extern int lx_shelf_relation(const WCHAR *,const WCHAR *,size_t,const WCHAR *,size_t,int);
 
-static int shelfSame(const WCHAR *a, const WCHAR *b)
+const WCHAR *lx_shelf_stored(int row){return shelfItems[row].path;}
+int lx_shelf_append(const WCHAR *path,int size)
 {
-    return CompareStringOrdinal(a, -1, b, -1, TRUE) == CSTR_EQUAL;
-}
-static int shelfContains(const WCHAR *parent, const WCHAR *child)
-{
-    size_t n = wcslen(parent);
-    return wcslen(child) > n && child[n] == L'\\' &&
-           CompareStringOrdinal(parent, (int)n, child, (int)n, TRUE) == CSTR_EQUAL;
-}
-static int shelfStage(const WCHAR *path)
-{
-    for (int i = 0; i < shelfCount; i++)
-        if (shelfSame(shelfItems[i].path, path))
-            return 0;
+    if(size<=shelfCount || size<shelfCapacity)return 0;
     ShelfItem entry = {0};
     if (!undoStamp(path, &entry.stamp) || !(entry.path = _wcsdup(path)))
-        return -1;
-    if (shelfCount == shelfCapacity)
+        return 0;
+    if (size != shelfCapacity)
     {
-        int size = shelfCapacity ? shelfCapacity * 2 : 16;
         ShelfItem *next = realloc(shelfItems, (size_t)size * sizeof *next);
         if (!next)
         {
             free(entry.path);
-            return -1;
+            return 0;
         }
         shelfItems = next;
         shelfCapacity = size;
@@ -63,16 +49,15 @@ static int shelfStage(const WCHAR *path)
 static void shelfAdd(void)
 {
     if (!busy && !shelfWindow)
-        lx_shelf_add(visible);
+        lx_shelf_add(visible,shelfCount,shelfCapacity);
 }
 int lx_shelf_next(int row)
 {
     return row < 0 ? selected() : ListView_GetNextItem(list, row, LVNI_SELECTED);
 }
-int lx_shelf_stage(int row)
+int lx_shelf_candidate(int row,WCHAR *path)
 {
-    WCHAR path[N];
-    return SUCCEEDED(join(path, cwd, view[row]->name)) ? shelfStage(path) : -1;
+    return row>=0 && row<visible && SUCCEEDED(join(path,cwd,view[row]->name));
 }
 void lx_shelf_status(int added, int duplicate, int skipped)
 {
@@ -94,27 +79,13 @@ int lx_shelf_probe(int i)
     UndoStep check = {.kind = UN_MOVE, .current = item->path, .stamp = item->stamp};
     if (!undoUnchanged(&check))
         return 0;
-    int bits = 1;
-    const WCHAR *slash = wcsrchr(item->path, L'\\');
-    if (slash)
-    {
-        int n = (int)(slash - item->path);
-        if (n == 2 && item->path[1] == L':')
-            n++;
-        if (CompareStringOrdinal(item->path, n, cwd, -1, TRUE) == CSTR_EQUAL)
-            bits |= 2;
-    }
-    if (item->stamp.dwFileAttributes & DIR)
-    {
-        bits |= 4;
-        if (shelfSame(item->path, cwd) || shelfContains(item->path, cwd))
-            bits |= 8;
-    }
-    return bits;
+    return lx_shelf_relation(item->path,item->path,wcslen(item->path),cwd,wcslen(cwd),
+                             !!(item->stamp.dwFileAttributes & DIR));
 }
-int lx_shelf_nested(int parent, int row)
+int lx_shelf_nested(int parent,int row)
 {
-    return shelfContains(shelfItems[parent].path, shelfItems[row].path);
+    const WCHAR *a=shelfItems[parent].path,*b=shelfItems[row].path;
+    return lx_shelf_relation(a,a,wcslen(a),b,wcslen(b),1) & 8;
 }
 int lx_shelf_destination(void)
 {
@@ -140,30 +111,23 @@ int lx_shelf_confirm(void)
     fmt(prompt, UI(189), shelfCount, cwd);
     return MessageBoxW(shelfWindow, prompt, UI(190), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
 }
-int lx_shelf_execute(U batch, int moving)
+int lx_shelf_execute(BYTE *completed, int moving)
 {
     WCHAR **paths = calloc(shelfCount, sizeof *paths);
-    BYTE *completed = calloc(shelfCount, sizeof *completed);
-    if (!paths || !completed)
+    if (!paths)
     {
-        free(paths);
-        free(completed);
         MessageBoxW(shelfWindow, UI(194), UI(120), MB_ICONWARNING);
         return -1;
     }
     for (int i = 0; i < shelfCount; i++)
         paths[i] = shelfItems[i].path;
-    ((ShelfBatch *)(UINT_PTR)batch)->completed = completed;
     int result = undoBatchDetailed(moving ? UN_MOVE : UN_COPY, paths, (UINT)shelfCount, 1, completed);
     free(paths);
     return result;
 }
-int lx_shelf_marked(U batch, int row)
+int lx_shelf_marked(int row)
 {
-    if (!batch)
-        return ListView_GetItemState(shelfList, row, LVIS_SELECTED) != 0;
-    BYTE *completed = ((ShelfBatch *)(UINT_PTR)batch)->completed;
-    return completed && completed[row];
+    return ListView_GetItemState(shelfList,row,LVIS_SELECTED)!=0;
 }
 void lx_shelf_drop(int row) { free(shelfItems[row].path); }
 void lx_shelf_retain(int row, int target) { shelfItems[target] = shelfItems[row]; }
@@ -227,11 +191,9 @@ static int shelfDispatch(int command)
 {
     if (shelfRunning)
         return 1;
-    ShelfBatch batch = {0};
     shelfRunning = 1;
-    int handled = lx_shelf_action(command, shelfCount, (U)(UINT_PTR)&batch);
+    int handled = lx_shelf_action(command,shelfCount);
     shelfRunning = 0;
-    free(batch.completed);
     return handled;
 }
 static void shelfPaint(HWND h, HDC dc)

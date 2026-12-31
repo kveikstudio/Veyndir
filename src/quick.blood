@@ -130,13 +130,11 @@ pub fn quick_delay(timer: i32, active: i32) -> i32 {
 }
 
 // Once navigation starts, preserve the current order and the user's anchor.
-@export("lx_quick_anchor")
-pub fn quick_anchor(manual: i32, previous: i32, old_count: i32) -> i32 {
+fn quick_anchor(manual: i32, previous: i32, old_count: i32) -> i32 {
     if manual != 0 && previous >= 0 && previous < old_count { previous } else { 0 }
 }
 
-@export("lx_quick_step")
-pub fn quick_step(key: u32, current: i32, count: i32) -> i32 {
+fn quick_step(key: u32, current: i32, count: i32) -> i32 {
     if count <= 0 { return -1 }
     let next = current.to_i64()
     if key == 38 { next -= 1 }

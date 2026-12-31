@@ -24,39 +24,69 @@ fn listing_state(attr: u32, tag: u32, cloud: i32, flags: i32, local: i32) -> i32
 }
 
 extern service DirectoryPage {
-    fn next() -> i32 = "lx_listing_next"
-    fn metadata(mut attr: u32, mut tag: u32) -> i32 = "lx_listing_meta"
-    fn append(state: i32, cloud: i32) -> i32 = "lx_listing_append"
-    fn expired() -> i32 = "lx_listing_expired"
-    fn defer() -> i32 = "lx_listing_defer"
+    fn append(@ptr data: [u16], state: i32, cloud: i32) -> i32 = "lx_listing_append"
+    fn cloud(@ptr data: [u16]) -> i32 = "lx_listing_cloud"
+    fn counter(mut value: i64) -> i32 = "QueryPerformanceCounter"
+    fn frequency(mut value: i64) -> i32 = "QueryPerformanceFrequency"
+    fn timer(hwnd: u64, id: u64, ms: u32, callback: u64) -> u64 = "SetTimer"
 }
 
-// The first entry belongs to FindFirstFile or to the previous slice.
+fn start_listing(path: [u16], mut data: [u16], options: u32) -> u64 needs { Directory } {
+    if path.len() == 0 || data.len() != 296 { return 0 }
+    let pattern = [0u16;32768]
+    if path.len() >= pattern.len() { return 0 }
+    for i in 0..path.len() { pattern[i] = path[i] }
+    if append_leaf(mut pattern,path.len(),[42u16]) == 0 { return 0 }
+    let handle = Directory.first(pattern,1,mut data,0,0,options)
+    if handle == invalid_find && Directory.error() != 2 { return 0 }
+    handle
+}
+
+@export("lx_listing_open")
+pub fn listing_open(path: [u16], mut data: [u16]) -> u64 {
+    provide { Directory } { start_listing(path,mut data,0) }
+}
+
+fn page_budget(scanned: i32, limit: i32, start: i64, hz: i64) -> bool needs { DirectoryPage } {
+    if scanned >= limit { return true }
+    if scanned % 128 != 0 || hz <= 0 { return false }
+    let now = 0i64
+    DirectoryPage.counter(mut now) != 0 && (now-start)*1000 >= hz*7
+}
+
+fn find_dots(data: [u16]) -> bool {
+    data[find_name] == 46 && (data[find_name+1] == 0 ||
+        (data[find_name+1] == 46 && data[find_name+2] == 0))
+}
+
+// The current entry belongs to FindFirstFile or to the previous slice.
 // Defer after advancing and before consuming, so no name is lost or repeated.
-fn read_page(limit: i32, flags: i32, local: i32) -> i32 needs { DirectoryPage } {
+fn read_page(hwnd: u64, handle: u64, mut data: [u16], limit: i32, flags: i32, local: i32) -> i32 needs { DirectoryPage, Directory } {
+    if data.len() != 296 || limit <= 0 { return -1 }
+    let hz = 0i64
+    let start = 0i64
+    let _ = DirectoryPage.frequency(mut hz)
+    let _ = DirectoryPage.counter(mut start)
     let scanned = 0i32
     while true {
         if scanned != 0 {
-            let result = DirectoryPage.next()
-            if result <= 0 { return result }
-            if scanned >= limit || (scanned % 128 == 0 && DirectoryPage.expired() != 0) {
-                if DirectoryPage.defer() != 0 { return 1 }
-            }
+            if Directory.next(handle,mut data) == 0 { return if Directory.error() == 18 { 0 } else { -1 } }
+            if page_budget(scanned,limit,start,hz) && DirectoryPage.timer(hwnd,6,10,0) != 0 { return 1 }
         }
         scanned += 1
-        let attr = 0u32
-        let tag = 0u32
-        let cloud = DirectoryPage.metadata(mut attr, mut tag)
-        if cloud < 0 { continue }
-        let state = listing_state(attr, tag, cloud, flags, local)
-        if state >= 0 && DirectoryPage.append(state, cloud) == 0 { return -1 }
+        if find_dots(data) { continue }
+        let attr = find_attributes(data)
+        let tag = data[18].to_u32() | (data[19].to_u32() << 16)
+        let cloud = if (attr & 0x005c1400) != 0 { DirectoryPage.cloud(data) } else { 0 }
+        let state = listing_state(attr,tag,cloud,flags,local)
+        if state >= 0 && DirectoryPage.append(data,state,cloud) == 0 { return -1 }
     }
     0
 }
 
 @export("lx_read_page")
-pub fn listing_page(limit: i32, flags: i32, local: i32) -> i32 {
-    provide { DirectoryPage } { read_page(limit, flags, local) }
+pub fn listing_page(hwnd: u64, handle: u64, mut data: [u16], limit: i32, flags: i32, local: i32) -> i32 {
+    provide { DirectoryPage, Directory } { read_page(hwnd,handle,mut data,limit,flags,local) }
 }
 
 test "listing excludes links and offline trees while allowing metadata searches" {

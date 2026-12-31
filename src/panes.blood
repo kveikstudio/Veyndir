@@ -28,6 +28,75 @@ pub fn pane_key(focus: i32, key: i32, ctrl: i32, alt: i32, repeated: i32) -> i32
     -1
 }
 
+extern service PaneRows {
+    fn active(serial: i32) -> i32 = "lx_pane_active"
+    fn append(ctx: u64, @ptr data: [u16], grow: i32) -> i32 = "lx_pane_append"
+    fn sort(ctx: u64) = "lx_pane_sort"
+}
+
+fn pane_absolute(path: [u16]) -> bool {
+    if path.len() < 3 { return false }
+    if path[0] == 92 && path[1] == 92 { return true }
+    return path[1] == 58 && (path[2] == 92 || path[2] == 47)
+}
+
+@export("lx_pane_path")
+pub fn pane_path(path: [u16], mut target: [u16]) -> i32 {
+    if target.len() != 32768 || !pane_absolute(path) || path[path.len()-1] != 0 { return 411 }
+    provide { Ui } {
+        let n = Ui.fullPath(path,32768,mut target,0)
+        if trim_path(mut target,n.to_u64()) == 0 { return 412 }
+        0
+    }
+}
+
+// One worker owns the new rows until publication. Discard its result on
+// cancellation. The UI can keep using the previous snapshot throughout.
+fn pane_scan(ctx: u64, path: [u16], serial: i32, hidden: i32, mut watch: u64) -> i32 needs { Directory, PaneRows } {
+    if path.len() < 4 || path[path.len()-1] != 0 || PaneRows.active(serial) == 0 { return 1 }
+    if path[1] == 58 && Directory.drive([path[0],58,92,0]) == 3 {
+        watch = Directory.watch(path,0,19)
+    }
+    let data = [0u16;296]
+    let handle = start_listing(path[..path.len()-1],mut data,2)
+    if handle == 0 { return 1 }
+    if handle == invalid_find { return 0 }
+    let count = 0i32
+    let capacity = 0i32
+    let failed = 1i32
+    while PaneRows.active(serial) != 0 {
+        if !find_dots(data) && (hidden != 0 || (find_attributes(data) & 6) == 0) {
+            let grow = 0i32
+            if count == capacity {
+                if capacity >= 67108864 { break }
+                capacity = if capacity == 0 { 128 } else { capacity*2 }
+                grow = capacity
+            }
+            if PaneRows.append(ctx,data,grow) == 0 { break }
+            count += 1
+        }
+        if Directory.next(handle,mut data) == 0 {
+            if Directory.error() == 18 { failed = 0 }
+            break
+        }
+    }
+    let _ = Directory.close(handle)
+    if failed == 0 && count > 1 && PaneRows.active(serial) != 0 { PaneRows.sort(ctx) }
+    failed
+}
+
+@export("lx_pane_read")
+pub fn pane_read(ctx: u64, path: [u16], serial: i32, hidden: i32, mut watch: u64) -> i32 {
+    provide { Directory, PaneRows } { pane_scan(ctx,path,serial,hidden,mut watch) }
+}
+
+test "right pane accepts absolute roots and shares but rejects relative paths" {
+    assert pane_absolute([67u16,58,92,0])
+    assert pane_absolute([92u16,92,65,92,66,0])
+    assert !pane_absolute([67u16,58,65,0])
+    assert !pane_absolute([65u16,0])
+}
+
 test "pane transfers never repeat or fall through to commands on the left" {
     assert pane_key(1,39,1,0,0) == 2
     assert pane_key(1,39,1,0,1) == 1

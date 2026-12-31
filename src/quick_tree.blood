@@ -5,12 +5,10 @@ namespace veyndir
 extern service QuickSource {
     fn seed(ctx: u64, source: i32, index: i32) = "lx_quick_seed"
     fn active(ctx: u64) -> i32 = "lx_quick_active"
-    fn root(ctx: u64, source: i32) -> i32 = "lx_quick_root"
-    fn open(ctx: u64, prefix: i32, @ptr mut cursor: [u64]) -> i32 = "lx_quick_open"
-    fn next(ctx: u64, @ptr mut cursor: [u64], mut attr: u32) -> i32 = "lx_quick_next"
-    fn close(ctx: u64, prefix: i32, @ptr mut cursor: [u64]) = "lx_quick_close"
-    fn accept(ctx: u64) -> i32 = "lx_quick_accept"
-    fn covered(ctx: u64) -> i32 = "lx_quick_covered"
+    fn root(ctx: u64, source: i32, @ptr mut path: [u16]) -> i32 = "lx_quick_root"
+    fn accept(ctx: u64, @ptr path: [u16]) -> i32 = "lx_quick_accept"
+    fn covered(ctx: u64, @ptr path: [u16]) -> i32 = "lx_quick_covered"
+    fn current(seq: i32) -> i32 = "lx_peek_current"
 }
 
 @export("lx_quick_seeds")
@@ -36,35 +34,105 @@ fn quick_branch(attr: u32) -> i32 {
     2
 }
 
-fn quick_walk(ctx: u64, prefix: i32, depth: i32) needs { QuickSource } {
-    if depth > 220 || prefix < 1 || prefix > 32768-270 || QuickSource.active(ctx) == 0 { return }
-    let cursor = [0u64; 82]
-    if QuickSource.open(ctx,prefix,mut cursor) == 0 { return }
-    while QuickSource.active(ctx) != 0 {
-        let attr = 0u32
-        let length = QuickSource.next(ctx,mut cursor,mut attr)
-        if length == 0 { break }
-        let branch = quick_branch(attr)
-        if branch == 0 { continue }
-        if QuickSource.accept(ctx) == 0 { break }
-        if branch == 2 && QuickSource.covered(ctx) == 0 { quick_walk(ctx,length,depth+1) }
+fn quick_walk(ctx: u64, mut path: [u16], used: u64, depth: i32) needs { QuickSource, Directory } {
+    if depth > 220 || used < 1 || used > 32768-270 || QuickSource.active(ctx) == 0 { return }
+    let data = [0u16;296]
+    if append_leaf(mut path,used,[42u16]) == 0 { return }
+    let handle = Directory.first(path,1,mut data,1,0,2)
+    if handle != invalid_find {
+        while QuickSource.active(ctx) != 0 {
+            let branch = quick_branch(find_attributes(data))
+            if branch != 0 {
+                let n = find_leaf(data)
+                if n != 0 {
+                    let end = append_leaf(mut path,used,data[find_name..find_name+n])
+                    if end == 0 || QuickSource.accept(ctx,path) == 0 { break }
+                    if branch == 2 && QuickSource.covered(ctx,path) == 0 {
+                        quick_walk(ctx,mut path,end,depth+1)
+                    }
+                }
+            }
+            if Directory.next(handle,mut data) == 0 { break }
+        }
+        let _ = Directory.close(handle)
     }
-    QuickSource.close(ctx,prefix,mut cursor)
+    path[used] = 0
 }
 
 @export("lx_quick_tree")
 pub fn quick_tree(ctx: u64, drives: u32) {
-    provide { QuickSource } {
+    provide { QuickSource, Directory } {
+        let path = [0u16;32768]
         // Current folder, home directory, then fixed drives in letter order.
         for source in 0..28 {
             if QuickSource.active(ctx) == 0 { break }
             if source >= 2 && (drives & (1u32 << (source-2).to_u32())) == 0 { continue }
-            let length = QuickSource.root(ctx,source.to_i32())
+            let length = QuickSource.root(ctx,source.to_i32(),mut path)
             if length <= 0 { continue }
-            if source >= 2 && QuickSource.accept(ctx) == 0 { break }
-            quick_walk(ctx,length,0)
+            if source >= 2 && QuickSource.accept(ctx,path) == 0 { break }
+            quick_walk(ctx,mut path,length.to_u64(),0)
         }
     }
+}
+
+// The preview record owns 10 names of each kind. It is zero-initialized
+// by the window and stays alive until delivery or cancellation.
+fn peek_entry(data: [u16], mut counts: [i32], mut names: [u16]) -> bool {
+    let n = find_leaf(data)
+    if n == 0 { return true }
+    let group = if (find_attributes(data) & 16) != 0 { 0u64 } else { 1u64 }
+    let index = counts[group].to_u64()
+    if index < 10 {
+        let start = (group*10+index)*260
+        for i in 0..n { names[start+i] = data[find_name+i] }
+        names[start+n] = 0
+    }
+    counts[group] += 1
+    if counts[0]+counts[1] < 512 { return true }
+    counts[2] = 1
+    false
+}
+
+fn peek_read(seq: i32, mut path: [u16], mut counts: [i32], mut names: [u16]) needs { Directory, QuickSource } {
+    if path.len() != 32768 || counts.len() != 4 || names.len() != 5200 || QuickSource.current(seq) == 0 { return }
+    let used = path_length(path)
+    if used == 0 || used >= path.len() { counts[3] = 1; return }
+    let attr = Directory.attributes(path)
+    if (attr & 0x441000) != 0 || append_leaf(mut path,used,[42u16]) == 0 { counts[3] = 1; return }
+    let data = [0u16;296]
+    let handle = Directory.first(path,1,mut data,0,0,0)
+    if handle == invalid_find {
+        if Directory.error() != 2 { counts[3] = 1 }
+    } else {
+        while QuickSource.current(seq) != 0 && peek_entry(data,mut counts,mut names) {
+            if Directory.next(handle,mut data) == 0 {
+                if Directory.error() != 18 { counts[3] = 1 }
+                break
+            }
+        }
+        let _ = Directory.close(handle)
+    }
+    path[used] = 0
+}
+
+@export("lx_quick_peek")
+pub fn quick_peek(seq: i32, mut path: [u16], mut counts: [i32], mut names: [u16]) {
+    provide { Directory, QuickSource } { peek_read(seq,mut path,mut counts,mut names) }
+}
+
+test "Quick preview separates folder names and caps directory reads" {
+    let data = [0u16;296]
+    let names = [0u16;5200]
+    let counts = [0i32;4]
+    data[22] = 65
+    assert peek_entry(data,mut counts,mut names)
+    data[0] = 16
+    data[22] = 66
+    assert peek_entry(data,mut counts,mut names)
+    assert names[2600] == 65 && names[0] == 66
+    counts[1] = 510
+    assert !peek_entry(data,mut counts,mut names)
+    assert counts[2] == 1 && counts[0] == 2
 }
 
 test "Quick Path admits only directories and never descends into reparse or recall entries" {

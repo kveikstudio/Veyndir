@@ -117,7 +117,7 @@ static DWORD WINAPI worker(void *arg)
         queue[0]=queue[1];
         waiting--;
         ReleaseSRWLockExclusive(&lock);
-        if(j->generation==generation) j->total=lx_measure(j);
+        if(j->generation==generation) j->total=measureJob(j);
         if(j->generation!=generation || !PostMessageW(win,DONE,0,(LPARAM)j)) discard(j);
     }
 }

@@ -28,38 +28,28 @@ static int __cdecl dualSort(const void *x,const void *y)
     if ((a->attr ^ b->attr)&DIR) return (a->attr&DIR)?-1:1;
     return StrCmpLogicalW(a->name,b->name);
 }
+extern int lx_pane_read(DualData *,const WCHAR *,size_t,LONG,int,HANDLE *);
+extern int lx_pane_path(const WCHAR *,size_t,WCHAR *,size_t);
+int lx_pane_active(LONG serial){return serial==dualSerial;}
+void lx_pane_sort(DualData *d){qsort(d->rows,d->count,sizeof *d->rows,dualSort);}
+int lx_pane_append(DualData *d,const WIN32_FIND_DATAW *f,int grow)
+{
+    if(grow){
+        Row **p=realloc(d->rows,(size_t)grow*sizeof *p);
+        if(!p)return 0;
+        d->rows=p;
+    }
+    Row *r=calloc(1,sizeof *r+sizeof(WCHAR)*wcslen(f->cFileName));
+    if(!r)return 0;
+    r->attr=f->dwFileAttributes;
+    r->bytes=bytes(f);
+    wcscpy(r->name,f->cFileName);
+    d->rows[d->count++]=r;
+    return 1;
+}
 static void dualRead(DualData *d)
 {
-    WCHAR pat[N];
-    if (FAILED(join(pat,d->path,L"*"))) { d->failed=1; return; }
-    if (d->path[1]==':' && GetDriveTypeW((WCHAR[]){d->path[0],':','\\',0})==DRIVE_FIXED)
-        d->watch=FindFirstChangeNotificationW(d->path,FALSE,
-                    FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_SIZE);
-    WIN32_FIND_DATAW f;
-    HANDLE h=FindFirstFileExW(pat,FindExInfoBasic,&f,FindExSearchNameMatch,NULL,FIND_FIRST_EX_LARGE_FETCH);
-    if (h==INVALID_HANDLE_VALUE) { d->failed=GetLastError()!=ERROR_FILE_NOT_FOUND; return; }
-    int capacity=0;
-    do {
-        if (d->serial!=dualSerial) break;
-        if (dots(f.cFileName) || (!d->hidden && (f.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM)))) continue;
-        if (capacity==d->count) {
-            if (capacity>=67108864) { d->failed=1; break; }
-            capacity=capacity ? 2*capacity:128;
-            Row **p=realloc(d->rows,capacity*sizeof *p);
-            if (!p) { d->failed=1; break; }
-            d->rows=p;
-        }
-        Row *r=calloc(1,sizeof *r+sizeof(WCHAR)*wcslen(f.cFileName));
-        if (!r) { d->failed=1; break; }
-        r->attr=f.dwFileAttributes;
-        r->bytes=bytes(&f);
-        wcscpy(r->name,f.cFileName);
-        d->rows[d->count++]=r;
-    } while (FindNextFileW(h,&f));
-    if (GetLastError()!=ERROR_NO_MORE_FILES) d->failed=1;
-    FindClose(h);
-    if (d->serial==dualSerial && d->count>1)
-        qsort(d->rows,d->count,sizeof *d->rows,dualSort);
+    d->failed=lx_pane_read(d,d->path,wcslen(d->path)+1,d->serial,d->hidden,&d->watch);
 }
 static DWORD WINAPI dualWorker(void *unused)
 {
@@ -90,15 +80,10 @@ static void dualCancel(void)
 }
 static void dualLoad(const WCHAR *path)
 {
-    if (!path || !*path || !(path[0]==L'\\' && path[1]==L'\\') &&
-        !(path[1]==L':' && (path[2]==L'\\' || path[2]==L'/'))) {
-        issue(UI(411));
-        return;
-    }
+    if(!path){issue(UI(411));return;}
     DualData *d=calloc(1,sizeof *d);
-    DWORD len=d ? GetFullPathNameW(path,N,d->path,NULL):0;
-    if (!len || len>=N) { free(d); issue(UI(412)); return; }
-    while(len>3 && d->path[len-1]=='\\') d->path[--len]=0;
+    int error=d ? lx_pane_path(path,wcslen(path)+1,d->path,N) : 412;
+    if(error){free(d);issue(UI(error));return;}
     d->hidden=flags&1;
     dualCancel();
     d->serial=dualSerial;

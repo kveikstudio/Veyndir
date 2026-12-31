@@ -1,0 +1,108 @@
+namespace veyndir
+
+extern service GalleryJobs {
+    fn visible(item: i32) -> i32 = "lx_tile_visible"
+    fn photo(ctx: u64, @ptr path: [u16], width: i32, height: i32) = "lx_tile_photo"
+    fn decode(ctx: u64, mode: i32, width: i32, height: i32) -> i32 = "lx_tile_decode"
+}
+
+// Choose the oldest off-screen slot only when the cache is full.
+// No queries to the list control on hits or while filling free slots.
+fn gallery_reserve(mut recent: [u8], items: [i32], item: i32) -> i32 needs { GalleryJobs } {
+    let candidate = gallery_probe(mut recent,items,item)
+    if candidate >= 0 { return candidate }
+    let slot = -candidate
+    if recent[recent.len()-1] != 0 {
+        let n = recent.len()
+        while n > 0 {
+            n -= 1
+            slot = recent[n].to_i32()
+            if GalleryJobs.visible(items[slot.to_u64()-1]) == 0 { break }
+            if n == 0 { return 0 }
+        }
+    }
+    // Return the slot to C before changing the borrowed order.
+    -slot
+}
+
+@export("lx_tile_lookup")
+pub fn tile_lookup(mut recent: [u8], items: [i32], item: i32, name: [u16], bytes: u64, attr: u32, options: u32, mut decoder: i32) -> i32 {
+    if (attr & 0x441400) != 0 { return 0 }
+    let kind = gallery_kind(name,bytes,(attr & 16).to_i32(),options)
+    if kind < 0 { return 0 }
+    provide { GalleryJobs } {
+        decoder = kind
+        gallery_reserve(mut recent,items,item)
+    }
+}
+
+fn cover_dimensions(w: i32, h: i32) -> i32 {
+    if w < 32 || h < 24 { return 0 }
+    let width = if w > 168 { 168 } else { w }
+    let limit = if h > 126 { 168 } else { h*4/3 }
+    if width > limit { limit } else { width }
+}
+
+// The worker lends a NUL-terminated folder and owns decoded pixels.
+// One bounded pass. Corrupt photos count towards the two attempts.
+fn cover_read(ctx: u64, folder: [u16], width: i32) needs { Directory, GalleryJobs } {
+    if width == 0 || folder.len() < 4 || folder.len() >= 32768 || folder[1] != 58 || folder[2] != 92 { return }
+    if Directory.drive([folder[0],58,92,0]) != 3 { return }
+    let attr = Directory.attributes(folder)
+    if (attr & 0x441416) != 16 { return }
+    let path = [0u16;32768]
+    let used = folder.len()-1
+    for i in 0..used { path[i] = folder[i] }
+    if append_leaf(mut path,used,[42u16]) == 0 { return }
+    let data = [0u16;296]
+    let handle = Directory.first(path,1,mut data,0,0,0)
+    if handle == invalid_find { return }
+    let attempts = 0i32
+    for i in 0..64 {
+        if i > 0 && Directory.next(handle,mut data) == 0 { break }
+        if (find_attributes(data) & 0x441416) != 0 { continue }
+        let bytes = find_bytes(data)
+        if bytes == 0 || bytes > 67108864 { continue }
+        let n = find_leaf(data)
+        let leaf = data[find_name..find_name+n]
+        if gallery_kind(leaf,bytes,0,0) != 0 || append_leaf(mut path,used,leaf) == 0 { continue }
+        GalleryJobs.photo(ctx,path,width,width*3/4)
+        attempts += 1
+        if attempts == 2 { break }
+    }
+    let _ = Directory.close(handle)
+}
+
+@export("lx_cover_read")
+pub fn cover_sources(ctx: u64, folder: [u16], w: i32, h: i32) -> i32 {
+    let width = cover_dimensions(w,h)
+    provide { Directory, GalleryJobs } { cover_read(ctx,folder,width) }
+    width
+}
+
+@export("lx_tile_decode_job")
+pub fn decode_job(ctx: u64, kind: i32, compact: i32, options: u32) {
+    let w = if compact != 0 { 32 } else { 168 }
+    let h = if compact != 0 { 32 } else { 118 }
+    provide { GalleryJobs } {
+        if kind == 0 || kind == 3 {
+            let _ = GalleryJobs.decode(ctx,kind,w,h)
+        } else if (options & 16) != 0 && GalleryJobs.decode(ctx,4,w,h) != 0 {
+            if kind == 1 { let _ = GalleryJobs.decode(ctx,5,w,h) }
+        } else {
+            let _ = GalleryJobs.decode(ctx,kind,w,h)
+        }
+    }
+}
+
+test "folder covers fit the available image and reject tiny bounds" {
+    assert cover_dimensions(168,118) == 157
+    assert cover_dimensions(400,200) == 168
+    assert cover_dimensions(32,32) == 32
+    assert cover_dimensions(31,32) == 0
+    assert cover_dimensions(64,23) == 0
+    let data = [0u16;296]
+    data[14] = 1
+    data[16] = 3
+    assert find_bytes(data) == 4294967299
+}

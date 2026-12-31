@@ -4,8 +4,9 @@ extern int lx_quick_abbreviate(const WCHAR *,size_t,int);
 extern int lx_quick_rank(const WCHAR *,size_t,const WCHAR *,size_t,int,size_t,int,int);
 extern int lx_quick_room(int,size_t,size_t);
 extern int lx_quick_delay(int,int);
-extern int lx_quick_anchor(int,int,int);
-extern int lx_quick_step(unsigned,int,int);
+extern int lx_quick_remember(WCHAR *,size_t,int,const WCHAR *,size_t);
+extern int lx_quick_key(unsigned,int,int,int);
+extern void lx_quick_update(HWND,HWND,int,int,int,int);
 typedef struct QHit
 {
     struct QHit *next, *added;
@@ -35,17 +36,7 @@ static WCHAR qTerm[512], qRecent[24][MAX_PATH];
 static int qRecentCount;
 static void qRemember(const WCHAR *path)
 {
-    if (!*path || wcslen(path) >= MAX_PATH)
-        return;
-    int i = 0;
-    while (i < qRecentCount && lstrcmpiW(qRecent[i], path))
-        i++;
-    if (i == qRecentCount && i < 24)
-        qRecentCount++;
-    if (i > 23)
-        i = 23;
-    memmove(qRecent[1], qRecent[0], sizeof(qRecent[0]) * i);
-    cp(qRecent[0], path);
+    qRecentCount=lx_quick_remember(qRecent[0],sizeof qRecent/sizeof(WCHAR),qRecentCount,path,wcslen(path)+1);
 }
 static void qPlanPeek(void);
 static void qTimer(int timer,int active)
@@ -158,6 +149,9 @@ static int qSort(const void *x, const void *y)
         return a->rank - b->rank;
     return lstrcmpiW(a->path, b->path);
 }
+void lx_quick_sort(int start){qsort(qItems+start,qCount-start,sizeof *qItems,qSort);}
+QHit *lx_quick_identity(int row){return qItems[row];}
+void lx_quick_plan_peek(void){qPlanPeek();}
 static void qUpdate(void)
 {
     int pending, failed, old = qCount;
@@ -176,29 +170,7 @@ static void qUpdate(void)
         }
     }
     ReleaseSRWLockExclusive(&qLock);
-    if (!qCount && SendMessageW(ql, LB_GETCOUNT, 0, 0)>0) {
-        SendMessageW(ql,LB_SETCOUNT,0,0);
-        InvalidateRect(ql,NULL,TRUE);
-    }
-    if (old != qCount)
-    {
-        int shrank = SendMessageW(ql,LB_GETCOUNT,0,0)>qCount;
-        int prev = (int)SendMessageW(ql, LB_GETCURSEL, 0, 0), pos = 0;
-        QHit *keep = prev >= 0 && prev < old ? qItems[prev] : NULL;
-        // Once the user navigates, keep the current order, including neighbours.
-        int start = qManual ? old : 0;
-        qsort(qItems + start, qCount - start, sizeof *qItems, qSort);
-        pos = lx_quick_anchor(qManual,prev,old);
-        SendMessageW(ql, WM_SETREDRAW, FALSE, 0);
-        SendMessageW(ql, LB_SETCOUNT, qCount, 0);
-        SendMessageW(ql, LB_SETCURSEL, pos, 0);
-        SendMessageW(ql, WM_SETREDRAW, TRUE, 0);
-        InvalidateRect(ql, NULL, shrank);
-        if (keep != qItems[pos])
-            qPlanPeek();
-    }
-    if (!pending)
-        KillTimer(qp, 2);
+    lx_quick_update(qp,ql,old,qCount,qManual,pending);
     WCHAR line[200];
     if (!*qTerm)
         cp(line, UI(461));
@@ -219,55 +191,26 @@ static void qUpdate(void)
         InvalidateRect(qp,&r,FALSE);
     }
 }
-// The worker lends one path buffer and one cursor per active level.
-typedef struct { QTask *job; WCHAR path[N]; } QuickTree;
-typedef struct { HANDLE h; WIN32_FIND_DATAW data; int off,first; } QuickCursor;
-_Static_assert(sizeof(QuickCursor)<=82*sizeof(U),"Blood quick cursor storage");
-extern void lx_quick_tree(QuickTree *,DWORD);
-int lx_quick_active(QuickTree *t){return t->job->query.id==qVersion;}
-int lx_quick_accept(QuickTree *t){return qAccept(&t->job->query,t->path);}
-int lx_quick_covered(QuickTree *t){return !lstrcmpiW(t->job->base,t->path)||!lstrcmpiW(t->job->home,t->path);}
-int lx_quick_root(QuickTree *t,int source)
+_Static_assert(sizeof(WIN32_FIND_DATAW)==592 &&
+    offsetof(WIN32_FIND_DATAW,dwFileAttributes)==0 &&
+    offsetof(WIN32_FIND_DATAW,cFileName)==44,"Blood directory ABI");
+extern void lx_quick_tree(QTask *,DWORD);
+int lx_quick_active(QTask *j){return j->query.id==qVersion;}
+int lx_quick_accept(QTask *j,const WCHAR *path){return qAccept(&j->query,path);}
+int lx_quick_covered(QTask *j,const WCHAR *path){return !lstrcmpiW(j->base,path)||!lstrcmpiW(j->home,path);}
+int lx_quick_root(QTask *j,int source,WCHAR *path)
 {
-    QTask *j=t->job;
     if(source==0){
         if(j->base[1]!=':' || !j->base[3] || GetDriveTypeW((WCHAR[]){j->base[0],':','\\',0})!=DRIVE_FIXED)return 0;
-        cp(t->path,j->base);
+        StringCchCopyW(path,N,j->base);
     }else if(source==1){
         if(!*j->home || !lstrcmpiW(j->home,j->base))return 0;
-        cp(t->path,j->home);
+        StringCchCopyW(path,N,j->home);
     }else{
-        fmt(t->path,L"%c:\\",L'A'+source-2);
-        if(GetDriveTypeW(t->path)!=DRIVE_FIXED)return 0;
+        StringCchPrintfW(path,N,L"%c:\\",L'A'+source-2);
+        if(GetDriveTypeW(path)!=DRIVE_FIXED)return 0;
     }
-    return (int)wcslen(t->path);
-}
-int lx_quick_open(QuickTree *t,int len,QuickCursor *c)
-{
-    c->off=len;
-    if(t->path[len-1]!=L'\\') t->path[c->off++]=L'\\';
-    wcscpy(t->path+c->off,L"*");
-    c->first=1;
-    c->h=FindFirstFileExW(t->path,FindExInfoBasic,&c->data,FindExSearchLimitToDirectories,NULL,FIND_FIRST_EX_LARGE_FETCH);
-    if(c->h!=INVALID_HANDLE_VALUE)return 1;
-    t->path[len]=0;
-    return 0;
-}
-int lx_quick_next(QuickTree *t,QuickCursor *c,DWORD *attr)
-{
-    do{
-        if(!c->first && !FindNextFileW(c->h,&c->data))return 0;
-        c->first=0;
-    }while(dots(c->data.cFileName));
-    *attr=c->data.dwFileAttributes;
-    if(!(*attr&DIR))return -1; // Avoid copying file names on providers ignoring the directory hint.
-    wcscpy(t->path+c->off,c->data.cFileName);
-    return c->off+(int)wcslen(c->data.cFileName);
-}
-void lx_quick_close(QuickTree *t,int len,QuickCursor *c)
-{
-    FindClose(c->h);
-    t->path[len]=0;
+    return (int)wcslen(path);
 }
 static DWORD WINAPI qWorker(void *data)
 {
@@ -286,9 +229,7 @@ static DWORD WINAPI qWorker(void *data)
     else
     {
         SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-        QuickTree tree;
-        tree.job=j;
-        lx_quick_tree(&tree,GetLogicalDrives());
+        lx_quick_tree(j,GetLogicalDrives());
     }
     AcquireSRWLockExclusive(&qLock);
     if (j->query.id == qVersion)
@@ -363,60 +304,19 @@ typedef struct
 {
     LONG seq;
     WCHAR full[N];
-    int folders, files, more, denied;
-    WCHAR dirs[10][260], names[10][260];
+    union { int counts[4]; struct { int folders,files,more,denied; }; };
+    union { WCHAR labels[5200]; struct { WCHAR dirs[10][260],names[10][260]; }; };
 } QPeek;
 static QPeek *qContent;
 static volatile LONG qSerial;
 
+int lx_peek_current(LONG seq){return seq==qSerial;}
+extern void lx_quick_peek(LONG,WCHAR *,size_t,int *,size_t,WCHAR *,size_t);
 static DWORD WINAPI qRead(void *data)
 {
     QPeek *q = data;
     exposeCloudMetadata();
-    DWORD a = GetFileAttributesW(q->full);
-    if (a == INVALID_FILE_ATTRIBUTES ||
-        a & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
-    {
-        q->denied = 1;
-    }
-    else
-    {
-        WCHAR pattern[N];
-        WIN32_FIND_DATAW d;
-        HANDLE h = FAILED(join(pattern, q->full, L"*"))
-                       ? INVALID_HANDLE_VALUE
-                       : FindFirstFileExW(pattern, FindExInfoBasic, &d, FindExSearchNameMatch, NULL, 0);
-        if (h == INVALID_HANDLE_VALUE)
-            q->denied = GetLastError() != ERROR_FILE_NOT_FOUND;
-        else
-        {
-            do
-            {
-                if (q->seq != qSerial)
-                    break;
-                if (dots(d.cFileName))
-                    continue;
-                if (d.dwFileAttributes & DIR)
-                {
-                    if (q->folders < 10)
-                        cp(q->dirs[q->folders], d.cFileName);
-                    q->folders++;
-                }
-                else
-                {
-                    if (q->files < 10)
-                        cp(q->names[q->files], d.cFileName);
-                    q->files++;
-                }
-                if (q->files + q->folders >= 512)
-                {
-                    q->more = 1;
-                    break;
-                }
-            } while (FindNextFileW(h, &d));
-            FindClose(h);
-        }
-    }
+    lx_quick_peek(q->seq,q->full,N,q->counts,4,q->labels,5200);
     if (q->seq != qSerial || !PostMessageW(win, WM_APP + 86, 0, (LPARAM)q))
         free(q);
     return 0;
@@ -676,28 +576,12 @@ static int qKey(MSG *m)
     if (m->message != WM_KEYDOWN)
         return 0;
     int i = (int)SendMessageW(ql, LB_GETCURSEL, 0, 0);
-    switch (m->wParam)
-    {
-    case VK_ESCAPE:
-        qClose();
-        return 1;
-    case VK_RETURN:
-        qGo(GetKeyState(VK_CONTROL) < 0);
-        return 1;
-    case VK_UP:
-    case VK_DOWN:
-    case VK_PRIOR:
-    case VK_NEXT:
-        qChoose(lx_quick_step((unsigned)m->wParam,i,qCount));
-        return 1;
-    case 'A':
-        if (GetKeyState(VK_CONTROL) < 0)
-        {
-            focusEdit(qe);
-            return 1;
-        }
-        break;
-    }
+    int action=lx_quick_key((unsigned)m->wParam,GetKeyState(VK_CONTROL)<0,i,qCount);
+    if(action>=0)qChoose(action);
+    else if(action==-2)qClose();
+    else if(action==-3 || action==-4)qGo(action==-4);
+    else if(action==-5)focusEdit(qe);
+    if(action!=-6)return 1;
     if (GetFocus() == ql)
     {
         SetFocus(qe);

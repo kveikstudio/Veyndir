@@ -16,8 +16,7 @@ fn gallery_promote(mut order: [u8], slot: u8) {
 // Positive = cache hit, negative = new slot or oldest eviction candidate.
 // Every slot stays assigned until a full reset, so the first free slot
 // number always equals the current length + 1.
-@export("lx_gallery_probe")
-pub fn gallery_probe(mut recent: [u8], items: [i32], item: i32) -> i32 {
+fn gallery_probe(mut recent: [u8], items: [i32], item: i32) -> i32 {
     if recent.len() == 0 || recent.len() > 255 || recent.len() != items.len() { return 0 }
     for i in 0..recent.len() {
         let slot = recent[i]
@@ -67,8 +66,7 @@ fn gallery_ext(name: [u16], ext: [u8]) -> bool {
 
 // Values correspond to PHOTO, MOVIE, DOCUMENT and COVER in gallery.h.
 // Passing zero options allows only small image files in Details/covers.
-@export("lx_gallery_kind")
-pub fn gallery_kind(name: [u16], bytes: u64, directory: i32, options: u32) -> i32 {
+fn gallery_kind(name: [u16], bytes: u64, directory: i32, options: u32) -> i32 {
     if directory != 0 { return if (options & 8) != 0 { 3 } else { -1 } }
     if name.len() < 4 { return -1 }
     if name[name.len() - 4] != 46 && (name.len() < 5 || name[name.len() - 5] != 46) { return -1 }

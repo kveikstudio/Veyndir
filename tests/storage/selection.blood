@@ -10,3 +10,8 @@ pub fn test_drop(ctx: u64, drop: u64) -> u32 {
 pub fn test_lines(ctx: u64, n: u32, address: u64, capacity: u64) -> u64 {
     provide { Selection } { path_lines(ctx,n,address,capacity) }
 }
+
+@export("lx_test_keep")
+pub fn test_keep(completed: [u8]) -> i32 {
+    provide { ShelfPort } { shelfCompact(completed.len().to_i32(),completed,false) }
+}
