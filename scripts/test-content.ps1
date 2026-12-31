@@ -66,11 +66,17 @@ function New-PreviewFile($name,$parts){
     }finally{$zip.Dispose()}
 }
 try{
-    New-PreviewFile sample.docx @{'word/document.xml'='<document><p><t>Word probe</t></p></document>'}
-    New-PreviewFile sample.pptx @{'ppt/slides/slide2.xml'='<slide><p><t>Slide probe</t></p></slide>'}
+    New-PreviewFile sample.docx @{'word/document.xml'='<document><p><t>Word probe</t><tab/><t>after tab</t><br/><t>after break</t></p></document>'}
+    New-PreviewFile sample.pptx @{
+        'ppt/slides/slide2.xml'='<slide><p><t>Slide probe</t></p></slide>'
+        'ppt/slides/slide1.xml'='<slide><p><t>Second slide</t></p></slide>'
+        'ppt/presentation.xml'='<presentation xmlns:r="urn:rels"><sldId r:id="r2"/><sldId r:id="r1"/></presentation>'
+        'ppt/_rels/presentation.xml.rels'='<Relationships><Relationship Id="r1" Target="slides/slide1.xml"/><Relationship Id="r2" Target="slides/slide2.xml"/><Relationship Id="rX" TargetMode="External" Target="slides/slide2.xml"/></Relationships>'
+        'other/slides/slide3.xml'='<slide><p><t>Wrong part</t></p></slide>'
+    }
     New-PreviewFile sample.xlsx @{
-        'xl/sharedStrings.xml'='<sst><si><t>Shared probe</t></si></sst>'
-        'xl/worksheets/sheet1.xml'='<sheet><row><c r="A1" t="s"><v>0</v></c><c r="B1"><f>2+3</f></c></row></sheet>'
+        'xl/sharedStrings.xml'='<sst><si><t>First value</t></si><si><r><t>Shared </t></r><r><t>probe</t></r></si><si/><si><t>Last value</t></si></sst>'
+        'xl/worksheets/sheet1.xml'='<sheet><row><c r="A1" t="s"><v>1</v></c><c r="B1"><f>2<![CDATA[+]]>3</f></c><c r="C1" t="s"><v>999999</v></c><c r="D1"><f>1+6</f><v>7</v></c><c r="E1" t="s"><v>0</v></c><c r="F1" t="s"><v>3</v></c></row></sheet>'
     }
     $sub=[IO.Directory]::CreateDirectory("$dir\sub folder").FullName
     [IO.File]::WriteAllText("$sub\sample.txt",'find "me"\')
@@ -91,7 +97,15 @@ try{
             Start-Sleep -Milliseconds 60
         }
         if($i -eq 50){throw "Missing $($case[1])"}
-        if($case[0] -eq 'xlsx' -and ![PortProbe]::Read($text).Contains('=2+3')){throw 'Missing formula'}
+        $shown=[PortProbe]::Read($text)
+        if($case[0] -eq 'docx' -and $shown -notmatch "Word probe\tafter tab\r?\nafter break"){throw 'Word spacing'}
+        if($case[0] -eq 'pptx' -and ($shown -notmatch '(?s)Slide probe.*Second slide' -or $shown.Contains('Wrong part'))){throw 'Slide order or member selection'}
+        if($case[0] -eq 'xlsx'){
+            if($shown -notmatch 'E1   First value.*F1   Last value'){throw 'Shared-string indices'}
+            if(!$shown.Contains('=2+3')){throw 'Missing split formula'}
+            if(!$shown.Contains('[…]')){throw 'Invalid shared-string reference'}
+            if($shown.Contains('=1+6') -or !$shown.Contains('D1   7')){throw 'Cached formula result'}
+        }
         Send-ProbeMessage $preview 256 27
         "PASS $($case[0])"
     }

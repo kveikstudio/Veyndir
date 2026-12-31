@@ -10,11 +10,7 @@ enum
     OF_PPT,
     OF_LEGACY,
     OF_LIMIT = 65536,
-    OF_PARTS = 128,
-    OF_DOC_BYTES = 16 << 20,
-    OF_MEMBER_BYTES = 6 << 20,
-    OF_SST = 16384,
-    OF_SHARED = 512 * 1024
+    OF_PARTS = 128
 };
 typedef struct
 {
@@ -36,7 +32,7 @@ typedef struct
     int count, order, sharedCount, type, partial;
     WCHAR names[OF_PARTS][90], ids[OF_PARTS][80];
     unsigned *offset;
-    unsigned nodes;
+    unsigned nodes, slots;
     HRESULT(WINAPI *create)(REFIID, void **, IMalloc *);
 } OfDoc;
 extern int lx_office_type(const WCHAR *,size_t);
@@ -116,71 +112,71 @@ typedef struct { int text,value,stringItem,cell,formula; } OfficeState;
 extern int lx_office_part(int,const WCHAR *,size_t,int);
 extern int lx_office_tag(OfficeState *,int,int,const WCHAR *,size_t,int,int);
 extern int lx_office_text(OfficeState *,int,int,int,const WCHAR *,size_t,int);
-static OfPart *ofPart(OfDoc *d, const WCHAR *name)
+// The archive owns the current header. The document owns every allocated
+// part until officePreview releases it, including short reads.
+typedef struct { void *zip; OfDoc *doc; OfPart *part; } OfStream;
+extern int lx_office_unpack(OfStream *, int, int *);
+int lx_office_next(OfStream *s, int *index, int64_t *length)
 {
-    int index=lx_office_part(d->type,name,wcslen(name),0);
-    if(index==-1) return &d->sst;
-    if(index==-2) return &d->book;
-    if(index==-3) return &d->rels;
-    if (!index)
-        return NULL;
-    if (d->count >= OF_PARTS)
+    void *e = NULL;
+    int status = ar.read_next_header(s->zip, &e);
+    if (status != 0)
+        return status == 1 ? 0 : -1;
+    const WCHAR *name = ar.entry_pathname_w(e);
+    *index = name && !ar.entry_is_encrypted(e) && ar.entry_filetype(e) == LX_AR_FILE
+        ? lx_office_part(s->doc->type, name, wcslen(name), 0) : 0;
+    *length = ar.entry_size(e);
+    return 1;
+}
+int lx_office_alloc(OfStream *s, int index, unsigned capacity)
+{
+    OfDoc *d = s->doc;
+    OfPart *p;
+    switch (index)
     {
-        d->partial = 1;
-        return NULL;
+    case -1: p = &d->sst; break;
+    case -2: p = &d->book; break;
+    case -3: p = &d->rels; break;
+    default:
+        if (index <= 0 || d->count >= OF_PARTS)
+            return -1;
+        p = &d->pages[d->count];
+        break;
     }
-    OfPart *p = d->pages + d->count++;
-    p->number = index;
-    return p;
+    if (p->p)
+        return 0;
+    p->p = malloc(capacity);
+    if (!p->p)
+        return -1;
+    if (index > 0)
+    {
+        p->number = index;
+        ++d->count;
+    }
+    s->part = p;
+    return 1;
+}
+int lx_office_chunk(OfStream *s, unsigned bytes)
+{
+    OfPart *p = s->part;
+    intptr_t got = ar.read_data(s->zip, p->p + p->n, bytes);
+    if (got <= 0 || (size_t)got > bytes)
+        return 0;
+    p->n += (unsigned)got;
+    return (int)got;
 }
 static int ofUnpack(OfDoc *d, const WCHAR *path)
 {
     if (!InitOnceExecuteOnce(&arOnce, lxArchiveLoad, NULL, NULL))
         return 0;
-    void *z = ar.read_new();
-    if (!z)
+    OfStream s = {ar.read_new(), d};
+    if (!s.zip)
         return 0;
-    ar.read_support_format_zip(z);
-    if (ar.read_open_filename_w(z, path, LX_AR_BUFFER) != 0)
-    {
-        ar.read_free(z);
-        return 0;
-    }
-    void *e = NULL;
-    size_t budget = OF_DOC_BYTES;
-    int n = 0;
-    while (++n <= 4096 && budget && ar.read_next_header(z, &e) == 0)
-    {
-        const WCHAR *name = ar.entry_pathname_w(e);
-        if (!name || ar.entry_is_encrypted(e) || ar.entry_filetype(e) != LX_AR_FILE)
-            continue;
-        int64_t len = ar.entry_size(e);
-        if (len <= 0)
-            continue;
-        OfPart *p = ofPart(d, name);
-        if (!p || p->p)
-            continue;
-        size_t bytes = min((U)len, min((U)budget, (U)OF_MEMBER_BYTES));
-        p->p = malloc(bytes);
-        if (!p->p)
-            break;
-        budget -= bytes;
-        while (p->n < bytes)
-        {
-            intptr_t got = ar.read_data(z, p->p + p->n, bytes - p->n);
-            if (got <= 0)
-                break;
-            p->n += (UINT)got;
-        }
-        if ((int64_t)p->n != len)
-            d->partial = 1;
-        if (d->type == OF_WORD)
-            break;
-    }
-    if (n > 4096 || !budget)
-        d->partial = 1;
-    ar.read_free(z);
-    return d->count != 0;
+    ar.read_support_format_zip(s.zip);
+    int ok = ar.read_open_filename_w(s.zip, path, LX_AR_BUFFER) == 0 &&
+             lx_office_unpack(&s, d->type, &d->partial);
+    ar.read_free(s.zip);
+    return ok;
 }
 static void ofAttr(IXmlReader *r, const WCHAR *attr, WCHAR *val, size_t capacity, int relationship)
 {
@@ -225,6 +221,13 @@ static void ofMap(OfDoc *d, IXmlReader *r, const WCHAR *name, int rels)
         ofAttr(r, L"name", d->names[i], ARRAYSIZE(d->names[i]), 0);
     }
 }
+typedef struct {
+    size_t used, stored, before, formula;
+    int count, clipped, partial;
+} OfficeOutput;
+extern int lx_office_emit(OfficeOutput *, int, const WCHAR *, size_t, WCHAR *, size_t,
+                          WCHAR *, size_t, unsigned *, size_t, WCHAR *, size_t);
+
 static void ofParse(OfDoc *d, OfPart *p)
 {
     if (!p->n || d->out.clipped || d->nodes >= 350000)
@@ -241,18 +244,22 @@ static void ofParse(OfDoc *d, OfPart *p)
         FAILED(IXmlReader_SetInput(r, (IUnknown *)stm)))
         goto cleanup;
     XmlNodeType node;
-    OfText *out = &d->out;
     int shared = p == &d->sst, map = p == &d->book || p == &d->rels;
-    OfficeState state={0};
-    WCHAR type[24] = {0}, address[24] = {0}, formula[256] = {0};
-    size_t before = 0;
+    OfficeState state = {0};
+    OfficeOutput sink = {d->out.n, d->strings.n, 0, 0, d->sharedCount};
+    WCHAR address[24], formula[256];
+    int cellType = 0;
     HRESULT hr = S_OK;
-    while (!out->clipped && ++d->nodes <= 350000 && (hr = IXmlReader_Read(r, &node)) == S_OK)
+    while (!sink.clipped && ++d->nodes <= 350000 && (hr = IXmlReader_Read(r, &node)) == S_OK)
     {
+        const WCHAR *data = L"";
+        UINT n = 0;
+        int op;
         if (node == XmlNodeType_Element || node == XmlNodeType_EndElement)
         {
             const WCHAR *local = NULL;
-            if (IXmlReader_GetLocalName(r, &local, NULL) != S_OK || !local)
+            UINT length = 0;
+            if (IXmlReader_GetLocalName(r, &local, &length) != S_OK || !local)
                 continue;
             int open = node == XmlNodeType_Element;
             if (map)
@@ -261,58 +268,72 @@ static void ofParse(OfDoc *d, OfPart *p)
                     ofMap(d, r, local, p == &d->rels);
                 continue;
             }
-            int empty = open && IXmlReader_IsEmptyElement(r);
-            int op=lx_office_tag(&state,d->type,shared,local,wcslen(local),open,empty);
-            if(op==1 || op==3){
-                if(d->sharedCount==OF_SST || d->strings.clipped){d->partial=1;break;}
-                d->offset[d->sharedCount++]=(unsigned)d->strings.n;
-            }
-            if(op==2 || op==3) ofWrite(&d->strings,L"",1);
-            else if(op==4){
-                ofAttr(r,L"t",type,ARRAYSIZE(type),0);
-                ofAttr(r,L"r",address,ARRAYSIZE(address),0);
-                if(*address){ofSay(out,address);ofSay(out,L"   ");}
-                before=out->n;
-                *formula=0;
-            }else if(op==5){
-                if(before==out->n && *formula){ofSay(out,L"=");ofSay(out,formula);}
-                ofSay(out,L"     │     ");
-            }else if(op==6){
-                const WCHAR *sep=L"     │     ";
-                size_t n=wcslen(sep);
-                if(out->n>=n && !wcscmp(out->p+out->n-n,sep)){
-                    out->n-=n;
-                    out->p[out->n]=0;
-                    ofSay(out,L"\r\n");
-                }
-            }else if(op==7) ofSay(out,L"\r\n");
-            else if(op==8) ofSay(out,L"\t");
-        }
-        else if((node==XmlNodeType_Text || node==XmlNodeType_CDATA || node==XmlNodeType_Whitespace)
-                && (state.text || state.value || state.formula)){
-            const WCHAR *s=NULL;
-            UINT n=0;
-            if(IXmlReader_GetValue(r,&s,&n)!=S_OK || !s || !n) continue;
-            int op=lx_office_text(&state,d->type,shared,type[0]&&!type[1]?type[0]:0,s,n,d->sharedCount);
-            switch(op){
-            case -1:break;
-            case -2:ofWrite(&d->strings,s,n);break;
-            case -3:ofWrite(out,s,n);break;
-            case -4:StringCchCopyNW(formula,ARRAYSIZE(formula),s,n);break;
-            case -5:ofSay(out,L"[…]");break;
-            case -6:case -7:ofSay(out,op==-6?UI(360):UI(361));break;
-            default:if((unsigned)op<(unsigned)d->sharedCount) ofSay(out,d->strings.p+d->offset[op]);break;
+            op = lx_office_tag(&state, d->type, shared, local, length, open, open && IXmlReader_IsEmptyElement(r));
+            if (!op)
+                continue;
+            if (op == 4)
+            {
+                WCHAR type[24];
+                ofAttr(r, L"t", type, ARRAYSIZE(type), 0);
+                cellType = type[0] && !type[1] ? type[0] : 0;
+                ofAttr(r, L"r", address, ARRAYSIZE(address), 0);
+                data = address;
+                n = (UINT)wcslen(data);
             }
         }
+        else if ((node == XmlNodeType_Text || node == XmlNodeType_CDATA || node == XmlNodeType_Whitespace)
+                 && (state.text || state.value || state.formula))
+        {
+            if (IXmlReader_GetValue(r, &data, &n) != S_OK || !data || !n)
+                continue;
+            op = lx_office_text(&state, d->type, shared, cellType, data, n, sink.count);
+            if (op == -6 || op == -7)
+            {
+                data = op == -6 ? UI(360) : UI(361);
+                n = (UINT)wcslen(data);
+            }
+        }
+        else
+            continue;
+        if (!lx_office_emit(&sink, op, data, n, d->out.p, d->out.cap,
+                            d->strings.p, d->strings.p ? d->strings.cap : 0,
+                            d->offset, d->slots, formula, ARRAYSIZE(formula)))
+            break;
     }
-    if (FAILED(hr) || d->nodes >= 350000)
+    d->out.n = sink.used;
+    d->out.clipped = sink.clipped;
+    d->strings.n = sink.stored;
+    d->sharedCount = sink.count;
+    if (sink.partial || FAILED(hr) || d->nodes >= 350000)
         d->partial = 1;
 cleanup:
     if (r)
         IXmlReader_Release(r);
     IStream_Release(stm);
 }
-extern void lx_office_order(OfDoc *,int);
+extern void lx_office_order(OfDoc *, int, int, unsigned);
+int lx_office_strings(OfDoc *d, unsigned chars, unsigned slots)
+{
+    d->strings.p = calloc(chars, sizeof(WCHAR));
+    d->offset = calloc(slots, sizeof(unsigned));
+    if (!d->strings.p || !d->offset)
+    {
+        d->partial = 1;
+        return 0;
+    }
+    d->strings.cap = chars;
+    d->slots = slots;
+    return 1;
+}
+void lx_office_consume(OfDoc *d, int index)
+{
+    OfPart *p = index == -2 ? &d->book : index == -3 ? &d->rels :
+                index == -1 ? &d->sst : &d->pages[index];
+    ofParse(d, p);
+    free(p->p);
+    p->p = NULL;
+    p->n = 0;
+}
 int lx_office_number(OfDoc *d,int i){return d->pages[i].n?d->pages[i].number:0;}
 int lx_office_match(OfDoc *d,int pos,int i){return *d->ids[pos]&&!wcscmp(d->pages[i].id,d->ids[pos]);}
 int lx_office_render(OfDoc *d,int pos,int i,int matched)
@@ -323,8 +344,7 @@ int lx_office_render(OfDoc *d,int pos,int i,int matched)
         matched && *d->names[pos]?L"    ·    ":L"",matched?d->names[pos]:L"");
     if(pos)ofSay(&d->out,L"\r\n");
     ofSay(&d->out,label);
-    ofParse(d,&d->pages[i]);
-    d->pages[i].n=0;
+    lx_office_consume(d, i);
     return 1;
 }
 static WCHAR *officePreview(const WCHAR *path)
@@ -349,22 +369,7 @@ static WCHAR *officePreview(const WCHAR *path)
     d->out.cap = OF_LIMIT;
     if (!d->out.p)
         goto done;
-    if (type == OF_WORD)
-        ofParse(d, &d->pages[0]);
-    else
-    {
-        ofParse(d, &d->book);
-        ofParse(d, &d->rels);
-        if (d->sst.n)
-        {
-            d->strings.p = calloc(OF_SHARED, sizeof(WCHAR));
-            d->strings.cap = OF_SHARED;
-            d->offset = calloc(OF_SST, sizeof(unsigned));
-            if (d->strings.p && d->offset)
-                ofParse(d, &d->sst);
-        }
-        lx_office_order(d,d->count);
-    }
+    lx_office_order(d, type, d->count, d->sst.n);
     if (d->out.n)
     {
         if (d->out.clipped || d->partial)

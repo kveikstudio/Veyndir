@@ -89,7 +89,7 @@ pub fn office_tag(mut state: OfficeState, kind: i32, shared: i32, name: [u16], o
 }
 
 // Negative values identify literal, formula, boolean and invalid references.
-// Zero is a valid shared-string index.
+// Values 0..8 are reserved for tag operations. Shared strings start at 9.
 @export("lx_office_text")
 pub fn office_text(mut state: OfficeState, kind: i32, shared: i32, cell_type: i32, data: [u16], count: i32) -> i32 {
     if data.len() == 0 { return -1 }
@@ -106,7 +106,7 @@ pub fn office_text(mut state: OfficeState, kind: i32, shared: i32, cell_type: i3
             k = k*10 + (data[i]-48).to_i32()
             if k >= count || k >= 16384 { return -5 }
         }
-        return k
+        return k+9
     }
     if state.value != 0 && cell_type == 98 { return if data[0] == 49 { -6 } else { -7 } }
     if state.text != 0 || state.value != 0 { -3 } else { -1 }
@@ -117,13 +117,33 @@ pub fn office_text(mut state: OfficeState, kind: i32, shared: i32, cell_type: i3
 extern service OfficeParts {
     fn number(ctx: u64, index: i32) -> i32 = "lx_office_number"
     fn sameId(ctx: u64, pos: i32, index: i32) -> i32 = "lx_office_match"
+    fn consume(ctx: u64, index: i32) = "lx_office_consume"
+    fn allocate(ctx: u64, chars: u32, slots: u32) -> i32 = "lx_office_strings"
     fn render(ctx: u64, pos: i32, index: i32, matched: i32) -> i32 = "lx_office_render"
 }
 
+// XML DTDs are disabled. The uncompressed XML byte count bounds both
+// the number of decoded UTF-16 units (including per-item terminators)
+// and the number of string records. Keep independent hard limits.
+fn office_limit(bytes: u32, max_items: u32) -> u32 {
+    if bytes >= max_items { max_items } else { bytes+1 }
+}
+
 @export("lx_office_order")
-pub fn office_order(ctx: u64, count: i32) {
+pub fn office_order(ctx: u64, kind: i32, count: i32, shared_bytes: u32) {
     if count <= 0 || count > 128 { return }
     provide { OfficeParts } {
+        if kind == 1 {
+            OfficeParts.consume(ctx,0)
+            return
+        }
+        OfficeParts.consume(ctx,-2)
+        OfficeParts.consume(ctx,-3)
+        if shared_bytes > 0 {
+            let chars = office_limit(shared_bytes,524288)
+            let slots = office_limit(shared_bytes,16384)
+            if OfficeParts.allocate(ctx,chars,slots) != 0 { OfficeParts.consume(ctx,-1) }
+        }
         for i in 0..count.to_u64() {
             let chosen = -1i32
             let best = 0i32
@@ -152,11 +172,20 @@ test "office member allowlist and inline worksheet values" {
     let state = OfficeState {}
     assert office_tag(mut state,2,0,[99u16],1,0) == 4
     assert office_tag(mut state,2,0,[118u16],1,0) == 0
-    assert office_text(mut state,2,0,115,[49u16,50],13) == 12
+    assert office_text(mut state,2,0,115,[49u16,50],13) == 21
+    assert office_text(mut state,2,0,115,[48u16],13) == 9
+    assert office_text(mut state,2,0,115,[49u16],13) == 10
     assert office_text(mut state,2,0,115,[49u16,50],12) == -5
     assert office_text(mut state,2,0,98,[49u16],0) == -6
     assert office_tag(mut state,2,0,[99u16],0,0) == 5
     assert office_text(mut state,2,0,0,[65u16],0) == -1
     assert office_tag(mut state,1,0,[112u16],0,0) == 7
     assert office_tag(mut state,1,0,[80u16],0,0) == 0
+}
+
+
+test "office shared tables scale with the XML member and never exceed their caps" {
+    assert office_limit(120,524288) == 121
+    assert office_limit(16383,16384) == 16384
+    assert office_limit(6291456,524288) == 524288
 }

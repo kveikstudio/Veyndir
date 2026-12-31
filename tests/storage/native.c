@@ -15,6 +15,50 @@ static int testReply=IDNO;
 #include <stdio.h>
 
 #define MUST(x) do {if(!(x)){fprintf(stderr,"failed at %d, win32 %lu\n",__LINE__,GetLastError());return 1;}}while(0)
+static int officeTest(void)
+{
+    MUST(SUCCEEDED(CoInitializeEx(NULL,COINIT_APARTMENTTHREADED)));
+    MUST(CreateDirectoryW(L"word",NULL));
+    const char *xml[]={
+        "<!DOCTYPE document [<!ENTITY x 'ignored'>]><document><p><t>&x;</t></p></document>",
+        "<document><p><t>prefix</t></p><bad></document>",
+        "<document><p><t>bounded</t></p></document>",
+        "<document><p><t>"
+    };
+    for(int i=0;i<4;i++){
+        FILE *f=_wfopen(L"word\\document.xml",L"wb");
+        MUST(f && fputs(xml[i],f)>=0);
+        if(i>=2){
+            char chunk[4096];
+            memset(chunk,i==2?' ':'X',sizeof chunk);
+            for(int j=0;j<(i==2?1537:17);j++) MUST(fwrite(chunk,1,sizeof chunk,f)==sizeof chunk);
+            if(i==3) MUST(fputs("</t></p></document>",f)>=0);
+        }
+        MUST(fclose(f)==0);
+        LxArchiveJob *job=calloc(1,sizeof *job);
+        MUST(job && GetCurrentDirectoryW(N,job->source));
+        WCHAR *names[]={L"word"};
+        job->names=names;
+        job->count=1;
+        MUST(arPack(job));
+        WCHAR name[64],path[N];
+        fmt(name,L"edge-%d.docx",i);
+        MUST(GetFullPathNameW(name,N,path,NULL) && MoveFileW(job->output,path));
+        free(job);
+        WCHAR *preview=officePreview(path);
+        if(i==0) MUST(!preview);
+        else {
+            MUST(preview && wcsstr(preview,UI(367)));
+            if(i==1) MUST(!wcsncmp(preview,L"prefix",6));
+            if(i==2) MUST(!wcsncmp(preview,L"bounded",7));
+            if(i==3) MUST(wcsspn(preview,L"X")==65535);
+        }
+        free(preview);
+    }
+    CoUninitialize();
+    puts("PASS DOCX rejects DTD, marks malformed XML, limits members to 6 MiB and output to 65535 units");
+    return 0;
+}
 static int archiveTest(void)
 {
     LxArchiveJob *j=calloc(1,sizeof *j);
@@ -582,7 +626,7 @@ static int textTest(void)
 
 int lx_start(void)
 {
-    if(textTest() || videoTest() || treeTest() || measureTest() || quickListTest() || directoryTest() || storageTest() || archiveTest() || transferTest()) ExitProcess(1);
+    if(textTest() || officeTest() || videoTest() || treeTest() || measureTest() || quickListTest() || directoryTest() || storageTest() || archiveTest() || transferTest()) ExitProcess(1);
     HANDLE ok=CreateFileW(L"checks.passed",GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     if(ok==INVALID_HANDLE_VALUE) ExitProcess(2);
     CloseHandle(ok);

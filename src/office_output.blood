@@ -1,0 +1,100 @@
+namespace veyndir
+
+@repr(C)
+struct OfficeOutput {
+    used: u64 = 0
+    stored: u64 = 0
+    before: u64 = 0
+    formula: u64 = 0
+    count: i32 = 0
+    clipped: i32 = 0
+    partial: i32 = 0
+}
+
+// Buffers include the final NUL. Never split a surrogate pair at a limit.
+fn office_append(mut dest: [u16], mut pos: u64, data: [u16]) -> bool {
+    if pos >= dest.len() { return false }
+    let n = data.len()
+    let room = dest.len()-pos-1
+    if n > room {
+        n = room
+        if n > 0 && data[n-1] >= 0xd800 && data[n-1] <= 0xdbff { n -= 1 }
+    }
+    for i in 0..n { dest[pos+i] = data[i] }
+    pos += n
+    dest[pos] = 0
+    n == data.len()
+}
+
+fn office_put(mut state: OfficeOutput, mut out: [u16], data: [u16]) {
+    if state.clipped != 0 { return }
+    let pos = state.used
+    if !office_append(mut out,mut pos,data) { state.clipped = 1 }
+    state.used = pos
+}
+
+// Numeric operations come from office_tag and office_text. For cell starts
+// the input is the address. Boolean values arrive already localized.
+@export("lx_office_emit")
+pub fn office_emit(mut state: OfficeOutput, op: i32, data: [u16], mut out: [u16],
+                   mut strings: [u16], mut offsets: [u32], mut formula: [u16]) -> i32 {
+    if op == 1 || op == 3 {
+        let index = state.count.to_u64()
+        if index >= offsets.len() || state.stored >= strings.len() { state.partial = 1; return 0 }
+        offsets[index] = state.stored.to_u32()
+        state.count += 1
+        if op == 1 { return 1 }
+    }
+    if op == 2 || op == 3 || op == -2 {
+        let pos = state.stored
+        let ok = if op == -2 { office_append(mut strings,mut pos,data) }
+                 else { office_append(mut strings,mut pos,[0u16]) }
+        state.stored = pos
+        if !ok { state.partial = 1; return 0 }
+        return 1
+    }
+    let separator = [32u16,32,32,32,32,0x2502,32,32,32,32,32]
+    if op == 4 {
+        if data.len() > 0 {
+            office_put(mut state,mut out,data)
+            office_put(mut state,mut out,[32u16,32,32])
+        }
+        state.before = state.used
+        state.formula = 0
+    } else if op == 5 {
+        if state.before == state.used && state.formula > 0 {
+            office_put(mut state,mut out,[61u16])
+            office_put(mut state,mut out,formula[..state.formula])
+        }
+        office_put(mut state,mut out,separator)
+    } else if op == 6 {
+        if state.used < 11 { return 1 }
+        let start = state.used-11
+        for i in 0u64..11 { if out[start+i] != separator[i] { return 1 } }
+        state.used = start
+        office_put(mut state,mut out,[13u16,10])
+    } else if op == 7 { office_put(mut state,mut out,[13u16,10]) }
+    else if op == 8 { office_put(mut state,mut out,[9u16]) }
+    else if op == -4 {
+        let pos = state.formula
+        if !office_append(mut formula,mut pos,data) { state.partial = 1 }
+        state.formula = pos
+    } else if op == -5 { office_put(mut state,mut out,[91u16,0x2026,93]) }
+    else if op == -3 || op == -6 || op == -7 { office_put(mut state,mut out,data) }
+    else if op >= 9 && op-9 < state.count && (op-9).to_u64() < offsets.len() {
+        let start = offsets[(op-9).to_u64()].to_u64()
+        let end = start
+        while end < state.stored && strings[end] != 0 { end += 1 }
+        if start <= end && end <= strings.len() { office_put(mut state,mut out,strings[start..end]) }
+    }
+    1
+}
+
+test "office output reserves NUL and preserves UTF-16 at the cutoff" {
+    let dst = [0u16,0,0]
+    let used = 0u64
+    assert !office_append(mut dst,mut used,[65u16,0xd83d,0xde00])
+    assert used == 1 && dst[0] == 65 && dst[1] == 0
+    assert office_append(mut dst,mut used,[66u16])
+    assert used == 2 && dst[2] == 0
+}

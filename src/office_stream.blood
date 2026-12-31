@@ -1,0 +1,64 @@
+namespace veyndir
+
+extern service OfficeZip {
+    fn next(ctx: u64, mut index: i32, mut length: i64) -> i32 = "lx_office_next"
+    fn reserve(ctx: u64, index: i32, capacity: u32) -> i32 = "lx_office_alloc"
+    fn chunk(ctx: u64, bytes: u32) -> i32 = "lx_office_chunk"
+}
+
+fn office_capacity(length: i64, left: u32) -> u32 {
+    if length <= 0 { return 0 }
+    let limit = if left < 6291456 { left } else { 6291456u32 }
+    if length > limit.to_i64() { return limit }
+    length.to_u32()
+}
+
+// Charge the allocation, including unused space after short reads. Metadata
+// may follow all 128 pages. It must still be read to recover page order.
+fn office_members(ctx: u64, kind: i32, mut partial: i32) -> i32 needs { OfficeZip } {
+    let budget = 16777216u32
+    let entries = 0i32
+    let pages = 0i32
+    while entries < 4096 && budget > 0 {
+        let index = 0i32
+        let length = 0i64
+        let status = OfficeZip.next(ctx,mut index,mut length)
+        if status <= 0 {
+            if status < 0 { partial = 1 }
+            break
+        }
+        entries += 1
+        if index == 0 || length <= 0 { continue }
+        if index > 0 && pages >= 128 { partial = 1; continue }
+        let bytes = office_capacity(length,budget)
+        let allocated = OfficeZip.reserve(ctx,index,bytes)
+        if allocated < 0 { partial = 1; break }
+        if allocated == 0 { continue }
+        budget -= bytes
+        let used = 0u32
+        while used < bytes {
+            let got = OfficeZip.chunk(ctx,bytes-used)
+            if got <= 0 || got.to_u32() > bytes-used { break }
+            used += got.to_u32()
+        }
+        if used.to_i64() != length { partial = 1 }
+        if index > 0 { pages += 1 }
+        if kind == 1 { break }
+    }
+    if budget == 0 || entries == 4096 { partial = 1 }
+    if pages > 0 { 1 } else { 0 }
+}
+
+@export("lx_office_unpack")
+pub fn office_unpack(ctx: u64, kind: i32, mut partial: i32) -> i32 {
+    provide { OfficeZip } { office_members(ctx,kind,mut partial) }
+}
+
+test "office member size checked before narrowing, charged against remaining budget" {
+    assert office_capacity(-1,32) == 0
+    assert office_capacity(0,32) == 0
+    assert office_capacity(31,32) == 31
+    assert office_capacity(4294967297,16777216) == 6291456
+    assert office_capacity(6291457,16) == 16
+    assert office_capacity(1,0) == 0
+}
