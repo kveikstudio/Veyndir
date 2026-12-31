@@ -1,6 +1,7 @@
 #requires -Version 7.3
-param([string]$Veyndir,[string]$BloodExplorer,[string]$Opah,[string]$VeinExplorer,[string]$Baseline,[switch]$PairOnly,[switch]$ShellOnly,[int]$Rounds=5,[string]$Out='comparison.csv')
+param([string]$Veyndir,[string]$BloodExplorer,[string]$Opah,[string]$VeinExplorer,[string]$Baseline,[switch]$StartupOnly,[switch]$PairOnly,[switch]$ShellOnly,[int]$Rounds=5,[string]$Out='comparison.csv')
 $ErrorActionPreference='Stop'
+if($StartupOnly -and (!$PairOnly -or $ShellOnly)){throw 'StartupOnly requires PairOnly'}
 $bins=[ordered]@{Veyndir=$Veyndir;BloodExplorer=$BloodExplorer;Opah=$Opah;VeinExplorer=$VeinExplorer;Windows="$env:windir\explorer.exe"}
 if($PairOnly){
     if(!$Baseline){throw 'PairOnly requires Baseline'}
@@ -26,6 +27,7 @@ using System.Text;
 using System.Diagnostics;
 using System.Threading;
 public static class BenchWindows {
+ public static bool StartupOnly;
  delegate bool Callback(IntPtr window,IntPtr data);
  [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr data);
  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -117,7 +119,7 @@ public static class BenchWindows {
          }
          Thread.Sleep(3);
       }
-      if(r.ReadyMS>=0) Thread.Sleep(1200);
+      if(!StartupOnly && r.ReadyMS>=0) Thread.Sleep(1200);
       if(p.HasExited){r.Status="Exited "+p.ExitCode;return r;}
       h=Find(p.Id);
       if(h==IntPtr.Zero){r.Status="No window";return r;}
@@ -178,9 +180,11 @@ for($pass=0;$pass -le $Rounds;$pass++){
       $start.Environment['XDG_CONFIG_HOME']="$iso\$roaming"
       $start.Environment['XDG_CACHE_HOME']="$iso\AppData\Local"
       $start.Environment['XDG_DATA_HOME']="$iso\AppData\Local"
+      [BenchWindows]::StartupOnly=$StartupOnly.IsPresent
       $r=[BenchWindows]::Run($start)
       }
       $item=[pscustomobject]@{App=$key;Items=$size;Pass=$pass;Status=$r.Status;VisibleMs=$r.VisibleMS;ReadyMs=$r.ReadyMS;PrivateMiB=$r.PrivateMiB;WorkingSetMiB=$r.WorkingSetMiB}
+      if($StartupOnly){$item=$item|Select-Object App,Items,Pass,Status,VisibleMs,ReadyMs}
       $item|Export-Csv -LiteralPath $Out -NoTypeInformation -Append
       "$pass $key $size $($r.Status) $($r.ReadyMS) $($r.PrivateMiB) $($r.WorkingSetMiB)"
       Start-Sleep -Milliseconds 180

@@ -1,4 +1,4 @@
-# Veyndir 0.9 für Windows 11 x64
+# Veyndir 0.10 für Windows 11 x64
 
 Ein portabler Dateimanager. Die EXE benötigt keine zusätzlich laufende Runtime, keinen Suchdienst und keinen Autostart. Sie ist unsigniert. Das Windows-Standardprogramm für Ordner bleibt unverändert.
 
@@ -112,9 +112,22 @@ Kein persistenter Dateikatalog. Angeheftete Orte stehen in %LOCALAPPDATA%\Veyndi
 
 ## Galerie, Vorschau und Cloud
 
-**Miniaturen** erscheinen mit Strg+G in der Galerie. Die Detailansicht nutzt einfache Symbole. JPEG, PNG, GIF, TIFF, BMP, ICO, WebP, HEIC und AVIF sind je nach installierten Codecs möglich. Dateien über 64 MiB, Bilder über 64 Megapixel und Bilder mit einer Kante über 65.535 Pixel werden ausgelassen. PDF und Video lassen sich mit der Leertaste öffnen. Der Pixelcache benötigt maximal 10,89 MiB und wird beim Verlassen der Galerie geleert. [Messwerte und Vergleich](../metrics/comparison.md#thumbnail-memory)
+**Strg+G** wechselt zwischen Galerie und Details. Mit **Strg+Mausrad** stellst du die Kacheln von 55 bis 180 % ein. Veyndir speichert die Größe für alle Tabs. Unter **… → Einstellungen → Miniaturansichten** setzt du sie auf 100 % zurück. Dort schaltest du auch die sechs Optionen einzeln um.
 
-Die Galerie nutzt die Windows-Bildcodecs und lädt Vorschaubilder im Hintergrund in einen begrenzten Zwischenspeicher mit bis zu 144 Kacheln. Bei sehr großen Bildern, fehlenden Codecs oder Onlineplatzhaltern erscheinen Ersatzsymbole. Die Leertaste zeigt Bilder, Text und Quellcode bis 128 KiB sowie Archivlisten. PDFs lassen sich mit Bild ↑ und Bild ↓ durchblättern. Bei modernen Word-, Excel- und PowerPoint-Dateien zeigt Veyndir einen begrenzten Textauszug ohne Layout und ohne Makroausführung. Bei älteren Formaten sind allenfalls Dokumenteigenschaften verfügbar. Die stumme Videovorschau startet pausiert. K oder Klick startet oder pausiert, J und L springen fünf Sekunden. Verfügbare Videoformate hängen von Windows und installierten Codecs ab.
+| Option | Verhalten |
+| --- | --- |
+| Kleine Bilder in der Detailansicht | Ersetzt bei Fotos das Dateisymbol. Anfangs aus, damit der Standardstart ohne Bilddecoder auskommt. |
+| Videovorschau | Zeigt ein Standbild und, falls verfügbar, die Laufzeit. Die Unterstützung hängt von den Windows-Codecs ab. |
+| Erste PDF-Seite | Zeigt das Deckblatt. Der eigene Decoder verarbeitet lokale PDFs bis 16 MiB. |
+| Ordnervorschau | Zeigt bis zu zwei Fotos aus den ersten 64 Einträgen. Keine Unterordner, versteckten Bilder oder Systemdateien. |
+| Windows-Miniaturbildcache verwenden | Prüft zuerst, ob Windows bereits ein passendes Bild hat. Ausschalten löscht keine vorhandenen Einträge. |
+| Zoom mit Strg+Mausrad | Verwendet die vorhandenen Pixel auch bei großen Kacheln. Für feinere Details öffnest du die Vorschau mit der Leertaste. |
+
+![Galerie mit Reisefotos, Video, Ordner und PDF](screenshots/Thumbnails.png)
+
+Die Galerie fordert Bilder für sichtbare Kacheln im Hintergrund an. Bei fehlenden Codecs und Onlineplatzhaltern bleiben Ersatzsymbole sichtbar. JPEG, PNG, GIF, TIFF, BMP, ICO, WebP, HEIC und AVIF sind je nach Windows-Codecs möglich. Der Bilddecoder überspringt Dateien über 64 MiB, Bilder über 64 Megapixel und Kanten über 65.535 Pixel. Der Cache für 144 Miniaturen belegt höchstens 10,89 MiB an Bildpunkten. Beim Ansichtswechsel wird er geleert. Bei fehlender Windows-Miniatur startet für lokale PDFs und Videos kurz ein weiterer Veyndir-Prozess. Der kann während der Dekodierung deutlich mehr RAM benötigen und endet spätestens nach einem Zeitlimit von fünf Sekunden im Normalbetrieb. [Messwerte und Vergleich](../metrics/comparison.md#thumbnail-memory)
+
+Die Leertaste zeigt Bilder, Text und Quellcode bis 128 KiB sowie Archivlisten. PDFs lassen sich mit Bild ↑ und Bild ↓ durchblättern. Bei modernen Word-, Excel- und PowerPoint-Dateien zeigt Veyndir einen begrenzten Textauszug ohne Layout und ohne Makroausführung. Bei älteren Formaten sind allenfalls Dokumenteigenschaften verfügbar. Die stumme Videovorschau startet pausiert. K oder Klick startet oder pausiert, J und L springen fünf Sekunden. Verfügbare Videoformate hängen von Windows und installierten Codecs ab.
 
 Die Cloud-Spalte verwendet Windows-Dateiattribute und die Cloud-Files-Schnittstelle. Je nach Anbieter erscheinen beispielsweise „Nur online“, „Teilweise lokal“, „Angeheftet“ oder „Synchronisiert“. Ohne solche Metadaten bleibt die Spalte leer. F5 liest den Status erneut ein. Die Anzeige ist kein Fortschrittsmonitor für Uploads. Die Balken unter den Ordnergrößen beziehen sich auf den größten sichtbaren Ordner.
 

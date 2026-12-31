@@ -15,8 +15,8 @@ A small, keyboard-friendly Windows 11 x64 file manager by Kveik Studio. Jump str
 3. Try the three-step tour. Type a few letters, press Enter, then try **Ctrl+Space** on the sample file. Pick an appearance and finish, or skip the tour. Reopen it from **… → Getting started**.
 
 ```powershell
-Get-FileHash .\Veyndir-0.9.0-windows-x64-unsigned.zip -Algorithm SHA256
-Get-Content .\Veyndir-0.9.0-windows-x64-unsigned.zip.sha256
+Get-FileHash .\Veyndir-0.10.0-windows-x64-unsigned.zip -Algorithm SHA256
+Get-Content .\Veyndir-0.10.0-windows-x64-unsigned.zip.sha256
 ```
 
 | Find a folder | Try the shelf | Choose a theme |
@@ -60,22 +60,28 @@ Language follows Windows automatically, with English as fallback. Choose **Deuts
 | ![Paper with a berry accent](docs/screenshots/Paper.png) | ![Gallery with sample landscapes](docs/screenshots/Galerie.png) |
 | ![Space preview](docs/screenshots/Vorschau.png) | ![ZIP inspection](docs/screenshots/Archiv.png) |
 
+## Thumbnails and gallery zoom
+
+![A folder cover, the first PDF page, a video with its duration and photos](docs/screenshots/Thumbnails.png)
+
+Open **… → Settings → Thumbnails** to enable [small photos in Details](docs/screenshots/DetailPhotos.png) or adjust the gallery. Veyndir looks for existing Windows thumbnails first. Folder covers show up to two photos. Ctrl+wheel sets the [tile size](docs/screenshots/Zoom.png) from 55% to 180% and remembers it across launches. Space opens a larger preview.
+
 ## Startup and memory
 
-[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.9.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
+[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.10.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
 
-On one Windows 11 PC, **0.9 used about 32% less private memory** than 0.8 in ten alternating warm launches per folder. The 0.9 EXE is 703.5 KiB.
+On one Windows 11 PC, ten alternating warm launches per folder gave the following medians. The 0.10 EXE is 727.5 KiB.
 
-| Files | Visible, 0.8 → 0.9 | Responding, 0.8 → 0.9 | Private MiB, 0.8 → 0.9 |
+| Files | Visible, 0.9 → 0.10 | Responding, 0.9 → 0.10 | Private MiB, 0.9 → 0.10 |
 | ---: | ---: | ---: | ---: |
-| 100 | 113.05 → 84.20 ms | 145.10 → 154.85 ms | 5.245 → 3.570 |
-| 2,000 | 136.40 → 83.55 ms | 181.65 → 122.30 ms | 5.415 → 3.715 |
+| 100 | 83.95 → 86.55 ms | 134.40 → 149.05 ms | 3.765 → 3.730 |
+| 2,000 | 91.20 → 101.75 ms | 148.70 → 154.25 ms | 3.895 → 3.890 |
 
-The window was visible sooner in the direct test. Response time varied with workload. The mixed test with all five file managers gave a different timing order, including a slower 2,000-file result for 0.9. Response measures the first window message reply, before background jobs finish.
+Private memory stayed within 0.04 MiB of 0.9. Median response was 14.65 ms slower with 100 files and 5.55 ms slower with 2,000. A [25-round startup test](metrics/rapid-0.10.csv) without the 1.2-second memory sampling delay also showed a slowdown. Median response went from 135.9 to 146.4 ms and from 136.3 to 150.3 ms respectively. Response measures the first window message reply, before background jobs finish.
 
-**Thumbnails.** Press Ctrl+G to browse image tiles. The gallery loads visible images on demand and releases its pixel cache on exit. With 144 JPEGs the median private process size went from 3.62 MiB in details to 7.27 MiB on the first screen, 16.35 MiB after scrolling and 5.48 MiB back in details. [Formats, limits and gallery measurements](metrics/comparison.md#thumbnail-memory)
+**Thumbnails.** Press Ctrl+G for the gallery and Ctrl+wheel to zoom. The gallery loads visible items in the background. Photos in Details are optional. The pixel cache is bounded at 10.89 MiB. A separate decoder can briefly use considerably more for a video or PDF. [Measured memory, formats and limits](metrics/comparison.md#thumbnail-memory)
 
-The folder size scanner uses up to two low-priority workers, prioritizes visible items and retires workers after five idle seconds. In an [earlier 0.8 development test](metrics/README.md) with 20,000 files, enabling it added about **47 ms of process CPU time** and **0.54 MiB of sampled peak private memory** through initial completion. Actual costs depend on directory depth, storage and filesystem filters. A per-window cache holds complete totals for up to six directories with 128 slots each for at most two minutes. In 0.9, subtree changes schedule a background refresh after the burst settles. Until then an earlier complete result can be displayed with ≈ for up to ten minutes. Estimates are excluded from totals, filters, sorting and storage analysis. Offline placeholders, links and inaccessible branches may be skipped. Hard links count per entry.
+The folder size scanner uses up to two low-priority workers, prioritizes visible items and retires workers after five idle seconds. In an [earlier 0.8 development test](metrics/README.md) with 20,000 files, enabling it added about **47 ms of process CPU time** and **0.54 MiB of sampled peak private memory** through initial completion. Actual costs depend on directory depth, storage and filesystem filters. A per-window cache holds complete totals for up to six directories with 128 slots each for at most two minutes. Since 0.9, subtree changes schedule a background refresh after the burst settles. Until then an earlier complete result can be displayed with ≈ for up to ten minutes. Estimates are excluded from totals, filters, sorting and storage analysis. Offline placeholders, links and inaccessible branches may be skipped. Hard links count per entry.
 
 ## Optional Windows integration
 
