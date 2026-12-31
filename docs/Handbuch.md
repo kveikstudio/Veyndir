@@ -1,4 +1,4 @@
-# Veyndir 0.11.0 für Windows 11 x64
+# Veyndir 0.12.0 für Windows 11 x64
 
 Ein portabler Dateimanager. Die EXE benötigt keine zusätzlich laufende Runtime, keinen Suchdienst und keinen Autostart. Sie ist unsigniert. Das Windows-Standardprogramm für Ordner bleibt unverändert.
 
@@ -44,7 +44,7 @@ Ein Doppelklick auf ZIP, RAR, 7z oder TAR öffnet einen eigenen schreibgeschütz
 
 ### Weitere optionale Einstellungen
 
-- **Letzte Sitzung wiederherstellen** sichert beim Schließen bis zu 32 Tabs einschließlich aktivem Tab und Ansicht in der lokalen Datei Veyndir-Sitzung.dat. Bei mehreren Fenstern gewinnt das zuletzt geschlossene ohne explizites Ziel. Start mit Ordnerargument umgeht die gespeicherte Sitzung. Abschalten entfernt die Sitzungsdatei.
+- **Letzte Sitzung wiederherstellen** sichert beim Schließen bis zu 32 Tabs einschließlich aktivem Tab und Ansicht in der lokalen Datei Veyndir-Sitzung.dat. Bei mehr als 32 offenen Tabs sichert Veyndir einen zusammenhängenden Ausschnitt um den aktiven Tab. Bei mehreren Fenstern gewinnt das zuletzt geschlossene ohne explizites Ziel. Start mit Ordnerargument umgeht die gespeicherte Sitzung. Abschalten entfernt die Sitzungsdatei.
 - **Veyndir als Standard für Ordner** setzt nach Bestätigung nur für das aktuelle Konto die Standardaktion für Dateisystemordner. Das betrifft Programme, die diese Aktion verwenden. Win+E, Laufwerke, der Desktop und Öffnen- und Speichern-Dialoge bleiben unverändert. Vor Verschieben oder Löschen von Veyndir hier wieder abschalten, um die vorherige Einstellung wiederherzustellen.
 
 ## Suchen und markieren
@@ -138,6 +138,8 @@ Die Schaltfläche ZIP erstellt aus der Auswahl ein neues ZIP im aktuellen Ordner
 Strg+Z verwendet einen Verlauf von bis zu 32 Aktionen pro Sitzung. Unterstützt sind Umbenennen mit F2, Anlegen leerer Ordner, reguläres Kopieren und Verschieben per Einfügen sowie Papierkorb-Vorgänge mit von Windows gelieferter Wiederherstellungsreferenz. Bei Konflikten kann Veyndir die Rücknahme ablehnen. Beim Rückgängigmachen von Ordnerkopien können auch inzwischen hinzugefügte Inhalte mit der Kopie in den Papierkorb gelangen. Den Bestätigungsdialog beachten. Drag-and-drop, Archivaktionen, externe Shell-Erweiterungen und Änderungen anderer Anwendungen werden nicht protokolliert. Der Verlauf endet beim Schließen der App.
 
 ## Tests und Grenzen
+
+Seit 0.12.0 prüft F2 Dateinamen nach denselben Regeln wie die Stapelumbenennung. Reservierte Gerätenamen wie `NUL.txt` und Namen mit mehr als 255 UTF-16-Codeeinheiten werden abgelehnt.
 
 Seit 0.11.0 übernimmt Blood unter anderem die Regeln für Dateiaktionen, reguläre Ausdrücke, Miniaturbilder und das Fensterlayout. Die gewohnten Tastenkürzel und Einstellungen bleiben bestehen. [Details zum Umbau](Blood.md) und [Messwerte für 20.000 Dateien](../metrics/comparison.md#large-folder-and-regex-filtering) sind auf Englisch verfügbar.
 
