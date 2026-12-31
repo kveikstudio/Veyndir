@@ -109,6 +109,25 @@ try{
     if($i -eq 100){throw 'Expected one nested literal match'}
     Send-ProbeMessage $search 16 0
     'PASS recursive literal search with quotes and trailing backslash'
+    # Only the nested directory changes. No explicit navigation or F5.
+    $mainList=[PortProbe]::GetDlgItem($main,14)
+    $null=[PortProbe]::SetWindowTextW($filter,'>1MiB')
+    if([PortProbe]::SendMessageW($mainList,4100,0,0) -ne 0){throw 'Unexpected large entry'}
+    $file=[IO.File]::OpenWrite("$leaf\large.dat")
+    try{$file.SetLength(2097152)}finally{$file.Dispose()}
+    for($i=0;$i -lt 160;$i++){
+        if([PortProbe]::SendMessageW($mainList,4100,0,0) -eq 1){break}
+        Start-Sleep -Milliseconds 80
+    }
+    if($i -eq 160){throw 'Missing size update after nested write'}
+    [IO.File]::Delete("$leaf\large.dat")
+    for($i=0;$i -lt 160;$i++){
+        if([PortProbe]::SendMessageW($mainList,4100,0,0) -eq 0){break}
+        Start-Sleep -Milliseconds 80
+    }
+    if($i -eq 160){throw 'Missing size update after nested removal'}
+    $null=[PortProbe]::SetWindowTextW($filter,'')
+    'PASS background size refresh on nested write and removal'
     Send-ProbeMessage $main 32769 70
     $quick=Wait-ProbeWindow VeyndirQuickPath
     $inputBox=[PortProbe]::GetDlgItem($quick,1)
@@ -130,7 +149,7 @@ try{
     if($p){$p.Dispose()}
     foreach($name in 'sample.docx','sample.pptx','sample.xlsx','sub folder\sample.txt'){[IO.File]::Delete("$dir\$name")}
     if($token){[IO.File]::Delete("$dir\$token.txt")}
-    if($leaf){[IO.Directory]::Delete($leaf)}
+    if($leaf){[IO.File]::Delete("$leaf\large.dat");[IO.Directory]::Delete($leaf)}
     if($sub){[IO.Directory]::Delete($sub)}
     [IO.Directory]::Delete($dir)
 }

@@ -262,127 +262,102 @@ static int arChosen(LxArchiveJob *j,void *e)
 // The first pass examines ZIP metadata without creating files. For encrypted ZIP
 // entries check the password and authentication data first, even for mixed ZIPs.
 // The check is bounded by the same limits as extraction and streams one buffer.
+typedef struct {
+    LxArchiveJob *job;
+    void *reader,*entry;
+    HANDLE file;
+    int status,prefix;
+    unsigned seen;
+} ArchiveStream;
+extern int lx_archive_stream(ArchiveStream *,int,int,int,int,int);
+extern int lx_archive_create(ArchiveStream *);
+int lx_ar_header(ArchiveStream *s,DWORD *flags)
+{
+    s->status=ar.read_next_header(s->reader,&s->entry);
+    if(s->status)return s->status;
+    s->seen++;
+    void *e=s->entry;
+    unsigned type=ar.entry_filetype(e);
+    *flags=(arChosen(s->job,e)?1:0)|(ar.entry_is_encrypted(e)?2:0)|
+        (type==LX_AR_FILE?4:0)|(type==LX_AR_DIR?8:0)|
+        ((ar.entry_hardlink_w(e)||ar.entry_symlink_w(e))?16:0);
+    return 0;
+}
+void lx_ar_skip(ArchiveStream *s){s->job->skipped++;}
+int lx_ar_path(ArchiveStream *s,int dir)
+{
+    if(!arPath(s->job,ar.entry_pathname_w(s->entry),dir))return 0;
+    if(dir)return 1;
+    s->file=CreateFileW(s->job->work,GENERIC_WRITE|DELETE,0,NULL,CREATE_NEW,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    return s->file!=INVALID_HANDLE_VALUE;
+}
+int lx_ar_read(ArchiveStream *s)
+{
+    return (int)ar.read_data(s->reader,s->job->buffer,sizeof s->job->buffer);
+}
+int lx_ar_write(ArchiveStream *s,DWORD count)
+{
+    DWORD written=0;
+    return count<=sizeof s->job->buffer && WriteFile(s->file,s->job->buffer,count,&written,NULL) && written==count;
+}
+int lx_ar_close(ArchiveStream *s,int complete)
+{
+    if(!complete){
+        FILE_DISPOSITION_INFO drop={TRUE};
+        SetFileInformationByHandle(s->file,FileDispositionInfo,&drop,sizeof drop);
+    }else if(ar.entry_mtime_is_set(s->entry)){
+        int64_t seconds=ar.entry_mtime(s->entry);
+        if(seconds>=-11644473600LL && seconds<=253402300799LL){
+            U stamp=(U)(seconds+11644473600LL)*10000000ULL;
+            FILETIME last={(DWORD)stamp,(DWORD)(stamp>>32)};
+            SetFileTime(s->file,NULL,NULL,&last);
+        }
+    }
+    return CloseHandle(s->file);
+}
+int lx_ar_create(ArchiveStream *s,int attempt)
+{
+    LxArchiveJob *j=s->job;
+    HRESULT hr=attempt==1?fmt(j->output,L"%.*s",s->prefix,j->source)
+                        :fmt(j->output,L"%.*s (%d)",s->prefix,j->source,attempt);
+    if(FAILED(hr))return -1;
+    if(CreateDirectoryW(j->output,NULL))return 1;
+    DWORD error=GetLastError();
+    return error==ERROR_ALREADY_EXISTS || error==ERROR_FILE_EXISTS?0:-1;
+}
 static int arCheckZip(LxArchiveJob *j)
 {
-    void *a=arOpenKey(j->source,j->key),*e=NULL;
-    if(!a)return 0;
-    unsigned count=0;
-    U total=0;
-    int rc;
-    while((rc=ar.read_next_header(a,&e))==0){
-        if(++count>100000)break;
-        if(!ar.entry_is_encrypted(e) || !arChosen(j,e))continue;
-        if(!ar.read_add_passphrase){j->external=1;break;}
-        if(!*j->key){j->askKey=1;break;}
-        intptr_t n;
-        while((n=ar.read_data(a,j->buffer,sizeof j->buffer))>0 && (total+=n)<=(64ULL<<30)){}
-        if(n!=0){j->invalidKey=n<0;break;}
-    }
-    ar.read_free(a);
+    ArchiveStream s={.job=j,.reader=arOpenKey(j->source,j->key)};
+    if(!s.reader)return 0;
+    int result=lx_archive_stream(&s,1,1,!!ar.read_add_passphrase,!!*j->key,0);
+    ar.read_free(s.reader);
     SecureZeroMemory(j->buffer,sizeof j->buffer);
-    return rc==1;
+    if(result==-2)j->external=1;
+    if(result==-3)j->askKey=1;
+    if(result==-4)j->invalidKey=1;
+    return result==1;
 }
 static int arUnpack(LxArchiveJob *j)
 {
-    int typeCode=archiveType(j->source);
-    if(typeCode==AR_ZIP && !arCheckZip(j))return 0;
-    void *a = arOpenKey(j->source,j->key);
-    if (!a){
-        j->external=typeCode==AR_7Z || typeCode==AR_RAR;
+    int type=archiveType(j->source);
+    if(type==AR_ZIP && !arCheckZip(j))return 0;
+    WCHAR *dot=wcsrchr(j->source,'.');
+    if(!dot)return 0;
+    if(type>AR_TAR && dot-j->source>=4 && !_wcsnicmp(dot-4,L".tar",4))dot-=4;
+    ArchiveStream s={.job=j,.reader=arOpenKey(j->source,j->key),.prefix=(int)(dot-j->source)};
+    if(!s.reader){j->external=type==AR_7Z || type==AR_RAR;return 0;}
+    if(!lx_archive_create(&s)){
+        j->output[0]=0;
+        ar.read_free(s.reader);
         return 0;
     }
-    WCHAR *dot = wcsrchr(j->source, '.');
-    if(!dot){ar.read_free(a);return 0;}
-    if(typeCode>AR_TAR && dot-j->source>=4 && !_wcsnicmp(dot-4,L".tar",4))dot-=4;
-    int made = 0;
-    for (int i = 1; i < 1000; i++)
-    {
-        if (FAILED(fmt(j->output, L"%.*s", (int)(dot - j->source), j->source)))
-            break;
-        if (i > 1)
-        {
-            WCHAR suffix[24];
-            fmt(suffix, L" (%d)", i);
-            if (FAILED(StringCchCatW(j->output, N, suffix)))
-                break;
-        }
-        if (CreateDirectoryW(j->output, NULL))
-        {
-            made = 1;
-            break;
-        }
-        if (GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS)
-            break;
-    }
-    if (!made)
-    {
-        j->output[0] = 0;
-        ar.read_free(a);
-        return 0;
-    }
-    void *e = NULL;
-    int result = 0;
-    U total = 0;
-    unsigned files = 0;
-    int matched = 0;
-    size_t wanted = j->selection ? wcslen(j->selection) : 0;
-    while ((result = ar.read_next_header(a, &e)) == 0)
-    {
-        if (++files > 100000)
-            break;
-        unsigned type = ar.entry_filetype(e);
-        if (!arChosen(j,e)) continue;
-        if (ar.entry_is_encrypted(e) && (typeCode!=AR_ZIP || !*j->key)){
-            j->external=1;
-            break;
-        }
-        if ((type != LX_AR_FILE && type != LX_AR_DIR) || ar.entry_hardlink_w(e) || ar.entry_symlink_w(e))
-        {
-            j->skipped++;
-            continue;
-        }
-        if (!arPath(j, ar.entry_pathname_w(e), type == LX_AR_DIR))
-            break;
-        matched = 1;
-        if (type == LX_AR_DIR)
-            continue;
-        HANDLE f = CreateFileW(j->work, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-        if (f == INVALID_HANDLE_VALUE)
-            break;
-        intptr_t n;
-        while ((n = ar.read_data(a, j->buffer, sizeof j->buffer)) > 0)
-        {
-            DWORD written = 0;
-            total += n;
-            if (total > (64ULL << 30) || !WriteFile(f, j->buffer, (DWORD)n, &written, NULL) || written != (DWORD)n)
-                break;
-        }
-        if (n == 0 && ar.entry_mtime_is_set(e))
-        {
-            int64_t seconds = ar.entry_mtime(e);
-            if (seconds >= -11644473600LL && seconds <= 253402300799LL)
-            {
-                U stamp = (U)(seconds + 11644473600LL) * 10000000ULL;
-                FILETIME last = {(DWORD)stamp, (DWORD)(stamp >> 32)};
-                SetFileTime(f, NULL, NULL, &last);
-            }
-        }
-        if(n!=0){
-            FILE_DISPOSITION_INFO drop={TRUE};
-            SetFileInformationByHandle(f,FileDispositionInfo,&drop,sizeof drop);
-        }
-        BOOL closed = CloseHandle(f);
-        if (n != 0 || !closed)
-            break;
-    }
-    if(result<0 && (typeCode==AR_7Z || typeCode==AR_RAR) &&
-        (!files || (ar.read_has_encrypted_entries && ar.read_has_encrypted_entries(a)>0))) j->external=1;
-    ar.read_free(a);
-    int ok=result == 1 && (!wanted || matched);
-    if(!ok && RemoveDirectoryW(j->output))j->output[0]=0;
-    return ok;
+    int result=lx_archive_stream(&s,0,type==AR_ZIP,!!ar.read_add_passphrase,!!*j->key,j->selection && *j->selection);
+    if(result==-2 || (s.status<0 && (type==AR_7Z || type==AR_RAR) &&
+        (!s.seen || (ar.read_has_encrypted_entries && ar.read_has_encrypted_entries(s.reader)>0)))) j->external=1;
+    ar.read_free(s.reader);
+    if(result!=1 && RemoveDirectoryW(j->output))j->output[0]=0;
+    return result==1;
 }
-
 static intptr_t arSend(void *zip, void *context, const void *data, size_t size)
 {
     DWORD written = 0;
@@ -390,10 +365,22 @@ static intptr_t arSend(void *zip, void *context, const void *data, size_t size)
                ? (intptr_t)size
                : -1;
 }
-static int arPackOne(LxArchiveJob *j, void *zip, size_t start, int depth)
+typedef struct { LxArchiveJob *job; void *zip; size_t start; } ArchivePack;
+typedef struct { HANDLE h; WIN32_FIND_DATAW data; size_t n; int first; } PackCursor;
+_Static_assert(sizeof(PackCursor)<=82*sizeof(U),"Blood pack cursor storage");
+extern int lx_pack_items(ArchivePack *,int);
+int lx_pack_select(ArchivePack *s,int i)
 {
-    if (depth > 128)
-        return 0;
+    LxArchiveJob *j=s->job;
+    if(FAILED(join(j->work,j->source,j->names[i])))return 0;
+    s->start=wcslen(j->work)-wcslen(j->names[i]);
+    return 1;
+}
+int lx_pack_emit(ArchivePack *s)
+{
+    LxArchiveJob *j=s->job;
+    void *zip=s->zip;
+    size_t start=s->start;
     WIN32_FILE_ATTRIBUTE_DATA d;
     if (!GetFileAttributesExW(j->work, GetFileExInfoStandard, &d))
         return 0;
@@ -438,32 +425,34 @@ static int arPackOne(LxArchiveJob *j, void *zip, size_t start, int depth)
     }
     if (ar.write_finish_entry(zip) != 0)
         return 0;
-    if (!dir)
-        return 1;
-    size_t n = wcslen(j->work);
-    if (n > N - 264)
-        return 0;
-    StringCchCopyW(j->work + n, N - n, L"\\*");
-    WIN32_FIND_DATAW data;
-    HANDLE h = FindFirstFileExW(j->work, FindExInfoBasic, &data, FindExSearchNameMatch, NULL, 0);
-    if (h == INVALID_HANDLE_VALUE)
-        return GetLastError() == ERROR_FILE_NOT_FOUND;
-    int ok = 1;
-    do
-    {
-        if (dots(data.cFileName))
-            continue;
-        StringCchCopyW(j->work + n + 1, N - n - 1, data.cFileName);
-        if (!arPackOne(j, zip, start, depth + 1))
-        {
-            ok = 0;
-            break;
-        }
-    } while (FindNextFileW(h, &data));
-    ok = ok && GetLastError() == ERROR_NO_MORE_FILES;
-    FindClose(h);
-    j->work[n] = 0;
-    return ok;
+    return dir?2:1;
+}
+int lx_pack_open(ArchivePack *s,PackCursor *c)
+{
+    WCHAR *path=s->job->work;
+    c->n=wcslen(path);
+    if(c->n>N-264)return -1;
+    wcscpy(path+c->n,L"\\*");
+    c->first=1;
+    c->h=FindFirstFileExW(path,FindExInfoBasic,&c->data,FindExSearchNameMatch,NULL,0);
+    if(c->h!=INVALID_HANDLE_VALUE)return 1;
+    DWORD error=GetLastError();
+    path[c->n]=0;
+    return error==ERROR_FILE_NOT_FOUND?0:-1;
+}
+int lx_pack_next(ArchivePack *s,PackCursor *c)
+{
+    do{
+        if(!c->first && !FindNextFileW(c->h,&c->data))return GetLastError()==ERROR_NO_MORE_FILES?0:-1;
+        c->first=0;
+    }while(dots(c->data.cFileName));
+    wcscpy(s->job->work+c->n+1,c->data.cFileName);
+    return 1;
+}
+void lx_pack_close(ArchivePack *s,PackCursor *c)
+{
+    FindClose(c->h);
+    s->job->work[c->n]=0;
 }
 static int arPack(LxArchiveJob *j)
 {
@@ -504,11 +493,8 @@ static int arPack(LxArchiveJob *j)
     int ok = zip && ar.write_set_format_zip(zip) == 0 && ar.write_set_bytes_per_block(zip, 0) == 0 &&
              ar.write_set_format_option(zip, "zip", "hdrcharset", "UTF-8") == 0 &&
              ar.write_open(zip, f, NULL, arSend, NULL) == 0;
-    for (int i = 0; ok && i < j->count; i++)
-    {
-        ok = SUCCEEDED(join(j->work, j->source, j->names[i])) &&
-             arPackOne(j, zip, wcslen(j->work) - wcslen(j->names[i]), 0);
-    }
+    ArchivePack stream={.job=j,.zip=zip};
+    if(ok)ok=lx_pack_items(&stream,j->count);
     if (zip)
     {
         if (ar.write_close(zip) != 0)

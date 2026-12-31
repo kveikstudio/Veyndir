@@ -147,49 +147,41 @@ static int submitJob(Job *j)
     ReleaseSRWLockExclusive(&lock);
     return ok;
 }
-static Row *nextSize(void)
+extern void lx_size_schedule(Row **,size_t,Row **,size_t,int *,int,int,int,int,int,int,int,int,int);
+extern int lx_size_refresh(Row **,size_t);
+int lx_size_ready(Row *r){return r->state==1 && r->rowId>=0;}
+int lx_size_submit(Row *r)
 {
-    int first=ListView_GetTopIndex(list);
-    int page=ListView_GetCountPerPage(list)+1;
-    if(gallery) {
-        RECT area;
-        POINT origin={0};
-        GetClientRect(list,&area);
-        ListView_GetOrigin(list,&origin);
-        DWORD spacing=ListView_GetItemSpacing(list,FALSE);
-        int cols=max(1,area.right/max(1,LOWORD(spacing)));
-        int height=max(1,HIWORD(spacing));
-        first=max(0,origin.y/height)*cols;
-        page=(area.bottom/height+2)*cols;
+    Job *j=calloc(1,sizeof *j);
+    if(j && SUCCEEDED(join(j->path,cwd,r->name))){
+        j->generation=generation;
+        j->id=r->rowId;
+        if(submitJob(j)){r->rowId=-1;return 1;}
     }
-    int end=min(visible,first+page);
-    for(int i=first;i<end;i++)
-        if(view[i]->state==1 && view[i]->rowId>=0) return view[i];
-    while(nextRow<count) {
-        Row *r=rows[nextRow++];
-        if(r->state==1 && r->rowId>=0) return r;
-    }
-    return NULL;
+    free(j);
+    r->state=3;
+    dirty=1;
+    pending--;
+    return 0;
 }
+void lx_size_reset(Row *r,int id){r->rowId=id;r->state=1;r->bytes=0;}
 static void schedule(void)
 {
-    if(!pending) return;
-    int budget=lx_size_budget(active,pending);
-    while(budget>0) {
-        Row *r=nextSize();
-        if(!r) break;
-        Job *j=calloc(1,sizeof *j);
-        if(j && SUCCEEDED(join(j->path,cwd,r->name))) {
-            j->generation=generation;
-            j->id=r->rowId;
-            if(submitJob(j)) { r->rowId=-1; budget--; continue; }
-        }
-        free(j);
-        r->state=3;
-        dirty=1;
-        pending--;
-        budget=lx_size_budget(active,pending);
+    if(!pending || !lx_size_budget(active,pending))return;
+    RECT area={0,0,-1,0};
+    POINT origin={0};
+    DWORD spacing=0;
+    int first=0,page=0;
+    if(gallery){
+        GetClientRect(list,&area);
+        ListView_GetOrigin(list,&origin);
+        spacing=ListView_GetItemSpacing(list,FALSE);
+    }else{
+        first=ListView_GetTopIndex(list);
+        page=ListView_GetCountPerPage(list)+1;
     }
+    lx_size_schedule(rows,count,view,visible,&nextRow,active,pending,first,page,
+                     area.right,area.bottom,origin.y,LOWORD(spacing),HIWORD(spacing));
 }
 
 // Called from the existing 250 ms UI timer when idle. Coalesce bursts of
@@ -208,14 +200,7 @@ static void refreshChangedSizes(void)
     if(action<=0) return;
     largest=0;
     nextRow=0;
-    for(int i=0;i<count;i++) {
-        Row *r=rows[i];
-        if(!(r->attr&DIR) || r->state==3) continue;
-        r->rowId=i;
-        r->state=1;
-        r->bytes=0;
-        pending++;
-    }
+    pending=lx_size_refresh(rows,count);
     dirty=1;
     schedule();
 }

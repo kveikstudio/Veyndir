@@ -1,0 +1,132 @@
+namespace veyndir
+
+// A read session owns one libarchive handle, the current entry and at
+// most one new output file. IO calls borrow that session synchronously.
+extern service ArchiveStream {
+    fn header(ctx: u64, mut flags: u32) -> i32 = "lx_ar_header"
+    fn skip(ctx: u64) = "lx_ar_skip"
+    fn path(ctx: u64, directory: i32) -> i32 = "lx_ar_path"
+    fn read(ctx: u64) -> i32 = "lx_ar_read"
+    fn write(ctx: u64, count: i32) -> i32 = "lx_ar_write"
+    fn close(ctx: u64, complete: i32) -> i32 = "lx_ar_close"
+    fn create(ctx: u64, attempt: i32) -> i32 = "lx_ar_create"
+}
+
+// Header bits: selected, encrypted, regular, directory, linked.
+// Return skip (0), ignore link (1), directory (2), file (3), verify (4)
+// or a request for external handling (-2) or a missing key (-3).
+fn archive_action(flags: u32, verify: i32, zip: i32, supports: i32, key: i32) -> i32 {
+    if (flags & 1) == 0 { return 0 }
+    let encrypted = (flags & 2) != 0
+    if verify != 0 {
+        if !encrypted { return 0 }
+        if supports == 0 { return -2 }
+        if key == 0 { return -3 }
+        return 4
+    }
+    if encrypted && (zip == 0 || key == 0) { return -2 }
+    if (flags & 16) != 0 { return 1 }
+    if (flags & 8) != 0 { return 2 }
+    if (flags & 4) != 0 { return 3 }
+    1
+}
+
+fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, wanted: i32) -> i32 needs { ArchiveStream } {
+    let matched = false
+    let total = 0u64
+    for i in 0..100001 {
+        let flags = 0u32
+        let status = ArchiveStream.header(ctx,mut flags)
+        if status == 1 { return if verify != 0 || wanted == 0 || matched { 1 } else { 0 } }
+        if status != 0 || i == 100000 { return 0 }
+        let action = archive_action(flags,verify,zip,supports,key)
+        if action < 0 { return action }
+        if action == 0 { continue }
+        if action == 1 { ArchiveStream.skip(ctx); continue }
+        if action != 4 {
+            if ArchiveStream.path(ctx,if action == 2 { 1 } else { 0 }) == 0 { return 0 }
+            matched = true
+            if action == 2 { continue }
+        }
+        let complete = 0i32
+        while true {
+            let n = ArchiveStream.read(ctx)
+            if n == 0 { complete = 1; break }
+            if n < 0 {
+                if verify != 0 { return -4 }
+                break
+            }
+            total += n.to_u64()
+            if total > 68719476736u64 { break }
+            if verify == 0 && ArchiveStream.write(ctx,n) == 0 { break }
+        }
+        if verify == 0 && ArchiveStream.close(ctx,complete) == 0 { return 0 }
+        if complete == 0 { return 0 }
+    }
+    0
+}
+
+@export("lx_archive_stream")
+pub fn archive_read_entries(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, wanted: i32) -> i32 {
+    provide { ArchiveStream } { archive_stream(ctx,verify,zip,supports,key,wanted) }
+}
+
+@export("lx_archive_create")
+pub fn archive_create(ctx: u64) -> i32 {
+    provide { ArchiveStream } {
+        for attempt in 1..1000 {
+            let result = ArchiveStream.create(ctx,attempt.to_i32())
+            if result != 0 { return if result > 0 { 1 } else { 0 } }
+        }
+    }
+    0
+}
+
+// Creation uses one scratch path and bounded stack cursors. The codec
+// adapter validates file identity after opening and streams directly to ZIP.
+extern service ArchivePack {
+    fn selectItem(ctx: u64, index: i32) -> i32 = "lx_pack_select"
+    fn emit(ctx: u64) -> i32 = "lx_pack_emit"
+    fn open(ctx: u64, @ptr mut cursor: [u64]) -> i32 = "lx_pack_open"
+    fn next(ctx: u64, @ptr mut cursor: [u64]) -> i32 = "lx_pack_next"
+    fn close(ctx: u64, @ptr mut cursor: [u64]) = "lx_pack_close"
+}
+
+fn pack_tree(ctx: u64, depth: i32) -> bool needs { ArchivePack } {
+    if depth > 128 { return false }
+    let kind = ArchivePack.emit(ctx)
+    if kind <= 1 { return kind == 1 }
+    let cursor = [0u64; 82]
+    let result = ArchivePack.open(ctx,mut cursor)
+    if result <= 0 { return result == 0 }
+    let ok = false
+    while true {
+        let step = ArchivePack.next(ctx,mut cursor)
+        if step <= 0 { ok = step == 0; break }
+        if !pack_tree(ctx,depth+1) { break }
+    }
+    ArchivePack.close(ctx,mut cursor)
+    ok
+}
+
+@export("lx_pack_items")
+pub fn pack_items(ctx: u64, count: i32) -> i32 {
+    if count <= 0 { return 0 }
+    provide { ArchivePack } {
+        for i in 0..count.to_u64() {
+            if ArchivePack.selectItem(ctx,i.to_i32()) == 0 || !pack_tree(ctx,0) { return 0 }
+        }
+    }
+    1
+}
+
+test "archive member selection, encrypted preflight and link rejection" {
+    assert archive_action(6,1,1,1,0) == 0
+    assert archive_action(7,1,1,1,0) == -3
+    assert archive_action(7,1,1,0,1) == -2
+    assert archive_action(7,1,1,1,1) == 4
+    assert archive_action(7,0,0,1,1) == -2
+    assert archive_action(21,0,1,1,1) == 1
+    assert archive_action(9,0,1,1,0) == 2
+    assert archive_action(5,0,1,1,0) == 3
+}

@@ -69,6 +69,10 @@ pub fn size_update(mut clock: SizeClock, now: u64, signal: i32, mode: i32) -> i3
 // pending row but leaves the slot free for the next eligible directory.
 @export("lx_size_budget")
 pub fn size_budget(active: i32, pending: i32) -> i32 {
+    available_jobs(active,pending)
+}
+
+fn available_jobs(active: i32, pending: i32) -> i32 {
     if active >= 2 || pending <= active { return 0 }
     if pending > 2 { 2 - active } else { pending - active }
 }

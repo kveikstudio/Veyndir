@@ -1,0 +1,62 @@
+namespace veyndir
+
+// Crop a portrait or panorama to the printable frame without distortion.
+fn cover_sample(photo: [u32], width: i32, u: i32, v: i32, inner: i32, depth: i32) -> u32 {
+    if width < 1 || width > 168 || photo.len() == 0 { return 0xfffffdf7 }
+    let height = (photo.len()/width.to_u64()).to_i32()
+    if height < 1 || height > 126 { return 0xfffffdf7 }
+    let sw = height*inner/depth
+    let sh = width*depth/inner
+    if sw > width { sw = width }
+    if sh > height { sh = height }
+    if sw < 1 { sw = 1 }
+    if sh < 1 { sh = 1 }
+    let sx = (width-sw)/2 + u*sw/inner
+    let sy = (height-sh)/2 + (if v < depth { v } else { depth-1 })*sh/depth
+    photo[(sy*width+sx).to_u64()] | 0xff000000
+}
+
+@export("lx_folder_cover")
+pub fn folder_cover(mut pixels: [u32], w: i32, h: i32, left: [u32], lw: i32, right: [u32], rw: i32) {
+    if w < 32 || w > 168 || h < 24 || h > 126 || pixels.len() != (w*h).to_u64() { return }
+    let count = if right.len() == 0 { 1i32 } else { 2i32 }
+    let pad = if w >= 40 { w/40 } else { 1i32 }
+    let frame = (w-(count+1)*pad)/count
+    let inner = frame-2*pad
+    let top = h/7+pad
+    let depth = h*3/5
+    for px in 0..w.to_u64() {
+        let x = px.to_i32()
+        let delta = if 2*x >= w { 2*x-w } else { w-2*x }
+        let fold = h*2/3+(w-delta)/12
+        let second = count == 2 && x >= w/2
+        let u = x-2*pad-(if second { frame+pad } else { 0 })
+        for py in 0..h.to_u64() {
+            let y = py.to_i32()
+            let color = 0xffe39924u32
+            if y < h/9 && x > w/3+y { color = 0xfffff1ca }
+            else if y >= fold {
+                color = if y == fold { 0xffffedaau32 } else { 0xffffc240u32+((h-y)*60/h).to_u32()*258 }
+            } else if y >= top-pad {
+                if u >= -pad && u < inner+pad { color = 0xfffffdf7 }
+                if u >= 0 && u < inner && y >= top {
+                    color = if second { cover_sample(right,rw,u,y-top,inner,depth) }
+                            else { cover_sample(left,lw,u,y-top,inner,depth) }
+                }
+            }
+            pixels[py*w.to_u64()+px] = color
+        }
+    }
+}
+
+test "folder covers crop both frames and keep tab and fold opaque" {
+    let dst = [0u32; 768]
+    let a = [0x00ff0000u32; 6]
+    let b = [0x0000ff00u32; 8]
+    folder_cover(mut dst,32,24,a,2,b,4)
+    assert dst[0] == 0xffe39924
+    assert dst[31] == 0xfffff1ca
+    assert dst[8*32+5] == 0xffff0000
+    assert dst[8*32+22] == 0xff00ff00
+    assert dst[16*32] == 0xffffedaa
+}
