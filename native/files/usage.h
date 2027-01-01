@@ -200,19 +200,8 @@ static void usageOpen(void)
     }
     UsagePanel panel={.serial=generation};
     usageRank(&panel);
-    WNDCLASSW cls={.style=CS_DBLCLKS,.lpfnWndProc=usageProc,.hInstance=GetModuleHandleW(NULL),
-        .hCursor=LoadCursorW(NULL,IDC_ARROW),.lpszClassName=L"VeyndirUsage"};
-    RegisterClassW(&cls);
-    RECT owner;
-    GetWindowRect(win,&owner);
-    MONITORINFO mi={.cbSize=sizeof mi};
-    GetMonitorInfoW(MonitorFromWindow(win,MONITOR_DEFAULTTONEAREST),&mi);
-    RECT a=mi.rcWork;
-    int width=min(px(984),a.right-a.left),height=min(px(632),a.bottom-a.top);
-    int x=max(a.left,min(a.right-width,(owner.left+owner.right-width)/2));
-    int y=max(a.top,min(a.bottom-height,(owner.top+owner.bottom-height)/2));
-    HWND h=CreateWindowExW(WS_EX_DLGMODALFRAME,cls.lpszClassName,UI(16),
-        WS_CAPTION|WS_SYSMENU|WS_POPUP,x,y,width,height,win,NULL,cls.hInstance,&panel);
+    HWND h=lx_window_popup(win,L"VeyndirUsage",usageProc,16,984,632,NULL,CS_DBLCLKS,
+        WS_EX_DLGMODALFRAME,WS_POPUP|WS_CAPTION|WS_SYSMENU,1,&panel);
     if(!h) return;
     usageWindow=h;
     busy=1;

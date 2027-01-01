@@ -191,45 +191,21 @@ static void duplicatesOpen(void)
     DupScan *d=calloc(1,sizeof *d);
     if(!d){issue(UI(635));return;}
     cp(d->path,cwd);
-    HINSTANCE inst=GetModuleHandleW(NULL);
-    WNDCLASSW cls={.lpfnWndProc=dupProc,.hInstance=inst,.lpszClassName=L"VeyndirDuplicates",
-        .hCursor=LoadCursorW(NULL,IDC_ARROW)};
-    RegisterClassW(&cls);
-    MONITORINFO mi={.cbSize=sizeof mi};
-    GetMonitorInfoW(MonitorFromWindow(win,MONITOR_DEFAULTTONEAREST),&mi);
-    RECT work=mi.rcWork;
-    int width=min(px(996),work.right-work.left),height=min(px(576),work.bottom-work.top);
-    HWND h=d->h=CreateWindowExW(WS_EX_DLGMODALFRAME,cls.lpszClassName,UI(630),
-        WS_POPUP|WS_CAPTION|WS_SYSMENU,(work.right+work.left-width)/2,(work.top+work.bottom-height)/2,width,height,win,NULL,inst,NULL);
+    HWND h=d->h=lx_window_popup(win,L"VeyndirDuplicates",dupProc,630,996,576,NULL,0,
+        WS_EX_DLGMODALFRAME,WS_POPUP|WS_CAPTION|WS_SYSMENU,0,NULL);
     if(!h){free(d);issue(UI(635));return;}
     SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)d);
-    GetClientRect(h,&work);
-    int pad=px(16),w=work.right-2*pad;
-    DWORD style=WS_CHILD|WS_VISIBLE;
-    HWND title=CreateWindowW(L"STATIC",cwd,style|SS_PATHELLIPSIS|SS_NOPREFIX,pad,pad,w-px(144),px(26),h,NULL,inst,NULL);
-    d->button=CreateWindowW(L"BUTTON",UI(168),style|WS_TABSTOP,pad+w-px(128),px(12),px(128),px(32),h,(HMENU)IDOK,inst,NULL);
-    d->info=CreateWindowW(L"STATIC",UI(632),style,pad,px(51),w,px(40),h,NULL,inst,NULL);
-    d->table=CreateWindowExW(WS_EX_CLIENTEDGE,WC_LISTVIEWW,NULL,style|WS_TABSTOP|LVS_REPORT|LVS_OWNERDATA|
-        LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_NOSORTHEADER,pad,px(92),w,work.bottom-px(155),h,NULL,inst,NULL);
-    HWND help=CreateWindowW(L"STATIC",UI(639),style,pad,work.bottom-px(53),w,px(46),h,NULL,inst,NULL);
-    HWND controls[]={title,d->button,d->info,d->table,help};
-    for(int i=0;i<5;i++)SendMessageW(controls[i],WM_SETFONT,(WPARAM)(i?font:bold),FALSE);
-    themeWindow(h);
-    ListView_SetExtendedListViewStyle(d->table,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
-    const WCHAR *names[]={UI(631),UI(289),UI(207)};
-    for(int i=0;i<3;i++){
-        LVCOLUMNW col={.mask=LVCF_WIDTH|LVCF_TEXT,.pszText=(WCHAR*)names[i],.cx=i==0?px(90):i==1?px(121):w-px(236)};
-        ListView_InsertColumn(d->table,i,&col);
-    }
+    SearchControls ui={0};
+    if(!lx_search_controls(h,cwd,&ui)){DestroyWindow(h);free(d);issue(UI(635));return;}
+    d->table=ui.table;d->button=ui.button;d->info=ui.info;
     if(!d->table || !d->button || !SetTimer(h,1,100,NULL) || !(d->thread=CreateThread(NULL,0,dupWorker,d,0,NULL))){
         DestroyWindow(h);free(d);issue(UI(635));return;
     }
     int was=busy;busy=1;
-    EnableWindow(win,FALSE);ShowWindow(h,SW_SHOW);SetFocus(d->table);
+    lx_modal_begin(win,h,d->table);
     lx_dialog(D_SEARCH,h,d->button,NULL);
     if(d->thread){InterlockedExchange(&d->stop,1);CancelSynchronousIo(d->thread);WaitForSingleObject(d->thread,INFINITE);CloseHandle(d->thread);}
-    if(IsWindow(h))DestroyWindow(h);
-    EnableWindow(win,TRUE);SetActiveWindow(win);SetFocus(list);busy=was;
+    lx_modal_end(win,h,list);busy=was;
     for(int i=0;i<d->shown;i++)free(d->rows[i].path);
     free(d);
 }

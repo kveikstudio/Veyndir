@@ -699,6 +699,80 @@ static int directoryTest(void)
     return 0;
 }
 
+static int compareTest(void)
+{
+    MUST(CreateDirectoryW(L"cmpA",NULL) && CreateDirectoryW(L"cmpB",NULL));
+    const WCHAR *names[]={L"01-type",L"02-newer",L"03-older",L"04-\u00e4",L"05-same"};
+    for(int side=0;side<2;side++){
+        for(int i=4;i>=0;i--){
+            WCHAR path[MAX_PATH];
+            fmt(path,L"cmp%c\\%s",side?L'B':L'A',names[i]);
+            if(!side && !i){ MUST(CreateDirectoryW(path,NULL)); continue; }
+            HANDLE h=CreateFileW(path,GENERIC_WRITE,0,NULL,CREATE_NEW,0,NULL);
+            MUST(h!=INVALID_HANDLE_VALUE);
+            DWORD n;
+            MUST(WriteFile(h,"ab",1+(i==3 && side),&n,NULL));
+            FILETIME time={42,31000000u+(i==1 && !side)+(i==2 && side)};
+            MUST(SetFileTime(h,NULL,NULL,&time) && CloseHandle(h));
+        }
+    }
+    for(int i=0;i<70;i++){
+        WCHAR name[MAX_PATH];
+        fmt(name,L"cmpA\\z%02d",69-i);
+        MUST(CreateDirectoryW(name,NULL));
+    }
+    INITCOMMONCONTROLSEX init={sizeof init,ICC_LISTVIEW_CLASSES};
+    MUST(InitCommonControlsEx(&init));
+    CompareJob *c=calloc(1,sizeof *c);
+    MUST(c);
+    c->refs=2;
+    MUST(GetFullPathNameW(L"cmpA",N,c->a,NULL) && GetFullPathNameW(L"cmpB",N,c->b,NULL));
+    MUST(lx_compare_root(c->a,N) && lx_compare_root(c->b,N));
+    int oldDpi=dpi;
+    dpi=96;
+    HWND h=compareDialog(c);
+    MUST(h && c->ui.headline && c->ui.button && c->ui.table);
+    MUST(Header_GetItemCount(ListView_GetHeader(c->ui.table))==4);
+    SendMessageW(h,WM_TIMER,1,0);
+    MUST(!ListView_GetItemCount(c->ui.table));
+    HANDLE t=CreateThread(NULL,0,compareWorker,c,0,NULL);
+    MUST(t && WaitForSingleObject(t,15000)==WAIT_OBJECT_0 && CloseHandle(t));
+    MUST(c->ready && c->checked==75 && c->stats.used==74 && !c->stats.limited && !c->stats.scratch);
+    MUST(c->diffs[0]->reason==CMP_TYPE && (c->diffs[0]->left.attr&DIR));
+    MUST(c->diffs[1]->reason==CMP_NEW_LEFT && c->diffs[2]->reason==CMP_NEW_RIGHT);
+    MUST(c->diffs[3]->reason==CMP_SIZE && c->diffs[3]->left.size==1 && c->diffs[3]->right.size==2);
+    MUST(c->diffs[3]->left.time.dwLowDateTime==42 && c->diffs[3]->right.time.dwHighDateTime==31000000);
+    MUST(!wcscmp(c->diffs[4]->name,L"z00") && !wcscmp(c->diffs[73]->name,L"z69"));
+    MUST(Header_GetItemCount(ListView_GetHeader(c->ui.table))==4);
+    SendMessageW(h,WM_TIMER,1,0);
+    MUST(ListView_GetItemCount(c->ui.table)==74);
+    WCHAR value[160];
+    GetWindowTextW(c->ui.button,value,ARRAYSIZE(value));
+    MUST(!wcscmp(value,UI(210)));
+    for(int col=0;col<4;col++){
+        NMLVDISPINFOW info={0};
+        info.hdr.hwndFrom=c->ui.table;
+        info.hdr.code=LVN_GETDISPINFOW;
+        info.item.mask=LVIF_TEXT;
+        info.item.iItem=3;
+        info.item.iSubItem=col;
+        info.item.pszText=value;
+        info.item.cchTextMax=ARRAYSIZE(value);
+        value[0]=0;
+        SendMessageW(h,WM_NOTIFY,400,(LPARAM)&info);
+        if(!col) MUST(!wcscmp(value,names[3]));
+        if(col==1) MUST(!wcscmp(value,UI(502)));
+        if(col>=2) MUST(!wcsncmp(value,col==2?L"1 B":L"2 B",3));
+    }
+    SendMessageW(h,WM_COMMAND,IDCANCEL,0);
+    MUST(!IsWindow(h) && c->cancel);
+    dpi=oldDpi;
+    compareRelease(c);
+    puts("PASS compare worker, 75 sorted entries, timestamps, size, type and hidden dialog columns");
+    return 0;
+}
+
+
 static int treeTest(void)
 {
     MUST(CreateDirectoryW(L"left",NULL) && CreateDirectoryW(L"right",NULL));
@@ -742,20 +816,19 @@ static int treeTest(void)
         c->refs=1;
         fmt(c->a,L"%s\\",left);
         fmt(c->b,mode==1?L"%s\\absent\\":L"%s\\",right);
-        c->prefix=wcslen(c->a);
+        MUST(lx_compare_root(c->a,N) && (mode==1 || lx_compare_root(c->b,N)));
         c->cancel=mode==2;
-        c->scratch=mode==3 ? 12*1024*1024 : 0;
-        CompareStack stack={.job=c};
-        lx_compare(&stack,c->prefix,wcslen(c->b));
+        c->stats.scratch=mode==3 ? 12*1024*1024 : 0;
+        compareRun(c);
         if(mode==0){
-            MUST(c->used==5 && !c->skips && !c->limited);
+            MUST(c->stats.used==5 && !c->stats.skips && !c->stats.limited);
             MUST(!wcscmp(c->diffs[0]->name,L"child\\one.txt") && c->diffs[0]->reason==CMP_LEFT);
             MUST(!wcscmp(c->diffs[1]->name,L"child\\other.txt") && c->diffs[1]->reason==CMP_RIGHT);
         }
-        if(mode==1)MUST(c->used==1 && c->skips==1 && c->diffs[0]->reason==CMP_SKIP);
-        if(mode==2)MUST(!c->used && !c->limited);
-        if(mode==3)MUST(!c->used && c->limited);
-        MUST(c->scratch==(mode==3?12*1024*1024:0));
+        if(mode==1)MUST(c->stats.used==1 && c->stats.skips==1 && c->diffs[0]->reason==CMP_SKIP);
+        if(mode==2)MUST(!c->stats.used && !c->stats.limited);
+        if(mode==3)MUST(!c->stats.used && c->stats.limited);
+        MUST(c->stats.scratch==(mode==3?12*1024*1024:0));
         compareRelease(c);
     }
     puts("PASS duplicate byte confirmation, empty files, nested comparison, missing side, cancellation and memory limit");
@@ -938,7 +1011,7 @@ static int sizeWatchTest(void)
 
 int lx_start(void)
 {
-    if(sizeWatchTest() || textTest() || officeTest() || videoTest() || treeTest() || measureTest() || workerTest() || quickListTest() || directoryTest() || storageTest() || archiveTest() || transferTest()) ExitProcess(1);
+    if(sizeWatchTest() || textTest() || officeTest() || videoTest() || treeTest() || compareTest() || measureTest() || workerTest() || quickListTest() || directoryTest() || storageTest() || archiveTest() || transferTest()) ExitProcess(1);
     HANDLE ok=CreateFileW(L"checks.passed",GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     if(ok==INVALID_HANDLE_VALUE) ExitProcess(2);
     CloseHandle(ok);

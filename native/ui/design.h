@@ -1,3 +1,19 @@
+typedef struct { HWND edit,button,info,table; } SearchControls;
+extern int lx_search_controls(HWND,const WCHAR *,SearchControls *);
+_Static_assert(sizeof(WNDCLASSW)==72 && offsetof(WNDCLASSW,lpfnWndProc)==8 &&
+    offsetof(WNDCLASSW,lpszClassName)==64 && sizeof(MONITORINFO)==40 &&
+    offsetof(MONITORINFO,rcWork)==20,"Blood popup ABI");
+extern HWND lx_window_popup(HWND,const WCHAR *,WNDPROC,int,int,int,HBRUSH,UINT,DWORD,DWORD,int,void *);
+extern void lx_modal_begin(HWND,HWND,HWND);
+extern void lx_modal_end(HWND,HWND,HWND);
+// SDK layouts and messages shared by Blood window procedures.
+_Static_assert(sizeof(NMHDR)==24 && offsetof(NMLVDISPINFOW,item)==24 &&
+    offsetof(LVITEMW,pszText)==24 && offsetof(LVITEMW,cchTextMax)==32 &&
+    sizeof(LVCOLUMNW)==56 && offsetof(LVCOLUMNW,pszText)==16 &&
+    LVN_GETDISPINFOW==0xffffff4f && LVM_INSERTCOLUMNW==0x1061 &&
+    LVM_SETITEMCOUNT==0x102f && LVM_SETEXTENDEDLISTVIEWSTYLE==0x1036,"Blood list ABI");
+const WCHAR *lx_ui_string(int index){return (UINT)index<ARRAYSIZE(messages[0])?UI(index):L"";}
+void lx_theme_window(HWND hwnd){themeWindow(hwnd);}
 // Native controls, custom paint. Locations and styles stay at system DPI.
 static HFONT glyph, brand, mini;
 static const WCHAR *labels(int i) {

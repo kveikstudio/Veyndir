@@ -1,0 +1,111 @@
+namespace veyndir
+
+@repr(C)
+pub struct CompareControls {
+    table: u64 = 0
+    headline: u64 = 0
+    button: u64 = 0
+}
+
+extern service CompareWindow {
+    fn controls(ctx: u64, mut out: CompareControls) = "lx_cmp_controls"
+    fn summary(ctx: u64, mut out: [u16]) -> i32 = "lx_cmp_summary"
+    fn headline(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    fn row(ctx: u64, index: i32) -> u64 = "lx_cmp_row"
+    fn value(dest: u64, capacity: i32, stamp: u64) = "lx_cmp_value"
+    fn cancel(ctx: u64) = "lx_cmp_cancel"
+}
+
+fn compare_timer(ctx: u64, hwnd: u64, controls: CompareControls) needs { CompareWindow, Windows, Drawing } {
+    let summary = [0u16;180]
+    let used = CompareWindow.summary(ctx,mut summary)
+    if used >= 0 {
+        let _ = Windows.stop(hwnd,1)
+        let _ = Drawing.send(controls.table,0x102f,used.to_u64(),0)
+        let _ = Windows.title(controls.button,Windows.string(210))
+    }
+    let _ = CompareWindow.headline(controls.headline,summary)
+}
+
+fn compare_cell(ctx: u64, item: ListText) needs { std.Unsafe, CompareWindow, Windows } {
+    if (item.mask & 1) == 0 || item.capacity <= 0 || item.text == 0 || item.row < 0 { return }
+    let diff = CompareWindow.row(ctx,item.row)
+    if diff == 0 { return }
+    if item.column == 0 {
+        let _ = Windows.copy(item.text,diff+52,item.capacity)
+    } else if item.column == 1 {
+        let reason = std.ffi.Ptr.from_raw<i32>(diff+48).read()
+        if reason >= 1 && reason <= 7 {
+            let _ = Windows.copy(item.text,Windows.string(496+reason),item.capacity)
+        }
+    } else if item.column == 2 || item.column == 3 {
+        CompareWindow.value(item.text,item.capacity,if item.column == 2 { diff } else { diff+24 })
+    }
+}
+
+@export("lx_win_compare")
+pub fn compare_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, Windows, CompareWindow, Drawing } {
+        let ctx = window_context(hwnd,msg,l)
+        if ctx != 0 {
+            if msg == 0x138 { return window_static(w) }
+            if msg == 0x113 || (msg == 0x4e && l != 0) {
+                let controls = CompareControls {}
+                CompareWindow.controls(ctx,mut controls)
+                if msg == 0x113 {
+                    compare_timer(ctx,hwnd,controls)
+                    return 0
+                }
+                let header = std.ffi.Ptr.from_raw<NotifyHeader>(l).read()
+                if header.source == controls.table && header.code == 0xffffff4f {
+                    compare_cell(ctx,std.ffi.Ptr.from_raw<ListText>(l+24).read())
+                    return 0
+                }
+            }
+            if msg == 0x111 && ((w & 65535) == 1 || (w & 65535) == 2) {
+                let _ = Windows.destroy(hwnd)
+                return 0
+            }
+            if msg == 2 { CompareWindow.cancel(ctx); return 0 }
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}
+
+@export("lx_compare_controls")
+pub fn compare_controls(hwnd: u64, a: u64, b: u64, mut controls: CompareControls) -> i32 {
+    provide { Windows, Drawing } {
+        let style = PaintStyle {}
+        Drawing.style(mut style)
+        let dpi = style.dpi
+        let r = WinRect {}
+        if Drawing.client(hwnd,mut r) == 0 { return 0 }
+        let x = paint_px(20,dpi)
+        let width = r.right-2*x
+        let bottom = r.bottom
+        controls.headline = window_label(hwnd,Windows.string(506),0,x,paint_px(14,dpi),width,paint_px(24,dpi),style.heavy)
+        for i in 0..2 {
+            let y = paint_px(44+i.to_i32()*25,dpi)
+            let _ = window_label(hwnd,Windows.string(508-i.to_i32()),0,x,y,paint_px(60,dpi),paint_px(22,dpi),style.heavy)
+            let offset = paint_px(66,dpi)
+            let _ = window_label(hwnd,if i == 0 { a } else { b },0x8080,x+offset,y,width-offset,paint_px(22,dpi),style.face)
+        }
+        let height = bottom-paint_px(169,dpi)
+        let minimum = paint_px(56,dpi)
+        controls.table = window_list(hwnd,0x9000,x,paint_px(102,dpi),width,
+            if height > minimum { height } else { minimum },400,style.face,0)
+        if controls.table == 0 { return 0 }
+        let _ = Drawing.send(controls.table,0x1036,0,0x10420)
+        let first = width-paint_px(747,dpi)
+        let min_width = paint_px(210,dpi)
+        window_column(controls.table,0,509,if first > min_width { first } else { min_width })
+        window_column(controls.table,1,510,paint_px(141,dpi))
+        window_column(controls.table,2,508,paint_px(291,dpi))
+        window_column(controls.table,3,507,paint_px(291,dpi))
+        let _ = window_label(hwnd,Windows.string(511),0,x,bottom-paint_px(47,dpi),width-paint_px(141,dpi),paint_px(41,dpi),style.face)
+        controls.button = window_button(hwnd,Windows.string(396),0,x+width-paint_px(124,dpi),
+            bottom-paint_px(51,dpi),paint_px(124,dpi),paint_px(35,dpi),2,style.face)
+        Windows.theme(hwnd)
+        if controls.button != 0 && controls.headline != 0 { 1 } else { 0 }
+    }
+}

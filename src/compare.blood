@@ -1,64 +1,128 @@
 namespace veyndir
 
-// Snapshot of the two sorted heads, filled in place by the Win32 adapter.
-// Names and FILETIME values never cross the boundary as owned strings.
+// The two paths are borrowed for the entire walk. Each recursion frame
+// owns two arrays of pointers to variable-length, NUL-terminated records.
+@derive(Copy)
 @repr(C)
-struct ComparePair {
-    order: i32 = 0
-    units: u32 = 0
-    left_attr: u32 = 0
-    right_attr: u32 = 0
-    left_kind: i32 = 0
-    right_kind: i32 = 0
-    left_time: u64 = 0
-    right_time: u64 = 0
-    left_size: u64 = 0
-    right_size: u64 = 0
+struct CompareStamp {
+    size: u64 = 0
+    time: u64 = 0
+    attr: u32 = 0
+    kind: i32 = 0
+}
+
+@repr(C)
+pub struct CompareStats {
+    used: i32 = 0
+    skips: i32 = 0
+    limited: i32 = 0
+    too_long: i32 = 0
+    scratch: u64 = 0
+    output: u64 = 0
+}
+
+struct CompareSide {
+    items: u64 = 0
+    count: u64 = 0
+    capacity: u64 = 0
 }
 
 extern service CompareIO {
     fn cancelled(job: u64) -> i32 = "lx_cmp_cancelled"
-    fn limit(job: u64) = "lx_cmp_limit"
-    fn append(side: u64, @ptr data: [u16], kind: i32, grow: i32, units: u64) -> i32 = "lx_cmp_add"
-    fn sort(side: u64) = "lx_cmp_sort"
-    fn open(ctx: u64, level: i32, a: u64, b: u64, mut nl: i32, mut nr: i32) -> i32 = "lx_cmp_open"
-    fn close(ctx: u64, level: i32) = "lx_cmp_close"
-    fn skip(ctx: u64, level: i32) = "lx_cmp_skip"
-    fn peek(ctx: u64, level: i32, i: i32, j: i32, mut pair: ComparePair) -> i32 = "lx_cmp_peek"
-    fn emit(ctx: u64, level: i32, i: i32, j: i32, reason: i32) = "lx_cmp_emit"
+    fn checked(job: u64) = "lx_cmp_checked"
+    fn resize(ptr: u64, bytes: u64) -> u64 = "realloc"
+    fn allocate(bytes: u64) -> u64 = "malloc"
+    fn release(ptr: u64) = "free"
+    fn compare(a: u64, b: u64) -> i32 = "wcscmp"
+    fn length(name: u64) -> u64 = "wcslen"
+    fn copy(dest: u64, @ptr source: [u16], bytes: u64) -> u64 = "memcpy"
 }
 
-// The native adapter asserts the x64 item and pointer sizes. Include
-// allocator overhead and retained parent lists in the 12 MiB limit.
 fn compare_cost(units: u64, extra: i32) -> u64 {
     32 + 2*units + 16 + 8*extra.to_u64()
 }
 
-fn compare_side(job: u64, side: u64, path: [u16], mut scratch: u64) -> bool needs { Directory, DirectoryPage, CompareIO } {
+fn compare_stamp(data: [u16], kind: i32) -> CompareStamp {
+    let time = data[10].to_u64() | (data[11].to_u64() << 16) |
+        (data[12].to_u64() << 32) | (data[13].to_u64() << 48)
+    CompareStamp { size: find_bytes(data), time, attr: find_attributes(data), kind }
+}
+
+fn compare_append(mut side: CompareSide, data: [u16], kind: i32, n: u64, mut stats: CompareStats) -> bool needs { std.Unsafe, CompareIO } {
+    let grow = if side.count < side.capacity { 0u64 } else if side.capacity == 0 { 32u64 } else { side.capacity }
+    let cost = compare_cost(n,grow.to_i32())
+    if stats.scratch > 12582912-cost { return false }
+    if grow != 0 {
+        let items = CompareIO.resize(side.items,(side.capacity+grow)*8)
+        if items == 0 { return false }
+        side.items = items
+        side.capacity += grow
+    }
+    let item = CompareIO.allocate(32+2*n)
+    if item == 0 { return false }
+    std.ffi.MutPtr.from_raw<CompareStamp>(item).write(compare_stamp(data,kind))
+    let _ = CompareIO.copy(item+24,data[find_name..],2*(n+1))
+    std.ffi.MutPtr.from_raw<u64>(side.items).write_at(side.count,item)
+    side.count += 1
+    stats.scratch += cost
+    true
+}
+
+fn compare_dispose(side: CompareSide) needs { std.Unsafe, CompareIO } {
+    if side.items == 0 { return }
+    let items = std.ffi.Ptr.from_raw<u64>(side.items)
+    for i in 0..side.count { CompareIO.release(items.read_at(i)) }
+    CompareIO.release(side.items)
+}
+
+// Sort only pointers. The original UTF-16 order is case-sensitive.
+fn compare_sift(base: u64, root: u64, end: u64) needs { std.Unsafe, CompareIO } {
+    let items = std.ffi.MutPtr.from_raw<u64>(base)
+    let parent = root
+    let value = items.read_at(root)
+    while parent*2+1 < end {
+        let child = parent*2+1
+        if child+1 < end && CompareIO.compare(items.read_at(child)+24,items.read_at(child+1)+24) < 0 { child += 1 }
+        let larger = items.read_at(child)
+        if CompareIO.compare(value+24,larger+24) >= 0 { break }
+        items.write_at(parent,larger)
+        parent = child
+    }
+    items.write_at(parent,value)
+}
+
+fn compare_sort(side: CompareSide) needs { std.Unsafe, CompareIO } {
+    if side.count < 2 { return }
+    let items = std.ffi.MutPtr.from_raw<u64>(side.items)
+    let end = side.count
+    let pos = end/2
+    while pos > 0 {
+        pos -= 1
+        compare_sift(side.items,pos,end)
+    }
+    while end > 1 {
+        end -= 1
+        let top = items.read()
+        items.write(items.read_at(end))
+        items.write_at(end,top)
+        compare_sift(side.items,0,end)
+    }
+}
+
+fn compare_side(job: u64, mut side: CompareSide, path: [u16], mut stats: CompareStats) -> bool needs { std.Unsafe, Directory, DirectoryPage, CompareIO } {
     let data = [0u16;296]
     let handle = start_listing(path,mut data,disk_only)
     if handle == 0 { return false }
     if handle == invalid_find { return true }
-    let count = 0i32
-    let capacity = 0i32
     let complete = false
     while CompareIO.cancelled(job) == 0 {
         if !find_dots(data) {
             let n = find_leaf(data)
             if n == 0 { break }
-            let grow = 0i32
-            let extra = 0i32
-            if count == capacity {
-                grow = if capacity == 0 { 32 } else { capacity*2 }
-                extra = grow-capacity
-                capacity = grow
-            }
-            scratch += compare_cost(n,extra)
-            if scratch > 12582912 || CompareIO.append(side,data,disk_kind(data,0),grow,n) == 0 {
-                CompareIO.limit(job)
+            if !compare_append(mut side,data,disk_kind(data,0),n,mut stats) {
+                stats.limited = 1
                 break
             }
-            count += 1
         }
         if Directory.next(handle,mut data) == 0 {
             complete = Directory.error() == no_more_files
@@ -67,15 +131,53 @@ fn compare_side(job: u64, side: u64, path: [u16], mut scratch: u64) -> bool need
     }
     let _ = Directory.close(handle)
     if !complete || CompareIO.cancelled(job) != 0 { return false }
-    if count > 1 { CompareIO.sort(side) }
+    compare_sort(side)
     true
 }
 
-@export("lx_compare_side")
-pub fn compare_enumerate(job: u64, side: u64, path: [u16], mut scratch: u64) -> i32 {
-    provide { Directory, DirectoryPage, CompareIO } {
-        if compare_side(job,side,path,mut scratch) { 1 } else { 0 }
+fn compare_head(side: CompareSide, index: u64) -> u64 needs { std.Unsafe } {
+    if index >= side.count { return 0 }
+    std.ffi.Ptr.from_raw<u64>(side.items).read_at(index)
+}
+
+fn compare_read(item: u64) -> CompareStamp needs { std.Unsafe } {
+    if item == 0 { return CompareStamp {} }
+    std.ffi.Ptr.from_raw<CompareStamp>(item).read()
+}
+
+fn compare_record(mut stats: CompareStats, mut diffs: [u64], relative: [u16], left: u64, right: u64, reason: i32) needs { std.Unsafe, CompareIO } {
+    let cost = 56+relative.len()*2
+    if stats.used.to_u64() >= diffs.len() || stats.output > 4194304-cost {
+        stats.limited = 1
+        return
     }
+    let result = CompareIO.allocate(cost)
+    if result == 0 {
+        stats.limited = 1
+        return
+    }
+    let stamps = std.ffi.MutPtr.from_raw<CompareStamp>(result)
+    stamps.write(compare_read(left))
+    stamps.write_at(1,compare_read(right))
+    std.ffi.MutPtr.from_raw<i32>(result+48).write(reason)
+    let _ = CompareIO.copy(result+52,relative,relative.len()*2)
+    std.ffi.MutPtr.from_raw<u16>(result+52).write_at(relative.len(),0)
+    diffs[stats.used.to_u64()] = result
+    stats.used += 1
+    stats.output += cost
+    if reason == 7 { stats.skips += 1 }
+}
+
+struct ComparePair {
+    order: i32 = 0
+    left_attr: u32 = 0
+    right_attr: u32 = 0
+    left_kind: i32 = 0
+    right_kind: i32 = 0
+    left_time: u64 = 0
+    right_time: u64 = 0
+    left_size: u64 = 0
+    right_size: u64 = 0
 }
 
 // Negative means descend, zero means identical. Positive values are the
@@ -97,42 +199,84 @@ fn compare_fits(a: u64, b: u64, units: u64) -> bool {
     a + units + 2 <= 32768 && b + units + 2 <= 32768
 }
 
-fn compare_walk(ctx: u64, level: i32, a: u64, b: u64) needs { CompareIO } {
-    if level >= 128 || !compare_fits(a, b, 0) {
-        CompareIO.skip(ctx, level)
-        return
-    }
-    let nl = 0i32
-    let nr = 0i32
-    if CompareIO.open(ctx, level, a, b, mut nl, mut nr) == 0 {
+fn compare_walk(job: u64, level: u32, prefix: u64, mut a: [u16], la: u64, mut b: [u16], lb: u64,
+                mut stats: CompareStats, mut diffs: [u64]) needs { std.Unsafe, Directory, DirectoryPage, CompareIO } {
+    if CompareIO.cancelled(job) != 0 || stats.limited != 0 { return }
+    let saved = stats.scratch
+    let left = CompareSide {}
+    let right = CompareSide {}
+    if level >= 128 || !compare_fits(la,lb,0) ||
+       !compare_side(job,mut left,a[..la],mut stats) || !compare_side(job,mut right,b[..lb],mut stats) {
         // A failed listing gives no evidence that one side is empty.
-        CompareIO.skip(ctx, level)
+        if stats.limited == 0 && CompareIO.cancelled(job) == 0 {
+            if level == 0 { compare_record(mut stats,mut diffs,[46u16],0,0,7) }
+            else { compare_record(mut stats,mut diffs,a[prefix..la],0,0,7) }
+        }
     } else {
-        let i = 0i32
-        let j = 0i32
-        let pair = ComparePair {}
-        while i < nl || j < nr {
-            if CompareIO.peek(ctx, level, i, j, mut pair) == 0 { break }
-            let len = pair.units.to_u64()
-            if !compare_fits(a, b, len) {
-                CompareIO.emit(ctx, level, i, j, -2)
-            } else {
-                let reason = compare_reason(pair)
-                CompareIO.emit(ctx, level, i, j, reason)
-                if reason == -1 {
-                    compare_walk(ctx, level + 1, a + len + 1, b + len + 1)
-                }
+        let i = 0u64
+        let j = 0u64
+        while i < left.count || j < right.count {
+            if stats.limited != 0 || CompareIO.cancelled(job) != 0 { break }
+            let x = compare_head(left,i)
+            let y = compare_head(right,j)
+            let order = if x == 0 { 1i32 } else if y == 0 { -1i32 } else { CompareIO.compare(x+24,y+24) }
+            if order <= 0 { i += 1 } else { x = 0 }
+            if order >= 0 { j += 1 } else { y = 0 }
+            let name = if x != 0 { x+24 } else { y+24 }
+            let n = CompareIO.length(name)
+            if !compare_fits(la,lb,n) {
+                stats.too_long += 1
+                continue
             }
-            if pair.order <= 0 { i += 1 }
-            if pair.order >= 0 { j += 1 }
+            CompareIO.checked(job)
+            let l = compare_read(x)
+            let r = compare_read(y)
+            let reason = compare_reason(ComparePair { order, left_attr: l.attr, right_attr: r.attr,
+                left_kind: l.kind, right_kind: r.kind, left_time: l.time, right_time: r.time,
+                left_size: l.size, right_size: r.size })
+            if reason == 0 { continue }
+            let leaf = std.ffi.Ptr.from_raw<u16>(name)
+            for k in 0..n { a[la+k] = leaf.read_at(k) }
+            if reason == -1 {
+                for k in 0..n { b[lb+k] = a[la+k] }
+                a[la+n] = 92
+                b[lb+n] = 92
+                compare_walk(job,level+1,prefix,mut a,la+n+1,mut b,lb+n+1,mut stats,mut diffs)
+            } else {
+                compare_record(mut stats,mut diffs,a[prefix..la+n],x,y,reason)
+            }
         }
     }
-    CompareIO.close(ctx, level)
+    compare_dispose(left)
+    compare_dispose(right)
+    stats.scratch = saved
+    a[la] = 0
+    b[lb] = 0
 }
 
 @export("lx_compare")
-pub fn compare_folders(ctx: u64, a: u64, b: u64) {
-    provide { CompareIO } { compare_walk(ctx, 0, a, b) }
+pub fn compare_folders(job: u64, mut stats: CompareStats, mut diffs: [u64], mut a: [u16], mut b: [u16]) {
+    if a.len() != 32768 || b.len() != 32768 || diffs.len() != 4096 { return }
+    let la = path_length(a)
+    let lb = path_length(b)
+    if la == 0 || lb == 0 || la >= a.len() || lb >= b.len() { return }
+    provide { std.Unsafe, Directory, DirectoryPage, CompareIO } {
+        compare_walk(job,0,la,mut a,la,mut b,lb,mut stats,mut diffs)
+    }
+}
+
+@export("lx_compare_root")
+pub fn compare_root(mut path: [u16]) -> i32 {
+    let n = path_length(path)
+    if n == 0 || n+3 > path.len() { return 0 }
+    provide { Directory } {
+        if (Directory.attributes(path) & 0x441010) != 16 { return 0 }
+        if path[n-1] != 92 {
+            path[n] = 92
+            path[n+1] = 0
+        }
+        1
+    }
 }
 
 test "compare scratch includes UTF-16 names and newly allocated pointer slots" {

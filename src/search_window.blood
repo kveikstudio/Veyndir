@@ -1,0 +1,56 @@
+namespace veyndir
+
+// Both search windows share their list styles. Only duplicate results
+// use an owner-data list. Text hits are inserted incrementally.
+@repr(C)
+pub struct SearchControls {
+    edit: u64 = 0
+    button: u64 = 0
+    info: u64 = 0
+    table: u64 = 0
+}
+
+@export("lx_search_controls")
+pub fn search_controls(hwnd: u64, folder: u64, mut out: SearchControls) -> i32 {
+    provide { Windows, Drawing } {
+        let style = PaintStyle {}
+        Drawing.style(mut style)
+        let dpi = style.dpi
+        let r = WinRect {}
+        if Drawing.client(hwnd,mut r) == 0 { return 0 }
+        let pad = paint_px(16,dpi)
+        let w = r.right-2*pad
+        let duplicates = folder != 0
+        if duplicates {
+            let _ = window_label(hwnd,folder,0x8080,pad,pad,w-paint_px(144,dpi),paint_px(26,dpi),style.heavy)
+            let bw = paint_px(128,dpi)
+            out.button = window_button(hwnd,Windows.string(168),0,pad+w-bw,paint_px(12,dpi),bw,paint_px(32,dpi),1,style.face)
+            out.info = window_label(hwnd,Windows.string(632),0,pad,paint_px(51,dpi),w,paint_px(40,dpi),style.face)
+            out.table = window_list(hwnd,0x900c,pad,paint_px(92,dpi),w,r.bottom-paint_px(155,dpi),0,style.face,0x200)
+            let _ = window_label(hwnd,Windows.string(639),0,pad,r.bottom-paint_px(53,dpi),w,paint_px(46,dpi),style.face)
+        } else {
+            let height = paint_px(30,dpi)
+            out.edit = window_control(hwnd,[69u16,68,73,84,0],0,0x10080,pad,pad,w-paint_px(116,dpi),height,0,style.face,0x200)
+            if out.edit == 0 { return 0 }
+            let _ = Drawing.send(out.edit,0xc5,255,0)
+            let _ = Drawing.send(out.edit,0x1501,1,Windows.string(174))
+            let bw = paint_px(104,dpi)
+            out.button = window_button(hwnd,Windows.string(166),1,pad+w-bw,pad,bw,height,1,style.face)
+            out.info = window_label(hwnd,Windows.string(176),0,pad,paint_px(56,dpi),w,paint_px(24,dpi),style.face)
+            out.table = window_list(hwnd,0x800c,pad,paint_px(84,dpi),w,r.bottom-paint_px(100,dpi),0,style.face,0x200)
+        }
+        if out.table == 0 || out.button == 0 || out.info == 0 { return 0 }
+        Windows.theme(hwnd)
+        let _ = Drawing.send(out.table,0x1036,0,0x14020)
+        if duplicates {
+            window_column(out.table,0,631,paint_px(90,dpi))
+            window_column(out.table,1,289,paint_px(121,dpi))
+            window_column(out.table,2,207,w-paint_px(236,dpi))
+        } else {
+            window_column(out.table,0,177,w/3)
+            window_column(out.table,1,178,paint_px(76,dpi))
+            window_column(out.table,2,179,w-w/3-paint_px(102,dpi))
+        }
+        1
+    }
+}

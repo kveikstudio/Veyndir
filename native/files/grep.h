@@ -189,44 +189,17 @@ static void grepOpen(void)
     if(!n || n>=N-24){free(g);return;}
     wcscpy(wcsrchr(g->exe,'\\')+1,L"tools\\bgrep.exe");
     if(GetFileAttributesW(g->exe)==INVALID_FILE_ATTRIBUTES){free(g);issue(UI(171));return;}
-    HINSTANCE inst=GetModuleHandleW(NULL);
-    WNDCLASSW cls={.lpfnWndProc=grepProc,.hInstance=inst,.lpszClassName=L"VeyndirTextSearch",
-        .hbrBackground=white,.hCursor=LoadCursorW(NULL,IDC_ARROW)};
-    RegisterClassW(&cls);
-    RECT work;
-    MONITORINFO mi={.cbSize=sizeof mi};
-    GetMonitorInfoW(MonitorFromWindow(win,MONITOR_DEFAULTTONEAREST),&mi);
-    work=mi.rcWork;
-    int width=min(px(980),work.right-work.left),height=min(px(580),work.bottom-work.top);
-    HWND h=g->h=CreateWindowExW(WS_EX_DLGMODALFRAME,cls.lpszClassName,UI(173),
-        WS_POPUP|WS_CAPTION|WS_SYSMENU,(work.right+work.left-width)/2,(work.top+work.bottom-height)/2,width,height,win,NULL,inst,NULL);
+    HWND h=g->h=lx_window_popup(win,L"VeyndirTextSearch",grepProc,173,980,580,white,0,
+        WS_EX_DLGMODALFRAME,WS_POPUP|WS_CAPTION|WS_SYSMENU,0,NULL);
     if(!h){free(g);return;}
-    GetClientRect(h,&work);
-    int pad=px(16),w=work.right-2*pad;
-    DWORD style=WS_CHILD|WS_VISIBLE|WS_TABSTOP;
-    g->edit=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",NULL,style|ES_AUTOHSCROLL,pad,pad,w-px(116),px(30),h,NULL,inst,NULL);
-    SendMessageW(g->edit,EM_SETLIMITTEXT,255,0);
-    SendMessageW(g->edit,EM_SETCUEBANNER,TRUE,(LPARAM)UI(174));
-    g->go=CreateWindowW(L"BUTTON",UI(166),style|BS_DEFPUSHBUTTON,pad+w-px(104),pad,px(104),px(30),h,(HMENU)IDOK,inst,NULL);
-    g->info=CreateWindowW(L"STATIC",UI(176),
-        WS_VISIBLE|WS_CHILD,pad,px(56),w,px(24),h,NULL,inst,NULL);
-    g->results=CreateWindowExW(WS_EX_CLIENTEDGE,WC_LISTVIEWW,NULL,style|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_NOSORTHEADER,
-        pad,px(84),w,work.bottom-px(100),h,NULL,inst,NULL);
-    HWND ctrls[]={g->edit,g->go,g->info,g->results};
-    for(int i=0;i<4;i++)SendMessageW(ctrls[i],WM_SETFONT,(WPARAM)font,FALSE);
-    themeWindow(h);
-    ListView_SetExtendedListViewStyle(g->results,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
-    WCHAR *names[]={UI(177),UI(178),UI(179)};
-    for(int i=0;i<3;i++){
-        LVCOLUMNW c={.mask=LVCF_WIDTH|LVCF_TEXT,.pszText=names[i],.cx=i==0?w/3:i==1?px(76):w-w/3-px(102)};
-        ListView_InsertColumn(g->results,i,&c);
-    }
+    SearchControls ui={0};
+    if(!lx_search_controls(h,NULL,&ui)){DestroyWindow(h);free(g);return;}
+    g->edit=ui.edit;g->go=ui.button;g->info=ui.info;g->results=ui.table;
     SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)g);
     int was=busy;busy=1;
-    EnableWindow(win,FALSE);ShowWindow(h,SW_SHOW);SetFocus(g->edit);
+    lx_modal_begin(win,h,g->edit);
     lx_dialog(D_SEARCH,h,g->edit,NULL);
     if(g->thread){InterlockedExchange(&g->stop,1);WaitForSingleObject(g->thread,INFINITE);CloseHandle(g->thread);}
-    if(IsWindow(h))DestroyWindow(h);
-    EnableWindow(win,TRUE);SetActiveWindow(win);SetFocus(list);busy=was;
+    lx_modal_end(win,h,list);busy=was;
     g->results=NULL;grepClear(g);free(g);
 }

@@ -1,0 +1,203 @@
+namespace veyndir
+
+// Windows x64. Keep the SDK layout checks next to the native declarations.
+@derive(Copy)
+@repr(C)
+struct NotifyHeader {
+    source: u64
+    id: u64
+    code: u32
+    padding: u32
+}
+
+@derive(Copy)
+@repr(C)
+struct ListText {
+    mask: u32
+    row: i32
+    column: i32
+    state: u32
+    state_mask: u32
+    padding: u32
+    text: u64
+    capacity: i32
+    image: i32
+}
+
+@repr(C)
+struct ListColumn {
+    mask: u32 = 6
+    format: i32 = 0
+    width: i32 = 0
+    padding: u32 = 0
+    title: u64 = 0
+    capacity: i32 = 0
+    sub: i32 = 0
+    image: i32 = 0
+    order: i32 = 0
+    minimum: i32 = 0
+    default_width: i32 = 0
+    ideal: i32 = 0
+    tail: u32 = 0
+}
+
+extern service Windows {
+    fn get(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW"
+    fn set(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
+    fn defaultProc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 = "DefWindowProcW"
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow"
+    fn title(hwnd: u64, text: u64) -> i32 = "SetWindowTextW"
+    fn stop(hwnd: u64, timer: u64) -> i32 = "KillTimer"
+    fn string(id: i32) -> u64 = "lx_ui_string"
+    fn theme(hwnd: u64) = "lx_theme_window"
+    fn copy(dest: u64, source: u64, capacity: i32) -> u64 = "lstrcpynW"
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn child(ex: u32, @ptr cls: [u16], text: u64, style: u32, x: i32, y: i32, width: i32, height: i32,
+             parent: u64, id: u64, module: u64, data: u64) -> u64 = "CreateWindowExW"
+    fn column(hwnd: u64, msg: u32, index: u64, column: ListColumn) -> i64 = "SendMessageW"
+}
+
+fn window_context(hwnd: u64, msg: u32, detail: u64) -> u64 needs { std.Unsafe, Windows } {
+    if msg == 0x81 {
+        // WM_NCCREATE supplies a CREATESTRUCTW whose first field is lpCreateParams.
+        let ctx = std.ffi.Ptr.from_raw<u64>(detail).read()
+        let _ = Windows.set(hwnd,-21,ctx)
+        return ctx
+    }
+    Windows.get(hwnd,-21)
+}
+
+fn window_static(dc: u64) -> i64 needs { Drawing } {
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let _ = Drawing.ink(dc,style.ink)
+    let _ = Drawing.background(dc,style.surface)
+    style.background.to_i64()
+}
+
+fn window_control(parent: u64, cls: [u16], title: u64, flags: u32, x: i32, y: i32, width: i32,
+                  height: i32, id: u64, face: u64, ex: u32) -> u64 needs { Windows, Drawing } {
+    let h = Windows.child(ex,cls,title,0x50000000 | flags,x,y,width,height,parent,id,Windows.module(0),0)
+    if h != 0 { let _ = Drawing.send(h,0x30,face,1) }
+    h
+}
+
+fn window_label(parent: u64, title: u64, flags: u32, x: i32, y: i32, width: i32,
+                height: i32, face: u64) -> u64 needs { Windows, Drawing } {
+    window_control(parent,[83u16,84,65,84,73,67,0],title,flags,x,y,width,height,0,face,0)
+}
+
+fn window_button(parent: u64, title: u64, flags: u32, x: i32, y: i32, width: i32,
+                 height: i32, id: u64, face: u64) -> u64 needs { Windows, Drawing } {
+    window_control(parent,[66u16,85,84,84,79,78,0],title,flags | 0x10000,x,y,width,height,id,face,0)
+}
+
+fn window_list(parent: u64, flags: u32, x: i32, y: i32, width: i32,
+               height: i32, id: u64, face: u64, ex: u32) -> u64 needs { Windows, Drawing } {
+    let cls = [83u16,121,115,76,105,115,116,86,105,101,119,51,50,0]
+    window_control(parent,cls,0,flags | 0x10001,x,y,width,height,id,face,ex)
+}
+
+fn window_column(table: u64, index: u64, label: i32, width: i32) needs { Windows } {
+    let col = ListColumn { title: Windows.string(label), width }
+    let _ = Windows.column(table,0x1061,index,col)
+}
+
+// WNDCLASSW and MONITORINFO on Windows x64. Class names and callback
+// addresses belong to the executable and outlive every instance.
+@repr(C)
+struct WindowClass {
+    flags: u32 = 0
+    padding: u32 = 0
+    proc: u64 = 0
+    extra_class: i32 = 0
+    extra_window: i32 = 0
+    instance: u64 = 0
+    icon: u64 = 0
+    cursor: u64 = 0
+    brush: u64 = 0
+    menu: u64 = 0
+    name: u64 = 0
+}
+
+@repr(C)
+struct MonitorArea {
+    size: u32 = 40
+    left: i32 = 0
+    top: i32 = 0
+    right: i32 = 0
+    bottom: i32 = 0
+    x1: i32 = 0
+    y1: i32 = 0
+    x2: i32 = 0
+    y2: i32 = 0
+    flags: u32 = 0
+}
+
+extern service Popup {
+    fn cursor(module: u64, resource: u64) -> u64 = "LoadCursorW"
+    fn register(cls: WindowClass) -> u16 = "RegisterClassW"
+    fn monitor(hwnd: u64, flags: u32) -> u64 = "MonitorFromWindow"
+    fn work(monitor: u64, mut area: MonitorArea) -> i32 = "GetMonitorInfoW"
+    fn bounds(hwnd: u64, mut rect: WinRect) -> i32 = "GetWindowRect"
+    fn create(ex: u32, cls: u64, text: u64, style: u32, x: i32, y: i32, width: i32, height: i32,
+              parent: u64, id: u64, module: u64, data: u64) -> u64 = "CreateWindowExW"
+    fn enable(hwnd: u64, enabled: i32) -> i32 = "EnableWindow"
+    fn show(hwnd: u64, command: i32) -> i32 = "ShowWindow"
+    fn activate(hwnd: u64) -> u64 = "SetActiveWindow"
+}
+
+fn popup_origin(low: i32, high: i32, start: i32, end: i32, size: i32) -> i32 {
+    let center = ((start.to_i64()+end.to_i64()-size.to_i64())/2).to_i32()
+    if center < low { low } else if center > high-size { high-size } else { center }
+}
+
+@export("lx_window_popup")
+pub fn window_popup(owner: u64, cls: u64, proc: u64, title: i32, width: i32, height: i32,
+                    brush: u64, class_flags: u32, ex: u32, style: u32, near_owner: i32, ctx: u64) -> u64 {
+    provide { Windows, Popup, Drawing } {
+        let module = Windows.module(0)
+        let desc = WindowClass { flags: class_flags, proc, instance: module,
+            cursor: Popup.cursor(0,32512), brush, name: cls }
+        let _ = Popup.register(desc)
+        let area = MonitorArea {}
+        if Popup.work(Popup.monitor(owner,2),mut area) == 0 { return 0 }
+        let anchor = WinRect { left: area.x1, top: area.y1, right: area.x2, bottom: area.y2 }
+        if near_owner != 0 && owner != 0 { let _ = Popup.bounds(owner,mut anchor) }
+        let paint = PaintStyle {}
+        Drawing.style(mut paint)
+        let w = paint_px(width,paint.dpi)
+        let h = paint_px(height,paint.dpi)
+        if w > area.x2-area.x1 { w = area.x2-area.x1 }
+        if h > area.y2-area.y1 { h = area.y2-area.y1 }
+        let x = popup_origin(area.x1,area.x2,anchor.left,anchor.right,w)
+        let y = popup_origin(area.y1,area.y2,anchor.top,anchor.bottom,h)
+        Popup.create(ex,cls,Windows.string(title),style,x,y,w,h,owner,0,module,ctx)
+    }
+}
+
+@export("lx_modal_begin")
+pub fn modal_begin(owner: u64, hwnd: u64, focus: u64) {
+    provide { Popup, Dialog } {
+        let _ = Popup.enable(owner,0)
+        let _ = Popup.show(hwnd,5)
+        if focus != 0 { let _ = Dialog.select(focus) }
+    }
+}
+
+@export("lx_modal_end")
+pub fn modal_end(owner: u64, hwnd: u64, focus: u64) {
+    provide { Popup, Dialog, Windows } {
+        if Dialog.alive(hwnd) != 0 { let _ = Windows.destroy(hwnd) }
+        let _ = Popup.enable(owner,1)
+        let _ = Popup.activate(owner)
+        if focus != 0 { let _ = Dialog.select(focus) }
+    }
+}
+
+test "popup stays on the nearest monitor with negative coordinates" {
+    assert popup_origin(-1920,0,-1920,0,980) == -1450
+    assert popup_origin(-1920,0,-2700,-1800,980) == -1920
+    assert popup_origin(-1920,0,-100,200,980) == -980
+    assert popup_origin(0,768,0,768,768) == 0
+}
