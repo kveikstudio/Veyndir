@@ -1,0 +1,183 @@
+namespace veyndir
+
+@repr(C)
+struct WinRect {
+    left: i32 = 0
+    top: i32 = 0
+    right: i32 = 0
+    bottom: i32 = 0
+}
+
+@repr(C)
+struct PaintStyle {
+    background: u64 = 0
+    bar: u64 = 0
+    face: u64 = 0
+    heavy: u64 = 0
+    icon: u64 = 0
+    ink: u32 = 0
+    muted: u32 = 0
+    accent: u32 = 0
+    surface: u32 = 0
+    panel: u32 = 0
+    dpi: i32 = 96
+}
+
+@repr(C)
+struct MouseTracking {
+    size: u32 = 24
+    flags: u32 = 2
+    window: u64 = 0
+    delay: u32 = 0
+}
+
+extern service Drawing {
+    fn style(mut style: PaintStyle) = "lx_paint_style"
+    fn save(dc: u64) -> i32 = "SaveDC"
+    fn restore(dc: u64, index: i32) -> i32 = "RestoreDC"
+    fn stock(kind: i32) -> u64 = "GetStockObject"
+    fn select(dc: u64, object: u64) -> u64 = "SelectObject"
+    fn brush(dc: u64, color: u32) -> u32 = "SetDCBrushColor"
+    fn round(dc: u64, left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> i32 = "RoundRect"
+    fn mode(dc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn ink(dc: u64, color: u32) -> u32 = "SetTextColor"
+    fn background(dc: u64, color: u32) -> u32 = "SetBkColor"
+    fn raw(dc: u64, text: u64, n: i32, mut area: WinRect, flags: u32) -> i32 = "DrawTextW"
+    fn text(dc: u64, @ptr text: [u16], n: i32, mut area: WinRect, flags: u32) -> i32 = "DrawTextW"
+    fn fill(dc: u64, rect: WinRect, brush: u64) -> i32 = "FillRect"
+    fn client(hwnd: u64, mut rect: WinRect) -> i32 = "GetClientRect"
+    fn begin(hwnd: u64, @ptr mut paint: [u64]) -> u64 = "BeginPaint"
+    fn end(hwnd: u64, @ptr paint: [u64]) -> i32 = "EndPaint"
+    fn tabRect(hwnd: u64, msg: u32, index: u64, mut rect: WinRect) -> i64 = "SendMessageW"
+    fn tabCaption(hwnd: u64, index: i32, mut text: [u16]) -> i32 = "lx_tab_caption"
+    fn send(hwnd: u64, msg: u32, word: u64, detail: u64) -> i64 = "SendMessageW"
+    fn track(mut tracking: MouseTracking) -> i32 = "TrackMouseEvent"
+    fn invalidate(hwnd: u64, area: u64, erase: i32) -> i32 = "InvalidateRect"
+    fn subclass(hwnd: u64, message: u32, word: u64, detail: u64) -> i64 = "DefSubclassProc"
+    fn remove(hwnd: u64, callback: u64, id: u64) -> i32 = "RemoveWindowSubclass"
+    fn revoke(hwnd: u64) -> i32 = "RevokeDragDrop"
+}
+
+fn paint_px(value: i32, dpi: i32) -> i32 {
+    ((value.to_i64()*dpi.to_i64()+48)/96).to_i32()
+}
+
+fn rounded_box(dc: u64, r: WinRect, color: u32, radius: i32) needs { Drawing } {
+    let saved = Drawing.save(dc)
+    if saved == 0 { return }
+    let _ = Drawing.select(dc,Drawing.stock(8))
+    let _ = Drawing.select(dc,Drawing.stock(18))
+    let _ = Drawing.brush(dc,color)
+    let _ = Drawing.round(dc,r.left,r.top,r.right+1,r.bottom+1,radius,radius)
+    let _ = Drawing.restore(dc,saved)
+}
+
+@export("lx_paint_box")
+pub fn paint_box(dc: u64, r: WinRect, color: u32, radius: i32) {
+    provide { Drawing } { rounded_box(dc,r,color,radius) }
+}
+
+fn paint_font(dc: u64, face: u64, color: u32) -> i32 needs { Drawing } {
+    let saved = Drawing.save(dc)
+    if saved == 0 { return 0 }
+    let _ = Drawing.mode(dc,1)
+    let _ = Drawing.ink(dc,color)
+    let _ = Drawing.select(dc,face)
+    saved
+}
+
+// A single vertically centered line, literal ampersands and end ellipsis.
+const paint_line: u32 = 0x8824
+
+@export("lx_paint_label")
+pub fn paint_label(dc: u64, rect: WinRect, font: u64, text: u64, color: u32, align: u32) {
+    provide { Drawing } {
+        let saved = paint_font(dc,font,color)
+        if saved == 0 { return }
+        let r = rect.clone()
+        let _ = Drawing.raw(dc,text,-1,mut r,paint_line | align)
+        let _ = Drawing.restore(dc,saved)
+    }
+}
+
+fn paint_text(dc: u64, rect: WinRect, font: u64, text: [u16], color: u32, align: u32) needs { Drawing } {
+    let saved = paint_font(dc,font,color)
+    if saved == 0 { return }
+    let r = rect.clone()
+    let _ = Drawing.text(dc,text,-1,mut r,paint_line | align)
+    let _ = Drawing.restore(dc,saved)
+}
+
+@export("lx_win_hover")
+pub fn hover_window(hwnd: u64, msg: u32, w: u64, l: u64, id: u64, data: u64) -> i64 {
+    provide { Drawing } {
+        if msg == 0x200 {
+            let request = MouseTracking { window: hwnd }
+            let _ = Drawing.track(mut request)
+        }
+        if msg == 0x200 || msg == 0x2a3 { let _ = Drawing.invalidate(hwnd,0,0) }
+        Drawing.subclass(hwnd,msg,w,l)
+    }
+}
+
+@export("lx_win_pin")
+pub fn pin_window(hwnd: u64, msg: u32, w: u64, l: u64, id: u64, callback: u64) -> i64 {
+    provide { Drawing } {
+        if msg == 2 {
+            let _ = Drawing.revoke(hwnd)
+            let _ = Drawing.remove(hwnd,callback,id)
+        }
+        Drawing.subclass(hwnd,msg,w,l)
+    }
+}
+
+fn paint_tabs(hwnd: u64, dc: u64) needs { Drawing } {
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let r = WinRect {}
+    if Drawing.client(hwnd,mut r) == 0 { return }
+    let _ = Drawing.fill(dc,r,style.bar)
+    let active = Drawing.send(hwnd,0x130b,0,0)
+    let count = Drawing.send(hwnd,0x1304,0,0)
+    if count <= 0 { return }
+    let dpi = style.dpi
+    let label = [0u16;300]
+    for i in 0..count.to_u64() {
+        let b = WinRect {}
+        if Drawing.tabRect(hwnd,0x130a,i,mut b) == 0 || b.right < 0 || b.left >= r.right { continue }
+        if Drawing.tabCaption(hwnd,i.to_i32(),mut label) == 0 { continue }
+        b.top = paint_px(1,dpi)
+        b.bottom = r.bottom+paint_px(6,dpi)
+        b.right -= paint_px(4,dpi)
+        let selected = i.to_i64() == active
+        if selected { rounded_box(dc,b,style.surface,paint_px(15,dpi)) }
+        b.bottom = r.bottom
+        let icon = WinRect { left: b.left+paint_px(8,dpi), right: b.left+paint_px(39,dpi), bottom: b.bottom }
+        paint_text(dc,icon,style.icon,[0xe8b7u16,0],if selected { style.accent } else { style.muted },1)
+        b.left += paint_px(43,dpi)
+        b.right -= paint_px(10,dpi)
+        paint_text(dc,b,if selected { style.heavy } else { style.face },label,if selected { style.ink } else { style.muted },0)
+    }
+}
+
+@export("lx_win_tabs")
+pub fn tabs_window(hwnd: u64, msg: u32, w: u64, l: u64, id: u64, data: u64) -> i64 {
+    provide { Drawing } {
+        if msg == 20 { return 1 }
+        if msg == 15 {
+            let paint = [0u64;9]
+            let dc = Drawing.begin(hwnd,mut paint)
+            if dc != 0 { paint_tabs(hwnd,dc) }
+            let _ = Drawing.end(hwnd,paint)
+            return 0
+        }
+        if msg == 0x318 { paint_tabs(hwnd,w); return 0 }
+        Drawing.subclass(hwnd,msg,w,l)
+    }
+}
+
+test "tab spacing follows Windows DPI rounding" {
+    assert paint_px(43,96) == 43
+    assert paint_px(43,144) == 65
+    assert paint_px(15,192) == 30
+}

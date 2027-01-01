@@ -1,0 +1,139 @@
+namespace veyndir
+
+// The registry key is the legacy FNV-1a value over UTF-16 code units.
+// Compute each half separately to keep the wrap at 64 bits explicit.
+fn tag_hash(dir: [u16]) -> u64 {
+    let high = 0xcbf29ce4u64
+    let low = 0x84222325u64
+    for ch in dir {
+        low = low ^ ch.to_u64()
+        let product = low*435
+        high = (high*435 + low*256 + (product >> 32)) & 0xffffffff
+        low = product & 0xffffffff
+    }
+    (high << 32) | low
+}
+
+@export("lx_tag_key")
+pub fn tag_key(dir: [u16], mut key: [u16]) {
+    if key.len() < 17 { return }
+    let h = tag_hash(dir)
+    for i in 0..16 {
+        let digit = (h & 15).to_u16()
+        key[15-i] = if digit < 10 { 48+digit } else { 55+digit }
+        h = h >> 4
+    }
+    key[16] = 0
+}
+
+// Entries store the offset of the color unit in the validated record.
+// The name follows it, with its own NUL. Compare exactly as wcscmp did.
+fn tag_compare(a: [u16], b: [u16]) -> i32 {
+    let i = 0u64
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } }
+        if a[i] == 0 { return 0 }
+        i += 1
+    }
+    if i < a.len() && a[i] != 0 { return 1 }
+    if i < b.len() && b[i] != 0 { return -1 }
+    0
+}
+
+fn tag_less(data: [u16], a: u32, b: u32) -> bool {
+    tag_compare(data[a.to_u64()+1..],data[b.to_u64()+1..]) < 0
+}
+
+fn tag_sift(data: [u16], mut order: [u32], root: u64, end: u64) {
+    let parent = root
+    while parent*2+1 < end {
+        let child = parent*2+1
+        if child+1 < end && tag_less(data,order[child],order[child+1]) { child += 1 }
+        if !tag_less(data,order[parent],order[child]) { break }
+        let tmp = order[parent]
+        order[parent] = order[child]
+        order[child] = tmp
+        parent = child
+    }
+}
+
+@export("lx_tag_index")
+pub fn tag_index(data: [u16], start: u64, mut order: [u32]) -> i32 {
+    let pos = start
+    for i in 0..order.len() {
+        if pos >= data.len() { return 0 }
+        order[i] = pos.to_u32()
+        pos += 1
+        while pos < data.len() && data[pos] != 0 { pos += 1 }
+        pos += 1
+    }
+    if pos != data.len() { return 0 }
+    let n = order.len()
+    let k = n/2
+    while k > 0 {
+        k -= 1
+        tag_sift(data,mut order,k,n)
+    }
+    while n > 1 {
+        n -= 1
+        let old = order[0]
+        order[0] = order[n]
+        order[n] = old
+        tag_sift(data,mut order,0,n)
+    }
+    // A duplicate key would make a later edit ambiguous.
+    for i in 1..order.len() {
+        if !tag_less(data,order[i-1],order[i]) { return 0 }
+    }
+    1
+}
+
+fn tag_position(data: [u16], order: [u32], name: [u16]) -> u64 {
+    let left = 0u64
+    let right = order.len()
+    while left < right {
+        let mid = left+(right-left)/2
+        let pos = order[mid].to_u64()
+        let cmp = tag_compare(data[pos+1..],name)
+        if cmp == 0 { return pos }
+        if cmp < 0 { left = mid+1 } else { right = mid }
+    }
+    0
+}
+
+@export("lx_tag_color")
+pub fn tag_color(data: [u16], order: [u32], name: [u16]) -> i32 {
+    let pos = tag_position(data,order,name)
+    if pos == 0 { return 0 }
+    data[pos].to_i32()
+}
+
+@export("lx_tag_filter")
+pub fn tag_filter(color: i32, q: [u16], localized: i32) -> i32 {
+    if color < 1 || color > 7 { return 0 }
+    if q.len() == 0 || (q.len() == 1 && q[0] == 42) || localized != 0 { return 1 }
+    if (color == 1 && ar_eq_ascii(q,b"red")) || (color == 2 && ar_eq_ascii(q,b"orange")) ||
+       (color == 3 && ar_eq_ascii(q,b"yellow")) || (color == 4 && ar_eq_ascii(q,b"green")) ||
+       (color == 5 && ar_eq_ascii(q,b"blue")) || (color == 6 && ar_eq_ascii(q,b"purple")) ||
+       (color == 7 && ar_eq_ascii(q,b"pink")) { return 1 }
+    0
+}
+
+test "tag keys preserve the legacy Unicode registry format" {
+    let key = [0u16;17]
+    tag_key([67u16,58,92,35430,39443,92,196],mut key)
+    assert tag_compare(key,[56u16,70,51,51,66,54,52,68,49,54,52,51,48,68,50,70]) == 0
+    assert key[16] == 0
+}
+
+test "tag index is case-sensitive and rejects ambiguous duplicates" {
+    let data = [67u16,0,3,97,0,7,65,66,0,1,65,0]
+    let order = [0u32;3]
+    assert tag_index(data,2,mut order) == 1
+    assert tag_color(data,order,[65u16]) == 1
+    assert tag_color(data,order,[65u16,66]) == 7
+    assert tag_color(data,order,[97u16]) == 3
+    assert tag_color(data,order,[98u16]) == 0
+    data[3] = 65
+    assert tag_index(data,2,mut order) == 0
+}

@@ -1,0 +1,111 @@
+namespace veyndir
+
+extern service TagStorage {
+    fn size(hive: u64, @ptr root: [u16], @ptr key: [u16], flags: u32, kind: u64, data: u64, mut bytes: u32) -> i32 = "RegGetValueW"
+    fn read(hive: u64, @ptr root: [u16], @ptr key: [u16], flags: u32, kind: u64, @ptr mut data: [u16], mut bytes: u32) -> i32 = "RegGetValueW"
+    fn save(hive: u64, @ptr root: [u16], @ptr key: [u16], kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetKeyValueW"
+    fn remove(hive: u64, @ptr root: [u16], @ptr key: [u16]) -> i32 = "RegDeleteKeyValueW"
+    fn selected(previous: i32, mut name: [u16]) -> i32 = "lx_tag_selected"
+}
+
+fn tag_units(code: i32, bytes: u32) -> i32 {
+    if code == 2 || code == 3 { return 0 }
+    if code != 0 || bytes < 2 || bytes > 1048576 || bytes%2 != 0 { return -1 }
+    (bytes/2).to_i32()
+}
+
+@export("lx_tag_size")
+pub fn tag_size(hive: u64, root: [u16], key: [u16]) -> i32 {
+    provide { TagStorage } {
+        let bytes = 0u32
+        let code = TagStorage.size(hive,root,key,8,0,0,mut bytes)
+        tag_units(code,bytes)
+    }
+}
+
+@export("lx_tag_read")
+pub fn tag_read(hive: u64, root: [u16], key: [u16], mut data: [u16], dir: [u16]) -> i32 {
+    if data.len() == 0 || data.len() > 524288 { return -1 }
+    provide { TagStorage } {
+        let bytes = (data.len()*2).to_u32()
+        if TagStorage.read(hive,root,key,8,0,mut data,mut bytes) != 0 { return -1 }
+        if bytes.to_u64() != data.len()*2 { return -1 }
+        tags_count(data,dir)
+    }
+}
+
+fn tag_remove(hive: u64, root: [u16], key: [u16]) -> i32 needs { TagStorage } {
+    let code = TagStorage.remove(hive,root,key)
+    if code == 0 || code == 2 || code == 3 { 1 } else { 0 }
+}
+
+// The writer owns a fresh snapshot under the application mutex. Changes
+// stay private until a single registry write. Recolors and removals can
+// reuse the same allocation. Additional names are collected separately.
+fn tag_edit(hive: u64, root: [u16], key: [u16], dir: [u16], mut data: [u16], order: [u32],
+            color: i32, selected: u32) -> i32 needs { TagStorage } {
+    if color == -1 { return tag_remove(hive,root,key) }
+    if color < 0 || color > 7 || selected == 0 || (color != 0 && selected > 4096) { return 0 }
+    let base = dir.len()+1
+    let size = if data.len() > 0 { data.len() } else { base }
+    let count = order.len()
+    let extra = Vec.new<u16>()
+    let name = [0u16;260]
+    let row = -1i32
+    for i in 0..selected {
+        let next = TagStorage.selected(row,mut name)
+        if next <= row { return 0 }
+        row = next
+        let n = path_length(name)
+        if n == 0 || n >= 260 { return 0 }
+        let pos = tag_position(data,order,name[..n])
+        if pos > 0 { data[pos] = color.to_u16() }
+        else if color > 0 {
+            if count >= 4096 { return 0 }
+            if extra.len() == 0 {
+                for k in 0..dir.len() { extra.push(dir[k]) }
+                extra.push(0)
+            }
+            if size-base+extra.len()+n+2 > 524288 { return 0 }
+            extra.push(color.to_u16())
+            for k in 0..n+1 { extra.push(name[k]) }
+            count += 1
+        }
+    }
+    if color == 0 {
+        let src = base
+        let dst = base
+        while src < data.len() {
+            let end = src+2+path_length(data[src+1..])
+            if data[src] != 0 {
+                for k in src..end { data[dst] = data[k]; dst += 1 }
+            }
+            src = end
+        }
+        size = dst
+    }
+    if extra.len() == 0 {
+        if size == base { return tag_remove(hive,root,key) }
+        return if TagStorage.save(hive,root,key,3,data,(size*2).to_u32()) == 0 { 1 } else { 0 }
+    }
+    // New entries already follow the directory. Copy the updated old
+    // entries once, after all recolors, without a second output vector.
+    if data.len() > base { for k in base..data.len() { extra.push(data[k]) } }
+    if TagStorage.save(hive,root,key,3,extra,(extra.len()*2).to_u32()) == 0 { 1 } else { 0 }
+}
+
+@export("lx_tag_edit")
+pub fn tag_commit(hive: u64, root: [u16], key: [u16], dir: [u16], mut data: [u16],
+                  order: [u32], color: i32, selected: u32) -> i32 {
+    provide { TagStorage } { tag_edit(hive,root,key,dir,mut data,order,color,selected) }
+}
+
+test "tag registry size distinguishes missing, denied, odd and excessive records" {
+    assert tag_units(2,0) == 0
+    assert tag_units(3,0) == 0
+    assert tag_units(5,2) == -1
+    assert tag_units(0,0) == -1
+    assert tag_units(0,3) == -1
+    assert tag_units(0,1048576) == 524288
+    assert tag_units(0,1048578) == -1
+}

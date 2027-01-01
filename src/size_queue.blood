@@ -15,25 +15,39 @@ fn size_window(mut first: i32, mut page: i32, width: i32, height: i32, origin: i
 }
 
 extern service SizeQueue {
-    fn ready(row: u64) -> i32 = "lx_size_ready"
+    fn origin(hwnd: u64, message: u32, word: u64, @ptr mut point: [i32]) -> i64 = "SendMessageW"
     fn submit(row: u64) -> i32 = "lx_size_submit"
-    fn reset(row: u64, index: i32) = "lx_size_reset"
 }
 
 // Prefer visible folders, then advance a single cursor over the directory.
 // A failed job marks its row unavailable and releases its worker slot.
 @export("lx_size_schedule")
 pub fn size_schedule(rows: [u64], view: [u64], mut next: i32, active: i32, pending: i32,
-                     top: i32, lines: i32, width: i32, height: i32, origin: i32, dx: i32, dy: i32) {
-    let first = top
-    let page = lines
-    size_window(mut first,mut page,width,height,origin,dx,dy)
+                     list: u64, gallery: i32) {
+    if available_jobs(active,pending) == 0 { return }
+    let first = 0i32
+    let page = 0i32
+    provide { Drawing, SizeQueue } {
+        if gallery != 0 {
+            let area = WinRect { right: -1 }
+            let point = [0i32;2]
+            let _ = Drawing.client(list,mut area)
+            let _ = SizeQueue.origin(list,0x1029,0,mut point)
+            let spacing = Drawing.send(list,0x1033,0,0)
+            size_window(mut first,mut page,area.right,area.bottom,point[1],
+                        (spacing & 65535).to_i32(),((spacing >> 16) & 65535).to_i32())
+        } else {
+            first = Drawing.send(list,0x1027,0,0).to_i32()
+            page = Drawing.send(list,0x1028,0,0).to_i32()+1
+            size_window(mut first,mut page,-1,0,0,0,0)
+        }
+    }
     let end = first.to_u64()+page.to_u64()
     let at = first.to_u64()
     let running = active
     let left = pending
     if next < 0 { next = 0 }
-    provide { SizeQueue } {
+    provide { std.Unsafe, SizeQueue } {
         while available_jobs(running,left) > 0 {
             let row = 0u64
             if at < end && at < view.len() {
@@ -44,7 +58,9 @@ pub fn size_schedule(rows: [u64], view: [u64], mut next: i32, active: i32, pendi
                 row = rows[next.to_u64()]
                 next += 1
             }
-            if SizeQueue.ready(row) == 0 { continue }
+            // Packed Row field at byte 24: state (3), mark (2), signed id (27).
+            let bits = std.ffi.Ptr.from_raw<u32>(row+24).read()
+            if (bits & 0x80000007) != 1 { continue }
             if SizeQueue.submit(row) != 0 { running += 1 }
             else { left -= 1 }
         }
@@ -54,17 +70,17 @@ pub fn size_schedule(rows: [u64], view: [u64], mut next: i32, active: i32, pendi
 @export("lx_size_refresh")
 pub fn size_refresh(rows: [u64]) -> i32 {
     let pending = 0i32
-    provide { SizeQueue } {
+    provide { std.Unsafe } {
         for i in 0..rows.len() {
-            let attr = 0u32
-            let state = 0i32
-            provide { ViewRows } {
-                let _ = ViewRows.info(rows[i],mut attr,mut state)
-            }
-            if (attr & 16) != 0 && state != 3 {
-                SizeQueue.reset(rows[i],i.to_i32())
-                pending += 1
-            }
+            let row = rows[i]
+            let attr = std.ffi.Ptr.from_raw<u32>(row+16).read()
+            if (attr & 16) == 0 { continue }
+            let flags = std.ffi.MutPtr.from_raw<u32>(row+24)
+            let bits = flags.read()
+            if (bits & 7) == 3 { continue }
+            flags.write((i.to_u32() << 5) | (bits & 24) | 1)
+            std.ffi.MutPtr.from_raw<u64>(row).write(0)
+            pending += 1
         }
     }
     pending

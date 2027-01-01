@@ -15,8 +15,7 @@ fn create_folder() needs { Ui } {
 }
 
 // Directory + NUL, then [color, non-empty leaf, NUL]. Verify the full
-// directory against hash collisions before C builds its borrowed name index.
-@export("lx_tags_count")
+// directory against hash collisions before indexing the names.
 pub fn tags_count(data: [u16], dir: [u16]) -> i32 {
     if data.len() <= dir.len() || data[dir.len()] != 0 { return -1 }
     for i in 0..dir.len() {

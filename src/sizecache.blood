@@ -16,16 +16,18 @@ fn size_elapsed(now: u64, then: u64, delay: u64) -> bool {
 
 // Apply the old h = h * 31 + code_unit hash modulo the 128-slot capacity
 // at each step. No overflow or conversion to UTF-8, even on long names.
-@export("lx_size_slot")
+fn size_hash_step(h: u32, ch: u16) -> u32 {
+    (h * 31 + ch.to_u32()) & 127
+}
+
 pub fn size_slot(name: [u16]) -> u32 {
     let h = 0u32
-    for ch in name { h = (h * 31 + ch.to_u32()) & 127 }
+    for ch in name { h = size_hash_step(h,ch) }
     h
 }
 
 // Return the least recently used group, breaking ties in directory order.
 // The caller supplies six timestamps and reclaims stale watches first.
-@export("lx_size_victim")
 pub fn size_victim(used: [u64]) -> u32 {
     let oldest = 0u64
     for i in 1..used.len() {
@@ -36,7 +38,6 @@ pub fn size_victim(used: [u64]) -> u32 {
 
 // Applies to both an unused group and an older estimate. Only the current
 // generation may be counted as exact, and only on a matching name.
-@export("lx_size_expired")
 pub fn size_expired(now: u64, stamp: u64) -> i32 {
     if size_elapsed(now, stamp, 600000) { 1 } else { 0 }
 }
@@ -44,7 +45,6 @@ pub fn size_expired(now: u64, stamp: u64) -> i32 {
 // mode: 0 = idle timer, 1 = revisit, 2 = forced revisit.
 // signal: 0 = quiet, 1 = signalled and rearmed, -1 = broken watch.
 // Result: -1 drops the watch, 0 retains it, 1 starts a fresh generation.
-@export("lx_size_update")
 pub fn size_update(mut clock: SizeClock, now: u64, signal: i32, mode: i32) -> i32 {
     if signal < 0 { return -1 }
     if mode == 0 {
@@ -67,11 +67,6 @@ pub fn size_update(mut clock: SizeClock, now: u64, signal: i32, mode: i32) -> i3
 
 // Pending includes already running jobs. A failed submission consumes one
 // pending row but leaves the slot free for the next eligible directory.
-@export("lx_size_budget")
-pub fn size_budget(active: i32, pending: i32) -> i32 {
-    available_jobs(active,pending)
-}
-
 fn available_jobs(active: i32, pending: i32) -> i32 {
     if active >= 2 || pending <= active { return 0 }
     if pending > 2 { 2 - active } else { pending - active }
@@ -121,9 +116,9 @@ test "size cache coalesces bursts with minimum rescan interval" {
 }
 
 test "size scheduler counts pending jobs only once" {
-    assert size_budget(0, 0) == 0
-    assert size_budget(0, 20) == 2
-    assert size_budget(1, 1) == 0
-    assert size_budget(1, 2) == 1
-    assert size_budget(2, 5) == 0
+    assert available_jobs(0, 0) == 0
+    assert available_jobs(0, 20) == 2
+    assert available_jobs(1, 1) == 0
+    assert available_jobs(1, 2) == 1
+    assert available_jobs(2, 5) == 0
 }

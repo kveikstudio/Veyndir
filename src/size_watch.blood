@@ -1,0 +1,164 @@
+namespace veyndir
+
+// Six UI-thread watches share a fixed slab of 128 entries per directory.
+// Strings are NUL-terminated UTF-16 copies owned by the cache.
+@derive(Copy)
+@repr(C)
+pub struct SizeGroup {
+    path: u64 = 0
+    watch: u64 = 0
+    born: u64 = 0
+    used: u64 = 0
+    changed: u64 = 0
+}
+
+@derive(Copy)
+@repr(C)
+pub struct SizeEntry {
+    name: u64 = 0
+    bytes: u64 = 0
+    epoch: u64 = 0
+}
+
+extern service SizeWatch {
+    fn wait(handle: u64, delay: u32) -> u32 = "WaitForSingleObject"
+    fn rearm(handle: u64) -> i32 = "FindNextChangeNotification"
+    fn close(handle: u64) -> i32 = "FindCloseChangeNotification"
+    fn now() -> u64 = "GetTickCount64"
+    fn duplicate(@ptr name: [u16]) -> u64 = "_wcsdup"
+    fn compare(stored: u64, @ptr name: [u16]) -> i32 = "wcscmp"
+    fn equalRaw(stored: u64, name: u64) -> i32 = "wcscmp"
+    fn release(address: u64) = "free"
+}
+
+fn size_forget(mut groups: [SizeGroup], mut entries: [SizeEntry], index: u64) needs { SizeWatch } {
+    let g = groups[index]
+    if g.watch != 0 { let _ = SizeWatch.close(g.watch) }
+    if g.path != 0 { SizeWatch.release(g.path) }
+    for k in index*128..index*128+128 {
+        if entries[k].name != 0 { SizeWatch.release(entries[k].name) }
+        entries[k] = SizeEntry {}
+    }
+    groups[index] = SizeGroup {}
+}
+
+fn size_signal(handle: u64) -> i32 needs { SizeWatch } {
+    let status = SizeWatch.wait(handle,0)
+    if status == 258 { return 0 }
+    if status == 0 && SizeWatch.rearm(handle) != 0 { return 1 }
+    -1
+}
+
+fn size_poll(mut groups: [SizeGroup], index: u64, now: u64, mode: i32) -> i32 needs { SizeWatch } {
+    let g = groups[index]
+    let clock = SizeClock { born: g.born, used: g.used, changed: g.changed }
+    let action = size_update(mut clock,now,size_signal(g.watch),mode)
+    groups[index].born = clock.born
+    groups[index].used = clock.used
+    groups[index].changed = clock.changed
+    action
+}
+
+// Return a one-based group number. Zero disables caching for this visit.
+@export("lx_size_visit")
+pub fn size_visit(mut groups: [SizeGroup], mut entries: [SizeEntry], path: [u16], force: i32) -> i32 {
+    if groups.len() != 6 || entries.len() != 768 || path.len() < 2 || path[path.len()-1] != 0 { return 0 }
+    provide { SizeWatch, Directory } {
+        let now = SizeWatch.now()
+        let used = [0u64;6]
+        for i in 0..6 {
+            if groups[i].path != 0 && size_expired(now,groups[i].used) != 0 {
+                size_forget(mut groups,mut entries,i)
+            }
+            used[i] = groups[i].used
+            if groups[i].path == 0 || SizeWatch.compare(groups[i].path,path) != 0 { continue }
+            let mode = if force != 0 { 2i32 } else { 1i32 }
+            if size_poll(mut groups,i,now,mode) >= 0 { return i.to_i32()+1 }
+            size_forget(mut groups,mut entries,i)
+            used[i] = 0
+        }
+        let watch = Directory.watch(path,1,31)
+        if watch == invalid_find { return 0 }
+        let copy = SizeWatch.duplicate(path)
+        if copy == 0 {
+            let _ = SizeWatch.close(watch)
+            return 0
+        }
+        let index = size_victim(used).to_u64()
+        if groups[index].path != 0 { size_forget(mut groups,mut entries,index) }
+        groups[index] = SizeGroup { path: copy, watch, born: now, used: now }
+        index.to_i32()+1
+    }
+}
+
+@export("lx_size_idle")
+pub fn size_idle(mut groups: [SizeGroup], mut entries: [SizeEntry], current: i32) -> i32 {
+    if current < 1 || current > 6 || groups.len() != 6 || entries.len() != 768 { return -1 }
+    provide { SizeWatch } {
+        let index = (current-1).to_u64()
+        let action = size_poll(mut groups,index,SizeWatch.now(),0)
+        if action < 0 { size_forget(mut groups,mut entries,index) }
+        action
+    }
+}
+
+@export("lx_size_lookup")
+pub fn size_lookup(entries: [SizeEntry], born: u64, name: [u16], exact: i32, mut value: u64) -> i32 {
+    if entries.len() != 128 || name.len() < 2 || name[name.len()-1] != 0 { return 0 }
+    let e = entries[size_slot(name[..name.len()-1]).to_u64()]
+    if e.name == 0 || (exact != 0 && e.epoch != born) { return 0 }
+    provide { SizeWatch } {
+        if SizeWatch.compare(e.name,name) != 0 { return 0 }
+        if exact == 0 && size_expired(SizeWatch.now(),e.epoch) != 0 { return 0 }
+        value = e.bytes
+        1
+    }
+}
+
+@export("lx_size_store")
+pub fn size_store(mut entries: [SizeEntry], born: u64, name: [u16], bytes: u64) {
+    if entries.len() != 128 || name.len() < 2 || name[name.len()-1] != 0 { return }
+    let index = size_slot(name[..name.len()-1]).to_u64()
+    let old = entries[index].name
+    provide { SizeWatch } {
+        if old == 0 || SizeWatch.compare(old,name) != 0 {
+            let copy = SizeWatch.duplicate(name)
+            if copy == 0 { return }
+            if old != 0 { SizeWatch.release(old) }
+            entries[index].name = copy
+        }
+        entries[index].bytes = bytes
+        entries[index].epoch = born
+    }
+}
+
+// The UI owns each variable-size Row. Only pending directory names are
+// hashed. Compare the full NUL-terminated name even on an exact epoch hit.
+@export("lx_size_restore")
+pub fn size_restore(entries: [SizeEntry], born: u64, rows: [u64]) -> i32 {
+    if entries.len() != 128 { return 0 }
+    let restored = 0i32
+    provide { std.Unsafe, SizeWatch } {
+        for row in rows {
+            let flags = std.ffi.MutPtr.from_raw<u32>(row+24)
+            let bits = flags.read()
+            if (bits & 7) != 1 { continue }
+            let name = std.ffi.Ptr.from_raw<u16>(row+28)
+            let hash = 0u32
+            let pos = 0u64
+            while pos < 260 {
+                let ch = name.read_at(pos)
+                if ch == 0 { break }
+                hash = size_hash_step(hash,ch)
+                pos += 1
+            }
+            if pos == 0 || pos == 260 { continue }
+            let entry = entries[hash.to_u64()]
+            if entry.epoch != born || entry.name == 0 || SizeWatch.equalRaw(entry.name,row+28) != 0 { continue }
+            std.ffi.MutPtr.from_raw<u64>(row).write(entry.bytes)
+            flags.write(bits & 0xfffffff8)
+            restored += 1
+        }
+    }
+    restored
+}

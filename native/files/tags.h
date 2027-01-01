@@ -3,80 +3,65 @@
 // record. No file handles, ADS writes, timestamps or cloud downloads.
 static int searchMode;
 static void rebuild(void);
-#define TAG_MAX 4096
-#define TAG_MAX_BYTES (1024*1024)
-static const WCHAR tagRoot[]=L"Software\\Veyndir\\Tags";
+static const WCHAR *tagRoot=L"Software\\Veyndir\\Tags";
 static const COLORREF tagColors[]={
     0,RGB(227,68,79),RGB(239,126,37),RGB(236,179,17),RGB(37,172,111),
     RGB(43,137,231),RGB(154,95,223),RGB(221,87,164)
 };
-typedef struct { const WCHAR *name; int color; } TagEntry;
-static struct { WCHAR *data; TagEntry *items; int count,loaded; } tagCache;
+// The index borrows offsets in the original UTF-16 record. Allocate both
+// buffers on first use and keep ownership on the UI thread.
+static struct { WCHAR *data; UINT *order; int units,count,loaded; } tagCache;
+extern void lx_tag_key(const WCHAR *,size_t,WCHAR *,size_t);
+extern int lx_tag_size(HKEY,const WCHAR *,size_t,const WCHAR *,size_t);
+extern int lx_tag_read(HKEY,const WCHAR *,size_t,const WCHAR *,size_t,WCHAR *,size_t,const WCHAR *,size_t);
+extern int lx_tag_index(const WCHAR *,size_t,U,UINT *,size_t);
+extern int lx_tag_color(const WCHAR *,size_t,const UINT *,size_t,const WCHAR *,size_t);
+extern int lx_tag_edit(HKEY,const WCHAR *,size_t,const WCHAR *,size_t,const WCHAR *,size_t,
+                       WCHAR *,size_t,const UINT *,size_t,int,UINT);
+extern int lx_tag_filter(int,const WCHAR *,size_t,int);
 static void tagsReset(void)
 {
-    free(tagCache.items);
+    free(tagCache.order);
     free(tagCache.data);
     ZeroMemory(&tagCache,sizeof tagCache);
 }
-static int tagsOrder(const void *a,const void *b)
-{
-    return wcscmp(((const TagEntry*)a)->name,((const TagEntry*)b)->name);
-}
-// Index by directory hash. Always validate the original directory before use.
-static void tagsKey(WCHAR *key)
-{
-    U h=14695981039346656037ULL;
-    for(const WCHAR *s=cwd;*s;s++) h=(h^*s)*1099511628211ULL;
-    StringCchPrintfW(key,32,L"%016llX",h);
-}
-extern int lx_tags_count(const WCHAR *,size_t,const WCHAR *,size_t);
 static int tagsLoad(void)
 {
     if(tagCache.loaded)return tagCache.loaded>0;
     tagCache.loaded=-1;
-    WCHAR key[32];tagsKey(key);
-    DWORD bytes=0;
-    LONG err=RegGetValueW(HKEY_CURRENT_USER,tagRoot,key,RRF_RT_REG_BINARY,NULL,NULL,&bytes);
-    if(err==ERROR_FILE_NOT_FOUND || err==ERROR_PATH_NOT_FOUND){tagCache.loaded=1;return 1;}
-    if(err || bytes>TAG_MAX_BYTES || bytes<2 || bytes%2)return 0;
-    WCHAR *data=malloc(bytes);
-    if(!data)return 0;
-    err=RegGetValueW(HKEY_CURRENT_USER,tagRoot,key,RRF_RT_REG_BINARY,NULL,data,&bytes);
-    if(err || bytes%2){free(data);return 0;}
-    size_t units=wcslen(cwd);
-    int n=lx_tags_count(data,bytes/2,cwd,units);
-    if(n<0){free(data);return 0;}
-    WCHAR *first=data+units+1,*end=data+bytes/2;
-    TagEntry *entries=calloc(n?n:1,sizeof *entries);
-    if(!entries){free(data);return 0;}
-    int i=0;
-    for(WCHAR *p=first;p<end;p+=wcslen(p)+1)entries[i++]=(TagEntry){p+1,*p};
-    qsort(entries,n,sizeof *entries,tagsOrder);
-    tagCache.data=data;
-    tagCache.items=entries;
-    tagCache.count=n;
+    WCHAR key[17];
+    size_t dir=wcslen(cwd),root=wcslen(tagRoot)+1;
+    lx_tag_key(cwd,dir,key,ARRAYSIZE(key));
+    int units=lx_tag_size(HKEY_CURRENT_USER,tagRoot,root,key,ARRAYSIZE(key));
+    if(units<0)return 0;
+    if(units){
+        WCHAR *data=malloc((size_t)units*sizeof *data);
+        if(!data)return 0;
+        int n=lx_tag_read(HKEY_CURRENT_USER,tagRoot,root,key,ARRAYSIZE(key),data,units,cwd,dir);
+        if(n<0){free(data);return 0;}
+        UINT *order=n?malloc((size_t)n*sizeof *order):NULL;
+        if(n && (!order || !lx_tag_index(data,units,dir+1,order,n))){
+            free(data);free(order);return 0;
+        }
+        tagCache.data=data;
+        tagCache.units=units;
+        tagCache.order=order;
+        tagCache.count=n;
+    }
     tagCache.loaded=1;
     return 1;
 }
-static TagEntry *tagsFind(const WCHAR *name)
-{
-    if(!tagCache.count)return NULL;
-    TagEntry probe={name,0};
-    return bsearch(&probe,tagCache.items,tagCache.count,sizeof probe,tagsOrder);
-}
 static int tagsColor(Row *r)
 {
-    if(searchMode || !tagsLoad())return 0;
-    TagEntry *t=tagsFind(r->name);
-    return t?t->color:0;
+    if(searchMode || !tagsLoad() || !tagCache.count)return 0;
+    return lx_tag_color(tagCache.data,tagCache.units,tagCache.order,tagCache.count,r->name,wcslen(r->name));
 }
 static int tagsQuery(const WCHAR *s){return !_wcsnicmp(s,L"tag:",4);}
 static int tagsMatches(Row *r)
 {
-    static const WCHAR *const aliases[]={L"",L"red",L"orange",L"yellow",L"green",L"blue",L"purple",L"pink"};
     int c=tagsColor(r);
     const WCHAR *q=query+4;
-    return c && (!*q || !wcscmp(q,L"*") || !lstrcmpiW(q,UI(660+c)) || !lstrcmpiW(q,aliases[c]));
+    return c && lx_tag_filter(c,q,wcslen(q),!lstrcmpiW(q,UI(660+c)));
 }
 static void tagsBadge(HDC dc,int color,int x,int y,int radius)
 {
@@ -104,56 +89,21 @@ static void tagsTile(HDC dc,int i,RECT tile)
 }
 // Re-read under a writer lock. Each edit replaces one value or leaves the
 // existing value untouched if allocation fails or the size cap is exceeded.
+int lx_tag_selected(int previous,WCHAR *name,size_t capacity)
+{
+    int i=ListView_GetNextItem(list,previous,LVNI_SELECTED);
+    if(i<0 || i>=visible || FAILED(StringCchCopyW(name,capacity,view[i]->name)))return -1;
+    return i;
+}
 static int tagsWrite(int color)
 {
     tagsReset();
     if(!tagsLoad())return 0;
-    if(color<0){
-        WCHAR key[32];tagsKey(key);
-        LONG result=RegDeleteKeyValueW(HKEY_CURRENT_USER,tagRoot,key);
-        return !result || result==ERROR_FILE_NOT_FOUND || result==ERROR_PATH_NOT_FOUND;
-    }
-    UINT n=ListView_GetSelectedCount(list);
-    if(!n || (color && n>TAG_MAX))return 0;
-    int total=tagCache.count;
-    if(color){
-        TagEntry *arr=realloc(tagCache.items,(total+n)*sizeof *arr);
-        if(!arr)return 0;
-        tagCache.items=arr;
-    }
-    for(int i=selected();i>=0;i=ListView_GetNextItem(list,i,LVNI_SELECTED)){
-        if(i>=visible)return 0;
-        const WCHAR *name=view[i]->name;
-        TagEntry *t=tagsFind(name);
-        if(t)t->color=color;
-        else if(color){
-            if(total>=TAG_MAX || total>=tagCache.count+(int)n)return 0;
-            tagCache.items[total++]=(TagEntry){name,color};
-        }
-    }
-    size_t dirChars=wcslen(cwd)+1,chars=dirChars;
-    for(int i=0;i<total;i++)if(tagCache.items[i].color)
-        chars+=wcslen(tagCache.items[i].name)+2;
-    if(chars*sizeof(WCHAR)>TAG_MAX_BYTES)return 0;
-    WCHAR key[32];tagsKey(key);
-    if(chars==dirChars){
-        LONG code=RegDeleteKeyValueW(HKEY_CURRENT_USER,tagRoot,key);
-        return !code || code==ERROR_FILE_NOT_FOUND || code==ERROR_PATH_NOT_FOUND;
-    }
-    WCHAR *data=malloc(chars*sizeof *data);
-    if(!data)return 0;
-    memcpy(data,cwd,dirChars*sizeof *data);
-    WCHAR *p=data+dirChars;
-    for(int i=0;i<total;i++){
-        TagEntry t=tagCache.items[i];
-        if(!t.color)continue;
-        *p++=(WCHAR)t.color;
-        size_t len=wcslen(t.name)+1;
-        memcpy(p,t.name,len*sizeof *p);p+=len;
-    }
-    LONG code=RegSetKeyValueW(HKEY_CURRENT_USER,tagRoot,key,REG_BINARY,data,(DWORD)(chars*sizeof *data));
-    free(data);
-    return !code;
+    WCHAR key[17];
+    size_t dir=wcslen(cwd);
+    lx_tag_key(cwd,dir,key,ARRAYSIZE(key));
+    return lx_tag_edit(HKEY_CURRENT_USER,tagRoot,wcslen(tagRoot)+1,key,ARRAYSIZE(key),cwd,dir,
+                       tagCache.data,tagCache.units,tagCache.order,tagCache.count,color,ListView_GetSelectedCount(list));
 }
 static void tagsAction(int code)
 {

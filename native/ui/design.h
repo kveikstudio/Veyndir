@@ -16,23 +16,28 @@ static void initDesign(void)
     brand = CreateFontW(-px(22), 0, 0, 0, 650, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     mini = CreateFontW(-px(12), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 }
+typedef struct {
+    HBRUSH background,bar;
+    HFONT face,heavy,icon;
+    COLORREF ink,muted,accent,surface,panel;
+    int dpi;
+} PaintStyle;
+_Static_assert(sizeof(PaintStyle)==64 && sizeof(PAINTSTRUCT)==72 && sizeof(TRACKMOUSEEVENT)==24 &&
+               sizeof(RECT)==16 && TCM_GETITEMRECT==0x130a && TCM_GETCURSEL==0x130b &&
+               TCM_GETITEMCOUNT==0x1304, "Blood painting ABI");
+void lx_paint_style(PaintStyle *out)
+{
+    *out=(PaintStyle){white,pale,font,bold,glyph,ink,muted,teal,surface,panelColor,dpi};
+}
+extern void lx_paint_box(HDC,const RECT *,COLORREF,int);
+extern void lx_paint_label(HDC,const RECT *,HFONT,const WCHAR *,COLORREF,UINT);
 static void box(HDC dc, RECT r, COLORREF color, int corner)
 {
-    int state = SaveDC(dc);
-    SelectObject(dc, GetStockObject(NULL_PEN));
-    SelectObject(dc, GetStockObject(DC_BRUSH));
-    SetDCBrushColor(dc, color);
-    RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + 1, px(corner), px(corner));
-    RestoreDC(dc, state);
+    lx_paint_box(dc,&r,color,px(corner));
 }
 static void textAt(HDC dc, RECT r, HFONT face, const WCHAR *s, COLORREF c, UINT align)
 {
-    int state = SaveDC(dc);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, c);
-    SelectObject(dc, face);
-    DrawTextW(dc, s, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | align);
-    RestoreDC(dc, state);
+    lx_paint_label(dc,&r,face,s,c,align);
 }
 static void sym(HDC dc, RECT r, WCHAR c, COLORREF col)
 {
@@ -314,63 +319,21 @@ static LRESULT detailNotify(NMHDR *nm)
     }
     return CDRF_DODEFAULT;
 }
-static LRESULT CALLBACK hoverProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data)
+extern LRESULT CALLBACK lx_win_hover(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+extern LRESULT CALLBACK lx_win_tabs(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+int lx_tab_caption(HWND h,int index,WCHAR *label,size_t capacity)
 {
-    if (m == WM_MOUSEMOVE)
-    {
-        TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
-        TrackMouseEvent(&t);
-        InvalidateRect(h, NULL, FALSE);
-    }
-    if (m == WM_MOUSELEAVE)
-        InvalidateRect(h, NULL, FALSE);
-    return DefSubclassProc(h, m, w, l);
-}
-static LRESULT CALLBACK tabsProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data)
-{
-    if (m == WM_ERASEBKGND)
-        return 1;
-    if (m != WM_PAINT && m != WM_PRINTCLIENT)
-        return DefSubclassProc(h, m, w, l);
-    PAINTSTRUCT ps;
-    HDC dc = m == WM_PAINT ? BeginPaint(h, &ps) : (HDC)w;
-    RECT r;
-    GetClientRect(h, &r);
-    FillRect(dc, &r, pale);
-    int active = TabCtrl_GetCurSel(h);
-    for (int i = 0; i < TabCtrl_GetItemCount(h); i++)
-    {
-        RECT b;
-        TabCtrl_GetItemRect(h, i, &b);
-        if (b.right < 0 || b.left >= r.right)
-            continue;
-        WCHAR label[300];
-        TCITEMW item = {.mask = TCIF_TEXT, .pszText = label, .cchTextMax = 300};
-        if (!TabCtrl_GetItem(h, i, &item))
-            continue;
-        b.top = px(1);
-        b.bottom = r.bottom + px(6);
-        b.right -= px(4);
-        if (i == active)
-            box(dc, b, surface, 15);
-        b.bottom = r.bottom;
-        sym(dc, (RECT){b.left + px(8), 0, b.left + px(39), b.bottom}, 0xe8b7, i == active ? teal : muted);
-        b.left += px(43);
-        b.right -= px(10);
-        textAt(dc, b, i == active ? bold : font, label, i == active ? ink : muted, 0);
-    }
-    if (m == WM_PAINT)
-        EndPaint(h, &ps);
-    return 0;
+    TCITEMW item={.mask=TCIF_TEXT,.pszText=label,.cchTextMax=(int)capacity};
+    return TabCtrl_GetItem(h,index,&item);
 }
 static void setupDesign(Bounds bar)
 {
     pathBar = CreateWindowW(L"BUTTON", UI(128), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, bar.x,bar.y,bar.w,bar.h, win, (HMENU)120,
                             GetModuleHandleW(NULL), NULL);
-    SetWindowSubclass(tabs, tabsProc, 1, 0);
+    SetWindowSubclass(tabs, lx_win_tabs, 1, 0);
     TabCtrl_SetItemSize(tabs, px(174), px(38));
     for (int i = 0; i < 18; i++)
-        SetWindowSubclass(buttons[i], hoverProc, 1, 0);
+        SetWindowSubclass(buttons[i], lx_win_hover, 1, 0);
     pathSync();
 }
 // Called before dispatching the first toolbar mouse move so the tooltip

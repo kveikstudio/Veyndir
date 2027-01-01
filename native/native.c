@@ -187,7 +187,6 @@ static void discard(Job *j)
 }
 _Static_assert(FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY==4 && FIND_FIRST_EX_LARGE_FETCH==2,"Blood directory flags");
 static volatile LONG generation;
-static SRWLOCK lock = SRWLOCK_INIT;
 static int nextRow, dirty;
 extern U lx_measure(Job *,WCHAR *,size_t,int,int,const WCHAR *,size_t,U);
 static U measureJob(Job *j)

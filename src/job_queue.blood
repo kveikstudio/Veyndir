@@ -1,0 +1,120 @@
+namespace veyndir
+
+// WorkerPool begins with a Windows x64 SRW lock and condition variable.
+// Access the payload only under that lock. Never retain a snapshot across
+// SleepConditionVariableSRW, which temporarily releases the lock.
+@derive(Copy)
+@repr(C)
+struct JobQueue {
+    first: u64 = 0
+    second: u64 = 0
+    workers: i32 = 0
+    waiting: i32 = 0
+}
+
+extern service JobSystem {
+    fn ticks() -> u64 = "GetTickCount64"
+    fn lock(addr: u64) = "AcquireSRWLockExclusive"
+    fn unlock(addr: u64) = "ReleaseSRWLockExclusive"
+    fn sleep(ready: u64, lock: u64, ms: u32, mode: u32) -> i32 = "SleepConditionVariableSRW"
+    fn wake(ready: u64) = "WakeConditionVariable"
+    fn create(attrs: u64, stack: u64, proc: u64, ctx: u64, flags: u32, id: u64) -> u64 = "CreateThread"
+    fn close(thread: u64) -> i32 = "CloseHandle"
+    fn current() -> u64 = "GetCurrentThread"
+    fn priority(thread: u64, value: i32) -> i32 = "SetThreadPriority"
+    fn metadata() = "lx_job_metadata"
+    fn run(job: u64) -> i32 = "lx_job_run"
+    fn discard(job: u64) = "lx_job_discard"
+}
+
+fn queue_pop(mut q: JobQueue) -> u64 {
+    let job = q.first
+    q.first = q.second
+    q.second = 0
+    q.waiting -= 1
+    job
+}
+
+fn queue_take(base: u64) -> u64 needs { std.Unsafe, JobSystem } {
+    let ptr = std.ffi.MutPtr.from_raw<JobQueue>(base+16)
+    JobSystem.lock(base)
+    let q = ptr.read()
+    // Spurious wakes must not restart the five-second idle interval.
+    let remaining = 5000u32
+    let start = if q.waiting == 0 { JobSystem.ticks() } else { 0u64 }
+    while q.waiting == 0 {
+        let woke = JobSystem.sleep(base+8,base,remaining,0)
+        q = ptr.read()
+        if q.waiting > 0 { break }
+        let elapsed = JobSystem.ticks()-start
+        if woke == 0 || elapsed >= 5000 {
+            q.workers -= 1
+            ptr.write(q)
+            JobSystem.unlock(base)
+            return 0
+        }
+        remaining = 5000-elapsed.to_u32()
+    }
+    let job = queue_pop(mut q)
+    ptr.write(q)
+    JobSystem.unlock(base)
+    job
+}
+
+@export("lx_job_worker")
+pub fn job_worker(base: u64) -> u32 {
+    provide { std.Unsafe, JobSystem } {
+        JobSystem.metadata()
+        let _ = JobSystem.priority(JobSystem.current(),0x10000)
+        while true {
+            let job = queue_take(base)
+            if job == 0 { break }
+            if JobSystem.run(job) == 0 { JobSystem.discard(job) }
+        }
+        0
+    }
+}
+
+@export("lx_job_reset")
+pub fn job_reset(base: u64) {
+    provide { std.Unsafe, JobSystem } {
+        let ptr = std.ffi.MutPtr.from_raw<JobQueue>(base+16)
+        JobSystem.lock(base)
+        let q = ptr.read()
+        while q.waiting > 0 { JobSystem.discard(queue_pop(mut q)) }
+        ptr.write(q)
+        JobSystem.unlock(base)
+    }
+}
+
+@export("lx_job_submit")
+pub fn job_submit(base: u64, proc: u64, job: u64, active: i32) -> i32 {
+    provide { std.Unsafe, JobSystem } {
+        let ptr = std.ffi.MutPtr.from_raw<JobQueue>(base+16)
+        JobSystem.lock(base)
+        let q = ptr.read()
+        if q.workers <= active && q.workers < 2 {
+            let thread = JobSystem.create(0,0,proc,base,0,0)
+            if thread != 0 {
+                let _ = JobSystem.close(thread)
+                q.workers += 1
+            }
+        }
+        let accept = q.workers > 0 && q.waiting < 2
+        if accept {
+            if q.waiting == 0 { q.first = job } else { q.second = job }
+            q.waiting += 1
+        }
+        ptr.write(q)
+        if accept { JobSystem.wake(base+8) }
+        JobSystem.unlock(base)
+        if accept { 1 } else { 0 }
+    }
+}
+
+test "folder queue preserves order and clears borrowed pointers" {
+    let q = JobQueue { first: 12, second: 34, waiting: 2, workers: 1 }
+    assert queue_pop(mut q) == 12 && q.waiting == 1
+    assert queue_pop(mut q) == 34 && q.waiting == 0
+    assert q.workers == 1 && q.first == 0 && q.second == 0
+}

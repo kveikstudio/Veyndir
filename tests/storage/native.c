@@ -350,6 +350,66 @@ static int identityTest(void)
     return 0;
 }
 
+static int tagsTest(HWND control,Row **items)
+{
+    WCHAR temp[128],key[17],labels[256];
+    fmt(temp,L"Software\\VeyndirTest-%lu-%llu",GetCurrentProcessId(),GetTickCount64());
+    HKEY registry=NULL;
+    DWORD created=0;
+    MUST(RegCreateKeyExW(HKEY_CURRENT_USER,temp,0,NULL,REG_OPTION_VOLATILE,KEY_ALL_ACCESS,NULL,
+                         &registry,&created)==ERROR_SUCCESS && created==REG_CREATED_NEW_KEY);
+    const WCHAR *savedRoot=tagRoot;
+    HWND savedList=list;
+    Row **savedView=view;
+    int savedVisible=visible;
+    tagRoot=temp;list=control;view=items;visible=2;
+    U hash=14695981039346656037ULL;
+    for(const WCHAR *p=cwd;*p;p++)hash=(hash^*p)*1099511628211ULL;
+    fmt(key,L"%016llX",hash);
+    MUST(tagsWrite(3));
+    tagsReset();
+    MUST(tagsColor(items[0])==3 && tagsColor(items[1])==3 && tagCache.count==2);
+    cp(query,L"tag:YeLLoW");
+    MUST(tagsMatches(items[1]));
+    cp(query,L"tag:*");
+    MUST(tagsMatches(items[0]));
+    *query=0;
+    ListView_SetItemState(control,1,0,LVIS_SELECTED);
+    MUST(tagsWrite(5));
+    tagsReset();
+    MUST(tagsColor(items[0])==5 && tagsColor(items[1])==3);
+    MUST(tagsWrite(0));
+    tagsReset();
+    MUST(!tagsColor(items[0]) && tagsColor(items[1])==3 && tagCache.count==1);
+    MUST(tagsWrite(7));
+    tagsReset();
+    MUST(tagsColor(items[0])==7 && tagsColor(items[1])==3);
+    DWORD bytes=sizeof labels,kind=0;
+    MUST(RegQueryValueExW(registry,key,NULL,&kind,(BYTE *)labels,&bytes)==0 && kind==REG_BINARY);
+    MUST(!wcscmp(labels,cwd));
+    WCHAR *first=labels+wcslen(labels)+1;
+    MUST(*first==7 && !wcscmp(first+1,items[0]->name));
+    MUST(tagsWrite(-1));
+    tagsReset();
+    MUST(!tagsColor(items[0]) && !tagCache.count);
+    MUST(RegQueryValueExW(registry,key,NULL,NULL,NULL,NULL)==ERROR_FILE_NOT_FOUND);
+    // Simulate a key collision. Neither editing nor clearing may replace it.
+    WCHAR other[]={L'X',0,1,L'x',0};
+    MUST(RegSetValueExW(registry,key,0,REG_BINARY,(BYTE *)other,sizeof other)==0);
+    MUST(!tagsWrite(1) && !tagsWrite(-1));
+    bytes=sizeof labels;
+    MUST(RegQueryValueExW(registry,key,NULL,NULL,(BYTE *)labels,&bytes)==0 &&
+         bytes==sizeof other && !memcmp(labels,other,bytes));
+    MUST(RegSetValueExW(registry,key,0,REG_BINARY,(BYTE *)other,3)==0 && !tagsWrite(2));
+    tagsReset();
+    tagRoot=savedRoot;list=savedList;view=savedView;visible=savedVisible;
+    RegCloseKey(registry);
+    MUST(RegDeleteKeyW(HKEY_CURRENT_USER,temp)==ERROR_SUCCESS);
+    ListView_SetItemState(control,-1,LVIS_SELECTED,LVIS_SELECTED);
+    puts("PASS isolated registry color tags, legacy key, Unicode records, edits, filters, removal and malformed data");
+    return 0;
+}
+
 static int transferTest(void)
 {
     MUST(SUCCEEDED(OleInitialize(NULL)));
@@ -408,6 +468,7 @@ static int transferTest(void)
     wcscpy(items[1]->name,other);
     ListView_SetItemCount(control,2);
     ListView_SetItemState(control,-1,LVIS_SELECTED,LVIS_SELECTED);
+    MUST(!tagsTest(control,items));
     FileBatch source={.source=cwd,.list=control,.rows=items,.visible=2};
     WCHAR buffer[1024],expected[1024];
     fmt(expected,L"%s\r\n%s",original,renamed);
@@ -781,9 +842,103 @@ static int textTest(void)
     return 0;
 }
 
+static int workerTest(void)
+{
+    HWND saved=win;
+    win=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,NULL,NULL,NULL);
+    MUST(win);
+    // Navigate repeatedly with two submitted jobs. Results already posted
+    // before cancellation may arrive, but only the last pair can count.
+    for(int round=0;round<40;round++){
+        LONG gen=resetJobs();
+        for(int i=0;i<2;i++){
+            Job *j=calloc(1,sizeof *j);
+            MUST(j && GetFullPathNameW(L"totals",N,j->path,NULL));
+            j->generation=gen;
+            j->id=i;
+            MUST(submitJob(j));
+        }
+    }
+    U until=GetTickCount64()+10000;
+    int seen=0;
+    while(GetTickCount64()<until){
+        MSG msg;
+        while(PeekMessageW(&msg,win,DONE,DONE,PM_REMOVE)){
+            Job *j=(Job *)msg.lParam;
+            if(!lx_stale(j)){
+                MUST(j->total==6 && !j->partial && (j->id==0 || j->id==1));
+                MUST(!(seen & (1<<j->id)));
+                seen|=1<<j->id;
+                active--;
+            }
+            discard(j);
+        }
+        AcquireSRWLockExclusive(&pool.lock);
+        int remaining=pool.workers,queued=pool.waiting;
+        ReleaseSRWLockExclusive(&pool.lock);
+        MUST(remaining>=0 && remaining<=2 && queued>=0 && queued<=2);
+        if(!remaining && !queued && !active) break;
+        Sleep(10);
+    }
+    if(seen!=3 || active || GetTickCount64()>=until) fprintf(stderr,"seen=%d active=%d workers=%d waiting=%d first=%p second=%p\n",seen,active,pool.workers,pool.waiting,pool.first,pool.second);
+    MUST(seen==3 && !active && GetTickCount64()<until);
+    MUST(DestroyWindow(win));
+    win=saved;
+    puts("PASS two real workers, 40 generations, stale results and idle shutdown");
+    return 0;
+}
+
+static int sizeWatchTest(void)
+{
+    WCHAR path[N];
+    Row fileRow={.bytes=77}, skip={.bytes=5,.attr=DIR,.state=3},
+        folder={.bytes=42,.attr=DIR,.state=2,.marked=3,.rowId=-1};
+    Row *sample[]={&fileRow,&skip,&folder};
+    MUST(lx_size_refresh(sample,3)==1);
+    MUST(folder.rowId==2 && folder.marked==3 && folder.state==1 && folder.bytes==0);
+    MUST(fileRow.bytes==77 && !fileRow.state && skip.bytes==5 && skip.state==3);
+    MUST(CreateDirectoryW(L"watch",NULL) && GetFullPathNameW(L"watch",N,path,NULL));
+    MUST(CreateDirectoryW(L"watch\\AB",NULL));
+    currentGroup=lx_size_visit(SIZE_CACHE,path,wcslen(path)+1,0);
+    MUST(currentGroup==1);
+    U value=0;
+    lx_size_store(SIZE_SLOTS,L"AB",3,123);
+    MUST(lx_size_lookup(SIZE_SLOTS,L"AB",3,1,&value) && value==123);
+    Row *hit=calloc(1,sizeof(Row)+6);
+    MUST(hit);
+    hit->state=1; hit->marked=2; hit->rowId=7;
+    wcscpy(hit->name,L"AB");
+    MUST(lx_size_restore(SIZE_SLOTS,&hit,1)==1 && hit->bytes==123 && !hit->state);
+    MUST(hit->marked==2 && hit->rowId==7 && !lx_size_restore(SIZE_SLOTS,&hit,1));
+    free(hit);
+    MUST(!lx_size_lookup(SIZE_SLOTS,L"\u00c1" L"B",3,0,&value));
+    lx_size_store(SIZE_SLOTS,L"\u00c1" L"B",3,456);
+    MUST(!lx_size_lookup(SIZE_SLOTS,L"AB",3,1,&value));
+    lx_size_store(SIZE_SLOTS,L"AB",3,789);
+    MUST(lx_size_visit(SIZE_CACHE,path,wcslen(path)+1,0)==1);
+    MUST(lx_size_lookup(SIZE_SLOTS,L"AB",3,1,&value) && value==789);
+    HANDLE file=CreateFileW(L"watch\\AB\\change",GENERIC_WRITE,0,NULL,CREATE_NEW,0,NULL);
+    MUST(file!=INVALID_HANDLE_VALUE && CloseHandle(file));
+    MUST(WaitForSingleObject(groups[0].watch,3000)==WAIT_OBJECT_0);
+    MUST(lx_size_visit(SIZE_CACHE,path,wcslen(path)+1,0)==1);
+    MUST(!lx_size_lookup(SIZE_SLOTS,L"AB",3,1,&value));
+    MUST(lx_size_lookup(SIZE_SLOTS,L"AB",3,0,&value) && value==789);
+    lx_size_store(SIZE_SLOTS,L"AB",3,0);
+    MUST(lx_size_lookup(SIZE_SLOTS,L"AB",3,1,&value) && !value);
+    MUST(lx_size_visit(SIZE_CACHE,path,wcslen(path)+1,1)==1);
+    MUST(!lx_size_lookup(SIZE_SLOTS,L"AB",3,1,&value));
+    MUST(FindCloseChangeNotification(groups[0].watch));
+    groups[0].watch=NULL;
+    MUST(lx_size_idle(SIZE_CACHE,1)==-1 && !groups[0].path);
+    for(int i=0;i<128;i++) MUST(!sizeEntries[i].name);
+    currentGroup=0;
+    puts("PASS size cache collision, nested change, estimate, zero, force and broken watcher");
+    return 0;
+}
+
 int lx_start(void)
 {
-    if(textTest() || officeTest() || videoTest() || treeTest() || measureTest() || quickListTest() || directoryTest() || storageTest() || archiveTest() || transferTest()) ExitProcess(1);
+    if(sizeWatchTest() || textTest() || officeTest() || videoTest() || treeTest() || measureTest() || workerTest() || quickListTest() || directoryTest() || storageTest() || archiveTest() || transferTest()) ExitProcess(1);
     HANDLE ok=CreateFileW(L"checks.passed",GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     if(ok==INVALID_HANDLE_VALUE) ExitProcess(2);
     CloseHandle(ok);

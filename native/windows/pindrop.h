@@ -168,19 +168,11 @@ static HRESULT STDMETHODCALLTYPE pinDrop(IDropTarget *p, IDataObject *data, DWOR
     SetWindowTextW(status, text);
     return S_OK;
 }
-static LRESULT CALLBACK pinLifecycle(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data)
-{
-    if (m == WM_DESTROY)
-    {
-        RevokeDragDrop(h);
-        RemoveWindowSubclass(h, pinLifecycle, id);
-    }
-    return DefSubclassProc(h, m, w, l);
-}
+extern LRESULT CALLBACK lx_win_pin(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 static void registerPinDrop(void)
 {
     static IDropTargetVtbl methods = {pinQuery, pinAddRef, pinRelease, pinEnter, pinOver, pinLeave, pinDrop};
     static PinTarget target = {{&methods}, 1, FALSE};
     if (SUCCEEDED(RegisterDragDrop(side, &target.iface)))
-        SetWindowSubclass(side, pinLifecycle, 1, 0);
+        SetWindowSubclass(side, lx_win_pin, 1, (DWORD_PTR)lx_win_pin);
 }
