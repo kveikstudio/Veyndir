@@ -15,7 +15,6 @@ extern service Dialog {
     fn alive(hwnd: u64) -> i32 = "IsWindow"
     fn visible(hwnd: u64) -> i32 = "IsWindowVisible"
     fn child(parent: u64, hwnd: u64) -> i32 = "IsChild"
-    fn done(ctx: u64) -> i32 = "lx_dialog_done"
     fn route(hwnd: u64, mut msg: WindowMessage) -> i32 = "IsDialogMessageW"
     fn quit(code: i32) = "PostQuitMessage"
     fn id(hwnd: u64) -> i32 = "GetDlgCtrlID"
@@ -25,14 +24,12 @@ extern service Dialog {
     fn send(hwnd: u64, code: u32, word: u64, detail: u64) -> u64 = "SendMessageW"
     fn browse(ctx: u64, command: i32) = "lx_browser_action"
     fn shelf(command: i32) -> i32 = "lx_dialog_shelf"
-    fn tourState(ctx: u64, mut selected: i32, mut matches: i32) -> i32 = "lx_tour_state"
-    fn tourSelect(ctx: u64, index: i32) = "lx_tour_select"
     fn tourAction(ctx: u64, command: i32) = "lx_tour_action"
 }
 
-fn dialog_live(kind: i32, window: u64, ctx: u64) -> bool needs { Dialog } {
+fn dialog_live(kind: i32, window: u64, ctx: u64) -> bool needs { Dialog, std.Unsafe } {
     if kind == dialog_password || kind == dialog_tour { return Dialog.visible(window) != 0 }
-    if (kind == dialog_standard || kind == dialog_conflict) && ctx != 0 && Dialog.done(ctx) != 0 { return false }
+    if (kind == dialog_standard || kind == dialog_conflict) && ctx != 0 && std.ffi.Ptr.from_raw<i32>(ctx).read() != 0 { return false }
     Dialog.alive(window) != 0
 }
 
@@ -42,13 +39,19 @@ fn tour_index(selected: i32, matches: i32, key: i32) -> i32 {
     (selected+matches+step)%matches
 }
 
-fn tour_input(ctx: u64, key: i32, control: u64, edit: u64) -> i32 needs { Dialog, Events } {
-    let selected = 0i32
-    let matches = 0i32
-    let page = Dialog.tourState(ctx,mut selected,mut matches)
+fn tour_input(ctx: u64, key: i32, control: u64, edit: u64) -> i32 needs { Dialog, Events, Drawing, std.Unsafe } {
+    let state = std.ffi.Ptr.from_raw<TourState>(ctx+100).read()
+    let selected = state.selected
+    let matches = state.matches
+    let page = state.page
     if page == 0 {
         let next = tour_index(selected,matches,key)
-        if next >= 0 { Dialog.tourSelect(ctx,next); return 1 }
+        if next >= 0 {
+            std.ffi.MutPtr.from_raw<i32>(ctx+104).write(next)
+            for i in 0..matches.to_u64() { let _ = Drawing.invalidate(tour_handle(ctx,16+i*8),0,0) }
+            let _ = Dialog.select(edit)
+            return 1
+        }
     }
     if key == 13 {
         let id = Dialog.id(control)
@@ -58,19 +61,24 @@ fn tour_input(ctx: u64, key: i32, control: u64, edit: u64) -> i32 needs { Dialog
         return 1
     }
     if page == 1 && key == 32 {
-        Dialog.tourAction(ctx,if Events.keyState(17) < 0 { 3 } else { -1 })
+        if Events.keyState(17) < 0 { Dialog.tourAction(ctx,3) }
+        else {
+            std.ffi.MutPtr.from_raw<i32>(ctx+128).write(if state.preview == 0 { 1 } else { 0 })
+            let _ = Drawing.invalidate(tour_handle(ctx,0),0,0)
+        }
         return 1
     }
     0
 }
 
 // -1 exits this modal loop, 1 consumes the key, 0 leaves it for Windows.
-fn dialog_input(kind: i32, window: u64, primary: u64, ctx: u64, control: u64, key: i32) -> i32 needs { Dialog, Events } {
+fn dialog_input(kind: i32, window: u64, primary: u64, ctx: u64, control: u64, key: i32) -> i32 needs { Dialog, Events, Drawing, std.Unsafe } {
     if kind == dialog_raw { return 0 }
     if kind == dialog_shelf {
         let in_list = if control == primary { 1i32 } else { 0i32 }
         let ctrl = if Events.keyState(17) < 0 { 1i32 } else { 0i32 }
         let command = shelfKey(key,in_list,ctrl)
+        if command == -1 { select_row(primary,invalid_find,2,2); return 1 }
         if command != 0 && Dialog.shelf(command) != 0 { return 1 }
         return 0
     }
@@ -107,7 +115,7 @@ fn dialog_input(kind: i32, window: u64, primary: u64, ctx: u64, control: u64, ke
 
 @export("lx_dialog")
 pub fn dialog_loop(kind: i32, window: u64, primary: u64, ctx: u64) {
-    provide { Dialog, Events } {
+    provide { Dialog, Events, Drawing, std.Unsafe } {
         let msg = WindowMessage {}
         while dialog_live(kind,window,ctx) {
             let got = Events.next(mut msg,0,0,0)

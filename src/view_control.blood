@@ -1,0 +1,95 @@
+namespace veyndir
+
+extern service ViewControl {
+    fn suffix(name: u64, dot: u16) -> u64 = "wcsrchr"
+    fn text(hwnd: u64, @ptr message: [u16]) -> i32 = "SetWindowTextW"
+    fn rawText(hwnd: u64, label: u64) -> i32 = "SetWindowTextW"
+    fn invalidate(hwnd: u64, rect: u64, clear: i32) -> i32 = "InvalidateRect"
+    fn read(hwnd: u64, @ptr mut out: [u16], count: i32) -> i32 = "GetWindowTextW"
+    fn begin() = "lx_rebuild_begin"
+    fn refresh(@ptr text: [u16], n: u64, limit: u64, kind: i32) -> i32 = "lx_rebuild_refresh"
+}
+
+@export("lx_kind")
+pub fn row_kind(row: u64) -> u64 {
+    provide { std.Unsafe, ViewControl, Windows } {
+        let attr = std.ffi.Ptr.from_raw<u32>(row+16).read()
+        if (attr & 16) != 0 {
+            let link = (attr & 1024) != 0 && std.ffi.Ptr.from_raw<i32>(row+20).read() == 0
+            return Windows.string(if link { 225 } else { 19 })
+        }
+        let dot = ViewControl.suffix(row+28,46)
+        if dot != 0 && std.ffi.Ptr.from_raw<u16>(dot+2).read() != 0 { return dot+2 }
+        Windows.string(177)
+    }
+}
+
+@export("lx_pretty")
+pub fn pretty_size(value: u64, mut out: [u16]) {
+    if out.len() >= 48 { cell_size(mut out,value,0,false) }
+}
+
+// The caller lends 160 UTF-16 units of stack space for the two nested
+// localized strings. All addresses expire before the next notification.
+@export("lx_summary")
+pub fn render_summary(status: u64, list: u64, rows: u64, visible: i32, search: i32,
+                     invalid: i32, loading: i32, error: i32, pending: i32, flags: i32,
+                     partial: i32, scratch: u64) {
+    provide { std.Unsafe, Events, ViewControl, RowMemory, Windows } {
+        let id = view_status(search,invalid,loading,error,pending,flags)
+        let label = Windows.string(id)
+        let info = [0u16;512]
+        if search != 0 {
+            let suffix = if partial != 0 { Windows.string(236) } else { 0u64 }
+            let _ = format_wide(mut info,Windows.string(233),[label,visible.to_u64(),suffix])
+        } else if id == 750 {
+            let _ = ViewControl.rawText(status,label)
+            return
+        } else {
+            let n = Events.send(list,0x1032,0,0)
+            let detail = 0u64
+            if n > 0 {
+                let sum = 0u64
+                let unknown = false
+                let after = invalid_find
+                let view = std.ffi.Ptr.from_raw<u64>(rows)
+                while true {
+                    let i = Events.send(list,0x100c,after,2).to_i32()
+                    if i < 0 || i >= visible { break }
+                    after = i.to_u64()
+                    let row = std.ffi.Ptr.from_raw<ListingRow>(view.read_at(after)).read()
+                    if (row.bits & 7) != 0 { unknown = true }
+                    if row.bytes > 0xffffffffffffffff-sum { unknown = true }
+                    else { sum += row.bytes }
+                }
+                let size = [0u16;48]
+                cell_size(mut size,sum,0,false)
+                let _ = RowMemory.copy(scratch,size,96)
+                let prefix = if unknown { scratch+96 } else { 0u64 }
+                if unknown { let _ = RowMemory.copy(prefix,[0x2265u16,32,0],6) }
+                let extra = [0u16;100]
+                let _ = format_wide(mut extra,Windows.string(226),[n.to_u64(),prefix,scratch])
+                detail = scratch+104
+                let _ = RowMemory.copy(detail,extra,200)
+            }
+            let _ = format_wide(mut info,Windows.string(227),[visible.to_u64(),detail,label])
+        }
+        let _ = ViewControl.text(status,info)
+    }
+}
+
+@export("lx_rebuild")
+pub fn refresh_list(list: u64, filter: u64) {
+    provide { ViewControl, Events, ListUI, MainUI } {
+        ViewControl.begin()
+        select_row(list,invalid_find,0,3)
+        let text = [0u16;512]
+        let n = ViewControl.read(filter,mut text,512).to_u64()
+        let count = ViewControl.refresh(text,n,threshold(text[..n]),filter_kind(text[..n]))
+        let _ = Events.send(list,0x102f,count.to_u64(),2)
+        if count > 0 { let _ = Events.send(list,0x1013,0,0) }
+        let _ = ViewControl.invalidate(list,0,1)
+        ListUI.quiet(0)
+        MainUI.summary()
+    }
+}

@@ -8,7 +8,6 @@ const undo_copy: i32 = 2i32
 const undo_move: i32 = 3i32
 const undo_bin: i32 = 4i32
 
-@export("lx_undo_push")
 pub fn undo_push(mut slots: [u64], mut count: u64, batch: u64) -> u64 {
     if batch == 0 || slots.len() == 0 || count > slots.len() { return batch }
     let retired = 0u64
@@ -54,9 +53,6 @@ pub fn undo_unchanged(kind: i32, a: UndoStamp, b: UndoStamp) -> i32 {
 
 extern service UndoShell {
     fn confirm(step: u64, count: u32, folders: u32) -> i32 = "lx_undo_confirm"
-    fn unchanged(step: u64) -> i32 = "lx_undo_check"
-    fn inverse(step: u64) -> i32 = "lx_undo_inverse"
-    fn recycle(step: u64) -> i32 = "lx_undo_recycle"
     fn discard() -> i32 = "lx_undo_discard"
 }
 
@@ -81,9 +77,10 @@ extern service UndoNative {
     fn close(handle: u64) -> i32 = "CloseHandle"
     fn open(path: u64, access: u32, sharing: u32, security: u64, mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
     fn stamp(handle: u64, mut info: UndoStamp) -> i32 = "GetFileInformationByHandle"
-    fn plan(ctx: u64, source: u64, count: u32, moving: i32) -> i32 = "lx_undo_plan"
-    fn collision(ctx: u64, i: u32) -> i32 = "lx_undo_collision"
-    fn ready(ctx: u64, i: u32, mut name: u64) -> i32 = "lx_undo_ready"
+    fn build(ctx: u64, source: u64, count: u32, moving: i32) -> i32 = "lx_undo_build"
+    fn choose(ctx: u64) -> i32 = "lx_undo_choose"
+    fn copy(@ptr mut out: [u16], path: u64, bytes: u64) -> u64 = "memcpy"
+    fn ready(entry: u64) -> i32 = "lx_undo_ready"
     fn table() -> u64 = "lx_sink_table"
     fn dropRef(sink: u64) -> u32 = "lx_sink_drop"
     fn supports(iid: u64) -> i32 = "lx_sink_supports"
@@ -118,14 +115,6 @@ fn undo_consume(step: u64) -> u64 needs { std.Unsafe, UndoNative } {
     if bin != 0 { undo_release(bin) }
     UndoNative.free(step)
     next
-}
-
-@export("lx_undo_free")
-pub fn undo_free(head: u64) {
-    provide { std.Unsafe, UndoNative } {
-        let step = head
-        while step != 0 { step = undo_consume(step) }
-    }
 }
 
 fn undo_snapshot(path: u64, step: u64) -> bool needs { std.Unsafe, UndoNative } {
@@ -196,7 +185,11 @@ struct UndoTransfer {
 
 fn undo_queue(t: UndoTransfer, i: u32) -> bool needs { std.Unsafe, UndoNative } {
     let name = 0u64
-    if t.kind != undo_bin && UndoNative.ready(t.plan,i,mut name) == 0 { return false }
+    if t.kind != undo_bin {
+        let entry = undo_entry(t.plan,i)
+        name = undo_field(entry,16)
+        if UndoNative.ready(entry) == 0 { return false }
+    }
     let source = std.ffi.Ptr.from_raw<u64>(t.paths).read_at(i.to_u64())
     if source == 0 { return false }
     let sink = progress_sink()
@@ -211,7 +204,7 @@ fn undo_queue(t: UndoTransfer, i: u32) -> bool needs { std.Unsafe, UndoNative } 
 
 fn undo_transfer(mut t: UndoTransfer) -> i32 needs { std.Unsafe, UndoNative } {
     let moving = if t.kind == undo_move { 1 } else { 0 }
-    let choice = if t.kind == undo_bin { 1 } else { UndoNative.plan(t.plan,t.paths,t.count,moving) }
+    let choice = if t.kind == undo_bin { 1 } else { undo_plan(t,moving) }
     if choice < 1 { return choice }
     t.op = shell_operation(t.kind == undo_bin)
     if t.op == 0 { return 0 }
@@ -221,7 +214,7 @@ fn undo_transfer(mut t: UndoTransfer) -> i32 needs { std.Unsafe, UndoNative } {
     }
     let skipped = 0u32
     for i in 0..t.count {
-        if choice == 2 && UndoNative.collision(t.plan,i) != 0 {
+        if choice == 2 && undo_field(undo_entry(t.plan,i),16) != 0 {
             skipped += 1
             continue
         }
@@ -248,8 +241,12 @@ fn undo_transfer(mut t: UndoTransfer) -> i32 needs { std.Unsafe, UndoNative } {
     undo_result(t.count,done,skipped,t.missing != 0,success)
 }
 
-@export("lx_undo_transfer")
-pub fn undo_transfer_start(plan: u64, paths: u64, dest: u64, flags: u64, kind: i32, count: u32, track: i32, mut missing: i32) -> i32 {
+fn undo_transfer_start(plan: u64, paths: u64, dest: u64, flags: u64, kind: i32, count: u32, track: i32, mut missing: i32) -> i32 needs { std.Unsafe, UndoNative } {
+    missing = 0
+    if flags != 0 {
+        let values = std.ffi.MutPtr.from_raw<u8>(flags)
+        for i in 0..count.to_u64() { values.write_at(i,0) }
+    }
     if count == 0 || paths == 0 || (kind != undo_copy && kind != undo_move && kind != undo_bin) { return 0 }
     provide { std.Unsafe, UndoNative } {
         let sinks = UndoNative.calloc(count.to_u64(),8)
@@ -301,18 +298,22 @@ fn undo_restore(step: u64) -> bool needs { std.Unsafe, UndoNative } {
     ok
 }
 
-fn undo_one(step: u64) -> bool needs { UndoShell, UndoNative, std.Unsafe } {
+fn undo_one(step: u64) -> bool needs { UndoShell, UndoNative, std.Unsafe, FileIdentity, FileBytes, Directory } {
     let kind = std.ffi.Ptr.from_raw<i32>(step+8).read()
     if kind == undo_bin { return undo_restore(step) }
-    if kind == undo_copy { return UndoShell.unchanged(step) != 0 && UndoShell.recycle(step) != 0 }
+    if kind == undo_copy {
+        if !undo_verify(undo_field(step,24),undo_copy,step+40) { return false }
+        let missing = 0i32
+        return undo_transfer_start(0,step+24,0,0,undo_bin,1,0,mut missing) == 1
+    }
     if kind != undo_move && kind != undo_rename && kind != undo_mkdir { return false }
-    let result = UndoShell.inverse(step)
+    let result = undo_inverse(step)
     if result == 1 { return true }
     // Only a move across volumes can fall back to a shell restore.
     result == -1 && kind == undo_move && undo_restore(step)
 }
 
-fn undo_apply(batch: u64, mut refresh: i32) -> u64 needs { UndoShell, UndoNative, std.Unsafe } {
+fn undo_apply(batch: u64, mut refresh: i32) -> u64 needs { UndoShell, UndoNative, std.Unsafe, FileIdentity, FileBytes, Directory } {
     let step = batch
     let count = 0u32
     let folders = 0u32
@@ -337,16 +338,26 @@ fn undo_apply(batch: u64, mut refresh: i32) -> u64 needs { UndoShell, UndoNative
     0
 }
 
+@export("lx_undo_transfer")
+pub fn undo_transfer_entry(plan: u64, paths: u64, dest: u64, flags: u64, kind: i32, count: u32, track: i32, mut missing: i32) -> i32 {
+    provide { std.Unsafe, UndoNative } {
+        undo_transfer_start(plan,paths,dest,flags,kind,count,track,mut missing)
+    }
+}
+
 @export("lx_undo_apply")
-pub fn undo_apply_start(mut slots: [u64], mut count: u64) -> i32 {
-    if count == 0 || count > slots.len() { return 0 }
-    provide { UndoShell, UndoNative, std.Unsafe } {
+pub fn undo_apply_start(mut slots: [u64], mut count: u64, owner: u64) {
+    provide { UndoShell, UndoNative, std.Unsafe, FileIdentity, FileBytes, Directory, UndoBridge, Ui } {
+        if UndoBridge.busy() != 0 { return }
+        if count == 0 || count > slots.len() { Ui.setStatus(145); return }
+        UndoBridge.setBusy(1)
         let refresh = 0i32
         let top = count-1
         let pending = undo_apply(slots[top],mut refresh)
         slots[top] = pending
         if pending == 0 { count = top }
-        refresh
+        if refresh != 0 { let _ = UndoBridge.refresh(owner,0x8001,4,0) }
+        UndoBridge.setBusy(0)
     }
 }
 

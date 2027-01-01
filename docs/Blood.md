@@ -2,6 +2,23 @@
 
 Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
 
+## What moved in 0.20.0
+
+Blood now controls startup, view refresh, the status line, folder selection, the sidebar and the onboarding flow. The [directory walker](../src/measure.blood) writes search hits into the worker's existing result vector. The [view code](../src/view_control.blood) totals selections without copying the selected names. The [archive bridge](../src/archive_bridge.blood) handles ZIP members shared by the archive browser and Office preview. The [gallery worker](../src/gallery_worker.blood) manages the lifetime of the thumbnail cache. Unicode regex classification, conflict and rename handling, undo history, the shelf and the second pane also moved further into Blood.
+
+### What still requires C
+
+The production executable still links [native/native.c](../native/native.c). It owns shared mutable window state and buffers. The headers supply addresses of Win32 callbacks and COM vtables, check Windows SDK memory layouts, and bridge the remaining native operations. Some UI and file-operation logic remains, including parts of list paging, undo prompts and archive status messages. The current Blood implementation has no mutable globals. Removing this dependency requires passing state through the window, worker and callback lifetimes and replacing the remaining adapters.
+
+After preparing the compiler with `./scripts/build.ps1 -CompileOnly`, run [the link probe](../scripts/check-blood-only.ps1) with `./scripts/check-blood-only.ps1 -RequirePure`. It copies the sources to a fresh build directory, omits the native translation unit and asks the compiler to link the application. This diagnostic intentionally fails on 0.20.0. The linker reports missing application symbols including `lx_main_state`, `lx_ui_string` and `lx_paint_style` before reaching its diagnostic limit.
+
+The source inventory counts distinct imported `lx_*` names after excluding exports provided by Blood itself. There were 446 in 0.19.0 and 395 in 0.20.0. Some are unused declarations or accessors to the same storage. Only a successful link without the native code would demonstrate its removal.
+
+### Verification
+
+The 0.20.0 Windows build passed 135 Blood tests, 57 regex cases, 21 storage and media groups, five session scenarios, six content checks, twelve window checks and the mixed thumbnail test. The tests include real file operations, Recycle Bin recovery, ZIP byte comparisons, Office documents, video playback, JPEG preview pixels and restoring a closed tab. Some confirmations use test responses. Keyboard and login fixtures do not replace a real system-wide hook or login test.
+
+
 ## What moved in 0.19.0
 
 Blood calls Win32 directly and uses typed indirect calls for COM interfaces and optional Windows DLLs. The x64 build checks key structure sizes, field offsets and vtable slots against the Windows SDK. The file manager still runs as one native executable. Content search uses bgrep and some thumbnail codecs run in a short-lived second instance.
@@ -177,11 +194,15 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.18.0 | 4,605 | 10,556 | 30.4% |
 | 8b730c4 | 5,809 | 10,066 | 36.6% |
 | b62e567 | 12,180 | 6,122 | 66.6% |
-| 0.19.0 | 16,337 | 3,746 | 81.3% |
+| 0.19.0 (original count) | 16,337 | 3,746 | 81.3% |
+| 0.19.0 (recount) | 16,713 | 3,746 | 81.7% |
+| 0.20.0 | 18,503 | 2,620 | 87.6% |
 
 Run [`./scripts/source-lines.ps1`](../scripts/source-lines.ps1) in a Git checkout to repeat the count.
 
-These are physical lines with code under `src` and `native`. The count excludes blank lines, comments, generated files, `shots.h`, separate test files and trailing Blood test blocks. It includes declarations, braces, C preprocessor directives and native adapters. Formatting and adapter code affect the totals. Line counts cannot measure execution time or the proportion of features implemented in each language.
+Until 0.19.0 the script stopped counting at the first test in each file. This missed production functions that followed tests in six modules. The updated script skips individual tests. To reproduce the corrected baseline, run `./scripts/source-lines.ps1 -Revision f58d63d`. Earlier rows retain their historical counts.
+
+These are physical lines with code under `src` and `native`. The count excludes blank lines, comments, generated files, `shots.h`, separate test files and Blood test blocks. It includes declarations, braces, C preprocessor directives and native adapters. Formatting and adapter code affect the totals. Line counts cannot measure execution time or the proportion of features implemented in each language.
 
 ## Verification
 

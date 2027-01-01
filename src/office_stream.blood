@@ -7,11 +7,7 @@ extern service OfficeIO {
     fn stream(@ptr data: [u8], n: u32) -> u64 = "SHCreateMemStream"
     fn storage(@ptr path: [u16], mode: u32, format: u32, attr: u32, opt: u64, sec: u64, @ptr iid: [u32], mut sets: u64) -> i32 = "StgOpenStorageEx"
     fn dup(@ptr value: [u16]) -> u64 = "_wcsdup"
-    fn ui(id: i32, mut value: [u16]) = "lx_of_ui"
-    fn zip(@ptr path: [u16]) -> u64 = "lx_of_zip"
-    fn next(zip: u64, mut name: [u16], mut length: i64) -> i32 = "lx_of_next"
-    fn data(zip: u64, mut bytes: [u8]) -> i64 = "lx_of_data"
-    fn close(zip: u64) = "lx_of_close"
+    fn label(id: i32) -> u64 = "lx_ui_string"
     fn clear(@ptr mut variant: [u64]) -> i32 = "PropVariantClear"
     fn wide(page: u32, flags: u32, text: u64, n: i32, @ptr mut out: [u16], cap: i32) -> i32 = "MultiByteToWideChar"
     fn copy(@ptr mut out: [u16], source: u64, bytes: u64) -> u64 = "memcpy"
@@ -94,10 +90,13 @@ struct OfficeDoc {
 }
 
 fn of_ui(code: i32) -> Vec<u16> needs { std.Unsafe, OfficeIO, OfficeAbi } {
-    let v = [0u16;512]
-    OfficeIO.ui(code,mut v)
+    let v = std.ffi.Ptr.from_raw<u16>(OfficeIO.label(code))
     let out = Vec.new<u16>()
-    for i in 0..path_length(v) { out.push(v[i]) }
+    for i in 0..511 {
+        let c = v.read_at(i)
+        if c == 0 { break }
+        out.push(c)
+    }
     out
 }
 
@@ -138,17 +137,18 @@ fn office_capacity(length: i64, left: u32) -> u32 {
 
 // Metadata can follow page 128. Keep reading the directory after that point,
 // but charge each allocation to the budget even if the entry was truncated.
-fn office_load(mut doc: OfficeDoc, path: [u16]) needs { std.Unsafe, OfficeIO, OfficeAbi } {
-    let zip = OfficeIO.zip(path)
+fn office_load(mut doc: OfficeDoc, path: [u16]) needs { std.Unsafe, CodecApi } {
+    let api = CodecApi.table()
+    let zip = codec_office_open(api,path)
     if zip == 0 { return }
-    defer OfficeIO.close(zip)
+    defer codec_close_reader(api,zip)
     let remaining = 16777216u32
     let pages = 0u64
     let seen = [false;4]
     let name = [0u16;512]
     for i in 0..4096 {
         let length = 0i64
-        let status = OfficeIO.next(zip,mut name,mut length)
+        let status = codec_office_next(api,zip,mut name,mut length)
         if status == 0 { return }
         if status < 0 { break }
         let number = office_part(doc.kind,name[..path_length(name)],0)
@@ -166,7 +166,8 @@ fn office_load(mut doc: OfficeDoc, path: [u16]) needs { std.Unsafe, OfficeIO, Of
         let bytes = Vec.filled<u8>(size.to_u64(),0)
         let used = 0u64
         while used < bytes.len() {
-            let got = OfficeIO.data(zip,mut bytes[used..])
+            let avail = bytes.len()-used
+            let got = CodecApi.read(ar_slot(api,ar_read_data),zip,mut bytes[used..],avail)
             if got <= 0 || got.to_u64() > bytes.len()-used { break }
             used += got.to_u64()
         }
@@ -336,7 +337,7 @@ pub fn office_preview(path: [u16]) -> u64 {
     if path.len() < 2 || path_length(path) != path.len()-1 { return 0 }
     let kind = office_format(path[..path.len()-1])
     if kind == 0 { return 0 }
-    provide { std.Unsafe, OfficeIO, OfficeAbi } {
+    provide { std.Unsafe, OfficeIO, OfficeAbi, CodecApi } {
         if kind == 4 { return office_legacy(path) }
         let xml = OfficeIO.load([120u16,109,108,108,105,116,101,46,100,108,108,0],0,0x800)
         if xml == 0 { return 0 }

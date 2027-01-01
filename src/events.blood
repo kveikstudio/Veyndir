@@ -15,13 +15,17 @@ struct WindowMessage {
 }
 
 extern service Events {
-    fn start() = "lx_event_start"
+    fn probe() -> i32 = "lx_event_probe"
+    fn active() -> u32 = "lx_event_active"
+    fn tips(target: u64) = "lx_event_tips"
+    fn quick(mut msg: WindowMessage) -> i32 = "lx_event_quick"
+    fn preview(mut msg: WindowMessage) -> i32 = "lx_event_preview"
+    fn pane(mut msg: WindowMessage) -> i32 = "lx_event_pane"
     fn next(mut msg: WindowMessage, window: u64, first: u32, last: u32) -> i32 = "GetMessageW"
-    fn filter(mut msg: WindowMessage) -> i32 = "lx_event_filter"
     fn translate(mut msg: WindowMessage) -> i32 = "TranslateMessage"
     fn dispatch(mut msg: WindowMessage) -> i64 = "DispatchMessageW"
     fn closeTab() = "lx_event_close"
-    fn zoom(window: u64) -> i32 = "lx_event_zoom"
+    fn zoom(mut owner: u64, mut list: u64, mut mode: i32, mut options: u32) -> i32 = "lx_event_zoom"
     fn scale(value: i32) = "lx_event_scale"
     fn keyState(key: i32) -> i16 = "GetKeyState"
     fn buffer(hwnd: u64, message: u32, word: u64, @ptr mut detail: [i32]) -> i64 = "SendMessageW"
@@ -97,11 +101,36 @@ fn event_control(action: i32, window: u64, s: MainState) needs { Events } {
 }
 
 
+// A callback can close its own popup. Refresh the mask after dispatch
+// before passing the same message on to another window.
+fn event_filter(mut msg: WindowMessage) -> bool needs { Events } {
+    if msg.code == 0x200 { Events.tips(msg.window) }
+    let mask = Events.active()
+    if (mask & 1) != 0 {
+        if Events.quick(mut msg) != 0 { return true }
+        mask = Events.active()
+    }
+    if (mask & 2) != 0 {
+        if Events.preview(mut msg) != 0 { return true }
+        mask = Events.active()
+    }
+    mask == 4 && Events.pane(mut msg) != 0
+}
+
+fn event_zoom(window: u64) -> i32 needs { Events } {
+    let owner = 0u64
+    let list = 0u64
+    let mode = 0i32
+    let options = 0u32
+    let zoom = Events.zoom(mut owner,mut list,mut mode,mut options)
+    if mode != 0 && (options & 32) != 0 && (window == list || window == owner) { zoom } else { 0 }
+}
+
 fn event_loop(mut remainder: i32) -> i32 needs { Events, MainUI, std.Unsafe } {
-    Events.start()
+    if Events.probe() != 0 { MainUI.diagnostics() }
     let msg = WindowMessage {}
     while Events.next(mut msg,0,0,0) > 0 {
-        if Events.filter(mut msg) != 0 { continue }
+        if event_filter(mut msg) { continue }
         if msg.code == 0x208 { // WM_MBUTTONUP
             let action = middle_click(msg)
             if action > 0 { return action }
@@ -109,7 +138,7 @@ fn event_loop(mut remainder: i32) -> i32 needs { Events, MainUI, std.Unsafe } {
         }
         if msg.code == 0x8001 { return msg.word.to_i32() }
         if msg.code == 0x20a && (msg.word & 8) != 0 {
-            let zoom = Events.zoom(msg.window)
+            let zoom = event_zoom(msg.window)
             if zoom > 0 {
                 let step = wheel_step(msg.word,mut remainder)
                 Events.scale(zoom+step)

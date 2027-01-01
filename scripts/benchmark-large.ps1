@@ -21,6 +21,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 
 public static class LargeFolderProbe {
+    [DllImport("kernel32.dll")] static extern bool QueryProcessCycleTime(IntPtr process,out ulong cycles);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
     [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern IntPtr SendMessageTimeoutW(IntPtr hwnd,int msg,IntPtr wp,string lp,
@@ -67,6 +68,7 @@ public static class LargeFolderProbe {
                     Thread.Sleep(3);
                 }
                 double listed=Math.Round(watch.Elapsed.TotalMilliseconds,2);
+                if(!QueryProcessCycleTime(p.Handle,out ulong cycles))throw new Exception("Cannot read listing cycle count");
                 Thread.Sleep(1200);
                 p.Refresh();
                 double memory=Math.Round(p.PrivateMemorySize64/1048576d,3);
@@ -76,7 +78,7 @@ public static class LargeFolderProbe {
                 // and the first must be 1, leaving 1,000 matches.
                 double filtered=Filter(edit,list,@"re:^Sample-1[0-9]7[0-9][0-9]\.txt$",1000);
                 double reset=Filter(edit,list,"",20000);
-                return new[]{listed,memory,resident,filtered,reset};
+                return new[]{listed,memory,resident,filtered,reset,(double)cycles};
             }finally{
                 if(!p.HasExited){
                     p.CloseMainWindow();
@@ -114,6 +116,7 @@ try{
                 FilterMs=$r[3]
                 Matches=1000
                 ResetMs=$r[4]
+                ListedCycles=[uint64]$r[5]
             }
             $row | Export-Csv -NoTypeInformation -LiteralPath $Out -Append
             $row

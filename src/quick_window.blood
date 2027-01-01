@@ -18,9 +18,11 @@ extern service QuickUi {
     fn mini() -> u64 = "lx_q_mini"
     fn edge() -> u32 = "lx_q_edge"
     fn highlight() -> u32 = "lx_q_highlight"
-    fn line(index: i32) -> u64 = "lx_q_line"
-    fn pending(mut files: i32, mut folders: i32, @ptr mut summary: [u16]) -> i32 = "lx_q_pending"
-    fn item(data: u64, mut rect: WinRect, mut selected: i32, mut label: u64, mut full: u64) -> u64 = "lx_q_item"
+    fn detach() -> u64 = "lx_q_detach"
+    fn clear() = "lx_q_clear"
+    fn content() -> u64 = "lx_q_content"
+    fn summary(@ptr mut text: [u16], folders: i32, files: i32, more: i32) = "lx_q_summary"
+    fn leaf(path: u64) -> u64 = "PathFindFileNameW"
     fn text(window: u64, @ptr mut text: [u16], capacity: i32) -> i32 = "GetWindowTextW"
     fn frame(dc: u64, rect: WinRect, brush: u64) -> i32 = "FrameRect"
     fn brush(index: i32) -> u64 = "GetSysColorBrush"
@@ -171,7 +173,7 @@ fn quick_row(dc: u64, style: PaintStyle, top: i32, left: i32, right: i32,
     quick_label(dc,line,style.face,label,style.ink)
 }
 
-fn quick_paint(hwnd: u64, dc: u64) needs { Drawing, Windows, QuickUi } {
+fn quick_paint(hwnd: u64, dc: u64) needs { Drawing, Windows, QuickUi, std.Unsafe } {
     let style = PaintStyle {}
     Drawing.style(mut style)
     let dpi = style.dpi
@@ -200,10 +202,21 @@ fn quick_paint(hwnd: u64, dc: u64) needs { Drawing, Windows, QuickUi } {
         let empty = WinRect { left: subtitle.left, top: subtitle.bottom, right: x-paint_px(12,dpi), bottom: paint_px(127,dpi) }
         quick_label(dc,empty,style.face,Windows.string(468),style.muted)
     }
+    let content = QuickUi.content()
     let files = 0i32
     let folders = 0i32
     let summary = [0u16;160]
-    let status = QuickUi.pending(mut files,mut folders,mut summary)
+    let status = 470i32
+    if content != 0 {
+        let counts = std.ffi.Ptr.from_raw<i32>(content+65540)
+        if counts.read_at(3) != 0 { status = 31 }
+        else {
+            folders = counts.read()
+            files = counts.read_at(1)
+            QuickUi.summary(mut summary,folders,files,counts.read_at(2))
+            status = 0
+        }
+    }
     let y = paint_px(96,dpi)
     let info = WinRect { left: heading.left, top: y, right: w-paint_px(8,dpi), bottom: y+paint_px(31,dpi) }
     if status != 0 {
@@ -214,7 +227,8 @@ fn quick_paint(hwnd: u64, dc: u64) needs { Drawing, Windows, QuickUi } {
         y += paint_px(41,dpi)
         let k = 0i32
         while k < 10 && k < folders+files && y+paint_px(32,dpi) < b-paint_px(42,dpi) {
-            quick_row(dc,style,y,x,w,k < folders,QuickUi.line(k))
+            let slot = if k < folders { k } else { 10+k-folders }
+            quick_row(dc,style,y,x,w,k < folders,content+65556+520*slot.to_u64())
             y += paint_px(32,dpi)
             k += 1
         }
@@ -225,13 +239,18 @@ fn quick_paint(hwnd: u64, dc: u64) needs { Drawing, Windows, QuickUi } {
     quick_label(dc,help,style.face,Windows.string(473),style.muted)
 }
 
-fn quick_draw_item(data: u64) needs { QuickUi, Drawing } {
-    let r = WinRect {}
-    let selected = 0i32
-    let label = 0u64
-    let full = 0u64
-    let dc = QuickUi.item(data,mut r,mut selected,mut label,mut full)
+fn quick_draw_item(data: u64) needs { QuickUi, QuickList, Drawing, std.Unsafe } {
+    if data == 0 { return }
+    let id = std.ffi.Ptr.from_raw<u32>(data+8).read()
+    if id >= QuickUi.count().to_u32() { return }
+    let selected = std.ffi.Ptr.from_raw<u32>(data+16).read() & 1
+    let dc = std.ffi.Ptr.from_raw<u64>(data+32).read()
     if dc == 0 { return }
+    let rect = std.ffi.Ptr.from_raw<i32>(data+40)
+    let r = WinRect { left: rect.read(), top: rect.read_at(1), right: rect.read_at(2), bottom: rect.read_at(3) }
+    let full = QuickList.identity(id.to_i32())+20
+    let label = QuickUi.leaf(full)
+    if label == 0 || std.ffi.Ptr.from_raw<u16>(label).read() == 0 { label = full }
     let style = PaintStyle {}
     Drawing.style(mut style)
     let dpi = style.dpi
@@ -264,7 +283,7 @@ fn quick_draw_item(data: u64) needs { QuickUi, Drawing } {
 
 @export("lx_q_proc")
 pub fn quick_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { QuickUi, Windows, Drawing } {
+    provide { QuickUi, Windows, Drawing, QuickList, std.Unsafe } {
         if msg == 16 { QuickUi.close(); return 0 }
         if msg == 20 { return 1 }
         if msg == 0x318 { quick_paint(hwnd,w); return 0 }

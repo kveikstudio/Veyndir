@@ -38,7 +38,8 @@ extern service QuickNative {
     fn finish() = "CoUninitialize"
     fn drives() -> u32 = "GetLogicalDrives"
     fn index(task: u64) = "lx_q_index"
-    fn setup(task: u64, source: i32) = "lx_q_setup"
+    fn length(path: u64) -> u64 = "wcslen"
+    fn read(@ptr mut out: [u16], ptr: u64, size: u64) -> u64 = "memcpy"
     fn post(hwnd: u64, message: u32, word: u64, data: u64) -> i32 = "PostMessageW"
     fn zeroed(n: u64, size: u64) -> u64 = "calloc"
     fn duplicate(target: u64, source: u64, capacity: i32) -> u64 = "lstrcpynW"
@@ -191,12 +192,20 @@ pub fn quick_execute(task: u64, version: i32, source: i32, base: [u16], home: [u
 }
 
 @export("lx_q_launch")
-pub fn quick_launch(hwnd: u64, source: i32, size: u64, proc: u64) {
+pub fn quick_launch(hwnd: u64, source: i32, size: u64, proc: u64, term: [u16], cwd: [u16], home: [u16]) {
+    if size != 67104 || term.is_empty() || term.len() > 512 || cwd.len() > 32768 || home.len() > 260 { return }
     provide { QuickNative, JobSystem, std.Unsafe } {
         let task = QuickNative.zeroed(1,size)
         if task == 0 { return }
         let version = QuickNative.version()
-        QuickNative.setup(task,source)
+        let fields = std.ffi.MutPtr.from_raw<i32>(task)
+        fields.write(version)
+        fields.write_at(1,source)
+        fields.write_at(2,quick_abbreviate(term[..term.len()-1],source))
+        std.ffi.MutPtr.from_raw<u64>(task+16).write(term.len()-1)
+        let _ = QuickNative.copy(task+24,term,term.len()*2)
+        let _ = QuickNative.copy(task+1048,cwd,cwd.len()*2)
+        let _ = QuickNative.copy(task+66584,home,home.len()*2)
         quick_track(version,1,false)
         let thread = JobSystem.create(0,0,proc,task,0,0)
         if thread != 0 { let _ = JobSystem.close(thread) }
@@ -273,9 +282,21 @@ pub fn quick_open_row(list: u64, count: i32, output: u64, tab: i32) -> i32 {
     }
 }
 
-@export("lx_q_destroy")
-pub fn quick_destroy(hwnd: u64, list: u64, content: u64) {
-    provide { QuickNative } {
+@export("lx_q_reset_preview")
+pub fn quick_reset_preview(hwnd: u64, content: u64, count: i32, dpi: i32) {
+    provide { QuickNative } { QuickNative.free(content) }
+    quick_timer(hwnd,4,count)
+    quick_refresh(hwnd,1,dpi)
+}
+
+@export("lx_q_close_view")
+pub fn quick_close_view(list: u64) {
+    provide { QuickUi, QuickNative } {
+        let hwnd = QuickUi.window()
+        if hwnd == 0 { return }
+        QuickUi.targets(0,0,0)
+        let content = QuickUi.detach()
+        QuickUi.clear()
         QuickNative.free(content)
         let _ = QuickNative.destroy(hwnd)
         let _ = QuickNative.focus(list)

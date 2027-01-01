@@ -22,7 +22,6 @@ extern service ScanTasks {
     fn allocate(count: u64, bytes: u64) -> u64 = "calloc"
     fn release(block: u64) = "free"
     fn attributes(path: u64) -> u32 = "GetFileAttributesW"
-    fn pick(path: u64) -> i32 = "lx_cmp_pick"
     fn roots(job: u64) -> i32 = "lx_cmp_roots"
     fn dialog(job: u64) -> u64 = "lx_cmp_dialog"
     fn releaseRef(job: u64) -> i32 = "lx_cmp_unref"
@@ -164,11 +163,11 @@ pub fn comparison_window(job: u64, owner: u64, cls: u64, proc: u64, brush: u64) 
 
 @export("lx_comparison_session")
 pub fn comparison_session(job: u64, owner: u64, other: u64, worker: u64) {
-    provide { Ui, std.Unsafe, Windows, ScanTasks, DirectoryPage, JobSystem } {
+    provide { Ui, std.Unsafe, Windows, ScanTasks, DirectoryPage, JobSystem, ComparePicker } {
         let target = job+cmp_second_offset
         if other != 0 && std.ffi.Ptr.from_raw<u16>(other).read() != 0 {
             let _ = Windows.copy(target,other,32768)
-        } else if ScanTasks.pick(target) == 0 { return }
+        } else if !comparison_pick(owner,target) { return }
         if ScanTasks.roots(job) == 0 { Ui.alertUser(514); return }
         let hwnd = ScanTasks.dialog(job)
         if hwnd == 0 { Ui.alertUser(515); return }

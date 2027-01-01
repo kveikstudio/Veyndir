@@ -52,6 +52,8 @@ const ar_read_add_passphrase: u64 = 38
 const ar_read_has_encrypted_entries: u64 = 39
 
 extern service CodecApi {
+    fn length(ptr: u64) -> u64 = "wcslen"
+    fn copy(@ptr mut out: [u16], src: u64, cap: i32) -> u64 = "lstrcpynW"
     fn source(job: u64) -> u64 = "lx_codec_source"
     fn selected(job: u64, raw: u64, dir: i32, @ptr mut work: [u16]) -> i32 = "lx_codec_chosen"
     fn path(job: u64, raw: u64, dir: i32, @ptr mut work: [u16]) -> i32 = "lx_codec_path"

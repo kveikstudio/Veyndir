@@ -18,7 +18,7 @@ fn places_refresh(side: u64, base: i32, file: [u16]) needs { PlacesUI, PinStore,
         PlacesUI.truncate(count)
         let _ = Drawing.send(side,0x182,count.to_u64(),0)
     }
-    pins_load(file)
+    pins_load(side,file)
 }
 
 @export("lx_places_update")
@@ -29,7 +29,7 @@ pub fn places_update(side: u64, fixed: i32, capacity: i32, mut file: [u16], cwd:
         let base = fixed
         if base == 0 {
             let _ = Drawing.send(side,11,0,0)
-            places()
+            places(side)
             base = PlacesUI.seal()
             // CSIDL_LOCAL_APPDATA, Veyndir-Orte.ini
             if PlacesUI.local(0,28,0,0,mut file) >= 0 &&

@@ -1,43 +1,53 @@
 namespace veyndir
 
 extern service ThumbnailQueue {
-    fn take() -> u64 = "lx_gallery_take"
-    fn retire() = "lx_gallery_retire"
-    fn decode(factory: u64, job: u64) -> u64 = "lx_gallery_work"
-    fn clean() = "lx_gallery_clean"
+    fn slot() -> i32 = "lx_gallery_next"
+    fn decode(factory: u64, job: u64, mut store: u64) = "lx_gallery_work"
     fn post(hwnd: u64, message: u32, word: u64, detail: u64) -> i32 = "PostMessageW"
+}
+
+fn gallery_take(jobs: u64) -> u64 needs { std.Unsafe, ThumbnailQueue } {
+    let slot = ThumbnailQueue.slot()
+    if slot <= 0 { return 0 }
+    let queue = std.ffi.MutPtr.from_raw<u64>(jobs)
+    let at = (slot-1).to_u64()
+    let job = queue.read_at(at)
+    queue.write_at(at,0)
+    job
 }
 
 // Only take/retire touch shared state. An idle worker must atomically
 // leave the pool under the same lock as the producer's running check.
 @export("lx_gallery_loop")
-pub fn gallery_loop(lock: u64, wake: u64, cls: u64, iid: u64, ready: u32) {
+pub fn gallery_loop(lock: u64, wake: u64, cls: u64, iid: u64, ready: u32, jobs: u64, running: u64) {
     provide { std.Unsafe, ThumbnailQueue, JobSystem, ThumbChild, ThumbShell, GalleryFactory, PdfAbi } {
         let initialized = ThumbChild.init(0,0) >= 0
         let factory = 0u64
+        let store = 0u64
         if initialized { let _ = GalleryFactory.create(cls,0,1,iid,mut factory) }
         let _ = JobSystem.priority(JobSystem.current(),-1)
         while true {
             JobSystem.lock(lock)
-            let job = ThumbnailQueue.take()
+            let job = gallery_take(jobs)
             while job == 0 {
                 let signaled = JobSystem.sleep(wake,lock,4000,0)
-                job = ThumbnailQueue.take()
+                job = gallery_take(jobs)
                 if signaled == 0 && job == 0 { break }
             }
             if job == 0 {
-                ThumbnailQueue.retire()
+                std.ffi.MutPtr.from_raw<i32>(running).write(0)
                 JobSystem.unlock(lock)
                 break
             }
             JobSystem.unlock(lock)
-            let recipient = ThumbnailQueue.decode(factory,job)
+            let recipient = std.ffi.Ptr.from_raw<TileJob>(job).read().recipient
+            ThumbnailQueue.decode(factory,job,mut store)
             if ThumbnailQueue.post(recipient,ready,0,job) == 0 {
                 ThumbShell.free(std.ffi.Ptr.from_raw<TileJob>(job).read().pixels)
                 ThumbShell.free(job)
             }
         }
-        ThumbnailQueue.clean()
+        pdf_release(store)
         pdf_release(factory)
         if initialized { ThumbChild.finish() }
     }

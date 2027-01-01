@@ -75,8 +75,9 @@ fn theme_seed(code: u32) -> u32 needs { ThemeApi } {
 }
 
 @export("lx_theme_palette")
-pub fn theme_palette(mode: u32, accent: u32, mut colors: [u32], mut brushes: [u64]) -> u64 {
-    if colors.len() != 9 || brushes.len() != 11 { return 0 }
+pub fn theme_palette(mode: u32, accent: u32, mut brushes: [u64], mut style: PaintStyle, mut dark: i32) {
+    if brushes.len() != 10 { return }
+    let colors = [0u32;9]
     provide { ThemeApi } {
         let actual = mode
         if mode == 0 || mode > 5 {
@@ -89,12 +90,19 @@ pub fn theme_palette(mode: u32, accent: u32, mut colors: [u32], mut brushes: [u6
         let slot = (actual.to_u64()-1)*2
         if brushes[slot] == 0 { brushes[slot] = ThemeApi.brush(colors[3]) }
         if brushes[slot+1] == 0 { brushes[slot+1] = ThemeApi.brush(colors[4]) }
-        if brushes[10] != 0 { let _ = ThemeApi.release(brushes[10]) }
-        brushes[10] = ThemeApi.brush(colors[7])
-        slot
+        style.background = brushes[slot]
+        style.bar = brushes[slot+1]
+        dark = colors[0].to_i32()
+        style.ink = colors[1]
+        style.muted = colors[2]
+        style.surface = colors[3]
+        style.panel = colors[4]
+        style.edge = colors[5]
+        style.accent = colors[6]
+        style.highlight = colors[7]
+        style.hot = colors[8]
     }
 }
-
 // Top-down BGRA DIB with transparent corners. One cached bitmap per choice.
 fn theme_swatch(menu: u64, slot: u64, color: u32, mut cache: [u64]) needs { ThemeApi, std.Unsafe } {
     if cache[slot] == 0 || cache[slot+9] != color.to_u64() {
@@ -185,7 +193,7 @@ pub fn theme_child(hwnd: u64, callback: u64) -> i32 {
 
 @export("lx_theme_apply")
 pub fn theme_apply(hwnd: u64, brushes: [u64], bg: u64, child: u64, header: u64) {
-    if brushes.len() != 11 { return }
+    if brushes.len() != 10 { return }
     provide { ThemeApi } {
         let old = ThemeApi.background(hwnd,-10)
         if old != 0 && old != bg {
@@ -210,28 +218,29 @@ pub fn theme_refresh(hwnd: u64) {
 }
 
 @export("lx_theme_action")
-pub fn theme_action(hwnd: u64, code: i32, mut mode: u32, mut accent: u32) -> i32 {
-    provide { std.Unsafe, ThemeApi, Windows, DesignApi, OfficeIO, DesignChooser } {
+pub fn theme_action(hwnd: u64, code: i32, mut mode: u32, mut accent: u32) {
+    provide { std.Unsafe, ThemeApi, Windows, DesignApi, OfficeIO, DesignChooser, MainUI } {
         if (code >= 200 && code <= 205) || (code >= 240 && code <= 242) {
             let value = if code >= 240 { code-237 } else { code-200 }
             if theme_store(theme_mode_key,value.to_u32()) != 0 {
                 mode = value.to_u32()
-                return 1
+                MainUI.refresh()
+                return
             }
         } else if code >= 230 && code <= 238 {
             let value = (code-230).to_u32()
             if code == 238 {
                 value = design_color(hwnd,theme_seed(accent))
-                if value == 0xffffffff { return 0 }
+                if value == 0xffffffff { return }
                 value = 0x01000000 | (value & 0xffffff)
             }
             if theme_store(theme_color_key,value) != 0 {
                 accent = value
-                return 1
+                MainUI.refresh()
+                return
             }
-        } else { return 0 }
+        } else { return }
         let _ = ThemeApi.error(hwnd,Windows.string(617),[86u16,101u16,121u16,110u16,100u16,105u16,114u16,0],16)
-        0
     }
 }
 

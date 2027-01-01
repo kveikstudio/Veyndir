@@ -19,8 +19,11 @@ struct PaneWindow {
     watch: u64 = 0
     busy: i32 = 0
     loading: i32 = 0
-    changed: i32 = 0
+    hidden: i32 = 0
     dpi: i32 = 96
+    data: u64 = 0
+    mail: u64 = 0
+    worker: u64 = 0
 }
 
 extern service Pane {
@@ -32,17 +35,18 @@ extern service Pane {
     fn get(@ptr mut out: [u16], path: u64, capacity: i32) -> u64 = "lstrcpynW"
     fn mark(hwnd: u64, code: u32, index: u64, @ptr data: [u32]) -> i64 = "SendMessageW"
     fn init(path: u64) = "lx_pane_load"
-    fn load(@ptr path: [u16]) = "lx_pane_load_buffer"
+    fn load(@ptr path: [u16]) = "lx_pane_load"
     fn layout() = "lx_pane_layout"
     fn toggle() = "lx_pane_toggle"
-    fn drop() = "lx_pane_drop"
-    fn take() -> u64 = "lx_pane_take"
-    fn replace(data: u64) -> i32 = "lx_pane_replace"
-    fn row(index: i32) -> u64 = "lx_pane_row"
-    fn format(dest: u64, capacity: i32, bytes: u64) = "lx_pane_format"
-    fn picked(@ptr mut target: [u16]) -> i32 = "lx_pane_picked"
+    fn install(data: u64) = "lx_pane_install"
 }
 
+fn pane_row(p: PaneWindow, index: i32) -> u64 needs { std.Unsafe } {
+    if p.data == 0 || index < 0 { return 0 }
+    let data = std.ffi.Ptr.from_raw<PaneData>(p.data).read()
+    if index >= data.count { return 0 }
+    std.ffi.Ptr.from_raw<u64>(data.rows).read_at(index.to_u64())
+}
 @export("lx_pane_split")
 pub fn pane_split(left: u64, host: u64, x: i32, y: i32, width: i32, height: i32, dpi: i32) {
     provide { Pane } {
@@ -99,7 +103,7 @@ fn pane_up(p: PaneWindow) needs { Pane } {
 
 fn pane_open(p: PaneWindow, index: i32) needs { std.Unsafe, Pane, Ui } {
     if p.loading != 0 || p.path == 0 || index < 0 { return }
-    let row = Pane.row(index)
+    let row = pane_row(p,index)
     if row == 0 { return }
     let path = [0u16;32768]
     let _ = Pane.get(mut path,p.path,32768)
@@ -114,27 +118,28 @@ fn pane_open(p: PaneWindow, index: i32) needs { std.Unsafe, Pane, Ui } {
     else if Pane.exec(p.owner,[111u16,112,101,110,0],path,0,p.path,1) <= 32 { Ui.alertUser(264) }
 }
 
-fn pane_tick(p: PaneWindow) needs { std.Unsafe, Pane, Windows, Drawing, SizeWatch, Ui, DirectoryPage } {
+fn pane_tick(p: PaneWindow, data: u64) needs { std.Unsafe, Pane, Windows, Drawing, SizeWatch, Ui, DirectoryPage } {
     if p.busy != 0 { return }
     if p.loading == 0 {
         let watching = p.watch != 0 && p.watch != invalid_find
-        if p.path != 0 && (p.changed != 0 || (watching && SizeWatch.wait(p.watch,0) == 0)) {
+        if p.path != 0 && (std.ffi.Ptr.from_raw<PaneData>(p.data).read().hidden != p.hidden || (watching && SizeWatch.wait(p.watch,0) == 0)) {
             if watching { let _ = SizeWatch.rearm(p.watch) }
             Pane.init(p.path)
         }
         return
     }
-    let data = Pane.take()
+
     if data == 0 { return }
     let _ = DirectoryPage.timer(p.host,1,450,0)
     if std.ffi.Ptr.from_raw<i32>(data+16).read() != 0 {
-        let _ = Pane.replace(data)
+
         let _ = Windows.title(p.address,if p.path == 0 { p.cwd } else { p.path })
         Ui.alertUser(414)
         return
     }
     let _ = Drawing.send(p.table,0x102f,0,0)
-    let count = Pane.replace(data)
+    Pane.install(data)
+    let count = std.ffi.Ptr.from_raw<PaneData>(data).read().count
     let _ = Windows.title(p.address,data+32)
     let caret = Drawing.send(p.address,14,0,0).to_u64()
     let _ = Drawing.send(p.address,0xb1,caret,caret)
@@ -144,20 +149,24 @@ fn pane_tick(p: PaneWindow) needs { std.Unsafe, Pane, Windows, Drawing, SizeWatc
     Pane.layout()
 }
 
-fn pane_cell(item: ListText, raw: u64) needs { Pane, Windows, std.Unsafe } {
-    let row = Pane.row(item.row)
+fn pane_cell(p: PaneWindow, item: ListText, raw: u64) needs { Cell, Windows, std.Unsafe } {
+    let row = pane_row(p,item.row)
     if row == 0 { return }
     let folder = (std.ffi.Ptr.from_raw<u32>(row+16).read() & 16) != 0
     if (item.mask & 2) != 0 { std.ffi.MutPtr.from_raw<i32>(raw+36).write(if folder { 0 } else { 1 }) }
     if (item.mask & 1) == 0 || item.capacity <= 0 || item.text == 0 { return }
     if item.column == 0 { let _ = Windows.copy(item.text,row+28,item.capacity) }
     else if folder { std.ffi.MutPtr.from_raw<u16>(item.text).write(0) }
-    else { Pane.format(item.text,item.capacity,std.ffi.Ptr.from_raw<u64>(row).read()) }
+    else {
+        let text = [0u16;48]
+        cell_size(mut text,std.ffi.Ptr.from_raw<u64>(row).read(),0,false)
+        let _ = Cell.copy(item.text,text,item.capacity)
+    }
 }
 
 @export("lx_win_pane")
 pub fn pane_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { PaneNative, MainUI, Pane, Windows, Drawing, std.Unsafe, SizeWatch, Ui, DirectoryPage } {
+    provide { Cell, PaneNative, MainUI, Pane, Windows, Drawing, std.Unsafe, SizeWatch, Ui, DirectoryPage } {
         if msg == 0x138 || msg == 0x133 { return window_static(w) }
         if msg == 0x14 {
             let style = PaintStyle {}
@@ -169,7 +178,17 @@ pub fn pane_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
         }
         let p = PaneWindow {}
         Pane.state(mut p)
-        if msg == 0x113 { pane_tick(p); return 0 }
+        if msg == 0x113 {
+            if p.busy != 0 { return 0 }
+            if p.loading == 0 { pane_tick(p,0); return 0 }
+            let data = pane_receive(p.mail,0)
+            if data == 0 { return 0 }
+            PaneNative.loading(0)
+            let failed = std.ffi.Ptr.from_raw<PaneData>(data).read().failed != 0
+            pane_tick(p,data)
+            pane_dispose(if failed { data } else { p.data })
+            return 0
+        }
         if msg == 5 && p.table != 0 {
             pane_resize(p,(l & 65535).to_i32(),((l >> 16) & 65535).to_i32())
             return 0
@@ -188,18 +207,27 @@ pub fn pane_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
             let header = std.ffi.Ptr.from_raw<NotifyHeader>(l).read()
             if header.source == p.table {
                 if header.code == 0xfffffffd { pane_open(p,std.ffi.Ptr.from_raw<i32>(l+24).read()) }
-                if header.code == 0xffffff4f { pane_cell(std.ffi.Ptr.from_raw<ListText>(l+24).read(),l+24) }
+                if header.code == 0xffffff4f { pane_cell(p,std.ffi.Ptr.from_raw<ListText>(l+24).read(),l+24) }
                 return 0
             }
         }
-        if msg == 2 { let _ = Windows.stop(hwnd,1); Pane.drop(); return 0 }
+        if msg == 2 {
+            let _ = Windows.stop(hwnd,1)
+            let _ = PaneNative.advance()
+            let _ = pane_receive(p.mail,1)
+            PaneNative.loading(0)
+            Pane.install(0)
+            Pane.attach(PaneWindow {})
+            pane_dispose(p.data)
+            return 0
+        }
         Windows.defaultProc(hwnd,msg,w,l)
     }
 }
 
 @export("lx_pane_toggle_ui")
 pub fn pane_toggle_ui(cls: u64, proc: u64, up: u64, refresh: u64, close: u64) {
-    provide { Pane, Popup, Windows, Dialog, Drawing } {
+    provide { Pane, Popup, Windows, Dialog, Drawing, NavigationPaths, std.Unsafe } {
         let p = PaneWindow {}
         Pane.state(mut p)
         if p.busy != 0 { return }
@@ -239,7 +267,7 @@ pub fn pane_toggle_ui(cls: u64, proc: u64, up: u64, refresh: u64, close: u64) {
         Pane.layout()
         let _ = Popup.show(h,4)
         let path = [0u16;32768]
-        if Pane.picked(mut path) != 0 { Pane.load(path) }
+        if seed_path(22,mut path) == 1 { Pane.load(path) }
         else { Pane.init(p.cwd) }
         let _ = Dialog.select(p.table)
     }
@@ -247,7 +275,7 @@ pub fn pane_toggle_ui(cls: u64, proc: u64, up: u64, refresh: u64, close: u64) {
 
 @export("lx_pane_keys")
 pub fn pane_keys(mut msg: WindowMessage) -> i32 {
-    provide { PaneNative, MainUI, Events, Pane, Dialog, Ui, Drawing, Windows } {
+    provide { std.Unsafe, PaneNative, MainUI, Events, Pane, Dialog, Ui, Drawing, Windows } {
         if msg.code != 0x100 && msg.code != 0x104 { return 0 }
         let p = PaneWindow {}
         Pane.state(mut p)
@@ -279,7 +307,7 @@ pub fn pane_keys(mut msg: WindowMessage) -> i32 {
         else if action == 10 { let _ = Pane.mark(p.table,0x102b,every,[0u32,0,0,2,2,0,0,0,0,0]) }
         else if action == 11 {
             let index = Drawing.send(p.table,0x100c,every,1).to_i32()
-            provide { std.Unsafe } { pane_open(p,index) }
+            pane_open(p,index)
         } else if action == 12 { pane_up(p) }
         else if action < 0 {
             let _ = Events.translate(mut msg)

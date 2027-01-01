@@ -6,7 +6,7 @@ extern service QuickWin {
     fn substring(@ptr name: [u16], @ptr term: [u16]) -> u64 = "StrStrIW"
     fn length(pointer: u64) -> u64 = "wcslen"
     fn upper(code: u16) -> u16 = "towupper"
-    fn equal(a: u16, b: u16) -> i32 = "lx_quick_equal"
+    fn equal(@ptr a: [u16], n: i32, @ptr b: [u16], m: i32, ignore: i32) -> i32 = "CompareStringOrdinal"
 }
 
 fn quick_space(c: u16) -> bool { c == 32 || c == 9 }
@@ -20,7 +20,7 @@ fn quick_letter(a: u16, b: u16) -> bool needs { QuickWin } {
         let c = a | 32
         return c >= 97 && c <= 122 && c == (b | 32)
     }
-    QuickWin.equal(a, b) != 0
+    QuickWin.equal([a],1,[b],1,1) == 2
 }
 
 // Decide once per query, never on every folder visited by the disk walker.

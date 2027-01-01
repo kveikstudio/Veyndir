@@ -6,7 +6,8 @@ extern service ConflictWindow {
     fn enabled(hwnd: u64) -> i32 = "IsWindowEnabled"
     fn focus(dc: u64, rect: WinRect) -> i32 = "DrawFocusRect"
     fn destination() -> u64 = "lx_cf_dest"
-    fn value(entry: u64, column: i32, out: u64, capacity: i32) = "lx_cf_value"
+    fn active(hwnd: u64) -> u64 = "GetLastActivePopup"
+    fn heading(@ptr mut out: [u16], verb: i32, count: u32, label: i32, total: u32, items: i32) = "lx_cf_head"
     fn text(hwnd: u64, @ptr s: [u16]) -> i32 = "SetWindowTextW"
     fn state(table: u64, msg: u32, index: u64, @ptr fields: [u64]) -> i64 = "SendMessageW"
 }
@@ -47,12 +48,49 @@ fn cf_selected(ctx: u64) needs { std.Unsafe, Windows, ConflictWindow, TransferNa
     let _ = Windows.title(cf_handle(ctx+120),Windows.string(if peer != 0 { 383 } else { 384 }))
 }
 
-fn cf_cell(ctx: u64, item: ListText) needs { std.Unsafe, ConflictWindow, Windows } {
+fn cf_timestamp(mut text: [u16], t: [u16]) {
+    let n = path_length(text)
+    // Five UTF-16 units for the separator, plus a four- or five-digit year.
+    if n+25 > text.len() { return }
+    text[n] = 32
+    text[n+1] = 32
+    text[n+2] = 183
+    text[n+3] = 32
+    text[n+4] = 32
+    let pos = n+5
+    cell_date(mut text[pos..],t)
+    let space = pos + if t[0] > 9999 { 11u64 } else { 10u64 }
+    for i in 0..6 { text[space+1+i] = text[space+3+i] }
+}
+
+fn cf_value(entry: u64, item: ListText) needs { std.Unsafe, Cell, Windows, TransferNames } {
+    let source = item.column == 1
+    let p = if source { entry+24 } else { entry+76 }
+    // Both Windows structures begin with attributes and three FILETIMEs.
+    // Only BY_HANDLE_FILE_INFORMATION includes a volume serial before size.
+    let fields = std.ffi.Ptr.from_raw<u32>(p)
+    let text = [0u16;96]
+    if (fields.read() & 16) != 0 {
+        let _ = cf_copy(Windows.string(19),mut text)
+    } else {
+        let i = if source { 8u64 } else { 7u64 }
+        let bytes = (fields.read_at(i).to_u64() << 32) | fields.read_at(i+1).to_u64()
+        cell_size(mut text,bytes,0,false)
+    }
+    let stamp = fields.read_at(5).to_u64() | (fields.read_at(6).to_u64() << 32)
+    let local = 0u64
+    let t = [0u16;8]
+    if Cell.local(mut stamp,mut local) != 0 && Cell.time(mut local,mut t) != 0 { cf_timestamp(mut text,t) }
+    let _ = Cell.copy(item.text,text,item.capacity)
+}
+
+
+fn cf_cell(ctx: u64, item: ListText) needs { std.Unsafe, Cell, Windows, TransferNames } {
     if (item.mask & 1) == 0 || item.capacity <= 0 || item.text == 0 { return }
     let entry = cf_entry(ctx,item.row.to_i64())
     if entry == 0 { return }
     if item.column == 1 || item.column == 2 {
-        ConflictWindow.value(entry,item.column,item.text,item.capacity)
+        cf_value(entry,item)
     } else if item.column == 0 || item.column == 3 {
         let src = cf_handle(entry + (if item.column == 0 { 8u64 } else { 16u64 }))
         let _ = Windows.copy(item.text,src,item.capacity)
@@ -95,7 +133,7 @@ fn cf_choice(id: u64) -> i32 {
 
 @export("lx_win_conflict")
 pub fn conflict_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { std.Unsafe, Windows, Drawing, Ui, TransferNames, ConflictWindow } {
+    provide { std.Unsafe, Windows, Drawing, Ui, TransferNames, ConflictWindow, Cell } {
         let ctx = window_context(hwnd,msg,l)
         if ctx != 0 {
             if msg == 0x138 { return window_static(w) }
@@ -122,7 +160,7 @@ pub fn conflict_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
     }
 }
 
-fn cf_controls(ctx: u64, h: u64, head: u64) -> u64 needs { std.Unsafe, Windows, Drawing, ConflictWindow, TransferNames } {
+fn cf_controls(ctx: u64, h: u64, head: [u16]) -> u64 needs { std.Unsafe, Windows, Drawing, ConflictWindow, TransferNames } {
     let style = PaintStyle {}
     Drawing.style(mut style)
     let dpi = style.dpi
@@ -134,7 +172,8 @@ fn cf_controls(ctx: u64, h: u64, head: u64) -> u64 needs { std.Unsafe, Windows, 
     let b = rect.bottom
     let offset = paint_px(108,dpi)
     let row = paint_px(22,dpi)
-    let _ = window_label(h,head,0x80,left,paint_px(17,dpi),width,row,style.heavy)
+    let heading = window_label(h,0,0x80,left,paint_px(17,dpi),width,row,style.heavy)
+    let _ = ConflictWindow.text(heading,head)
     let _ = window_label(h,Windows.string(200),0x80,left,paint_px(46,dpi),paint_px(98,dpi),row,style.heavy)
     let _ = window_label(h,ConflictWindow.destination(),0x8080,left+offset,paint_px(46,dpi),width-offset,row,style.face)
     let minimum = paint_px(50,dpi)
@@ -175,9 +214,28 @@ fn cf_controls(ctx: u64, h: u64, head: u64) -> u64 needs { std.Unsafe, Windows, 
     table
 }
 
-@export("lx_cf_show")
-pub fn conflict_show(ctx: u64, owner: u64, h: u64, head: u64) -> i32 {
+@export("lx_cf_owner")
+pub fn cf_owner(main_window: u64) -> u64 {
+    provide { ConflictWindow, Dialog } {
+        if main_window == 0 { return 0 }
+        let owner = ConflictWindow.active(main_window)
+        if owner != 0 && Dialog.alive(owner) != 0 { owner } else { main_window }
+    }
+}
+
+@export("lx_cf_choose")
+pub fn conflict_choose(ctx: u64, parent: u64, cls: u64, callback: u64, brush: u64) -> i32 {
     provide { std.Unsafe, Windows, Drawing, ConflictWindow, TransferNames, Popup, Dialog } {
+        let owner = cf_owner(parent)
+        let h = window_popup(owner,cls,callback,386,922,484,brush,0,0x10000,0x82c80000,1,ctx)
+        if h == 0 { return -1 }
+        let conflicts = cf_count(ctx).to_u32()
+        let total = std.ffi.Ptr.from_raw<u32>(ctx+68).read()
+        let moving = std.ffi.Ptr.from_raw<i32>(ctx+76).read() != 0
+        let head = [0u16;150]
+        ConflictWindow.heading(mut head,if moving { 149 } else { 148 },conflicts,
+            if conflicts == 1 { 388 } else { 389 },total,if total == 1 { 390 } else { 391 })
+
         std.ffi.MutPtr.from_raw<u64>(ctx+88).write(h)
         let table = cf_controls(ctx,h,head)
         if table == 0 { let _ = Windows.destroy(h); return -1 }
@@ -198,4 +256,12 @@ test "transfer dialog ignores unrelated messages and closes safely" {
     assert cf_choice(610) == 1 && cf_choice(611) == 2
     assert cf_choice(2) == -1 && cf_choice(612) == -1
     assert cf_choice(1) == 0 && cf_choice(613) == 0
+}
+
+test "conflict date follows size with one space between day and time" {
+    let text = [0u16;96]
+    cell_size(mut text,42,0,false)
+    cf_timestamp(mut text,[2027u16,12,0,31,9,7,0,0])
+    assert text[6] == 183 && text[9] == 51 && text[19] == 32
+    assert text[20] == 48 && text[22] == 58 && text[24] == 55 && text[25] == 0
 }

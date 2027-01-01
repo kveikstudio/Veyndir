@@ -17,8 +17,9 @@ extern service PaneNative {
     fn logical(left: u64, right: u64) -> i32 = "StrCmpLogicalW"
     fn close(watch: u64) -> i32 = "FindCloseChangeNotification"
     fn create(n: u64, size: u64) -> u64 = "calloc"
-    fn begin(data: u64) -> i32 = "lx_pane_begin"
-    fn batch(right: i32) -> i32 = "lx_pane_batch"
+    fn advance() -> i32 = "lx_pane_advance"
+    fn loading(value: i32) = "lx_pane_loading"
+    fn batch(mut batch: SelectionBatch, code: i32) -> i32 = "lx_pane_batch"
 }
 
 @export("lx_pane_compare")
@@ -68,26 +69,44 @@ pub fn pane_dispose(ctx: u64) {
 
 @export("lx_pane_load_path")
 pub fn pane_load_path(path: [u16]) {
-    provide { PaneNative, RowMemory, Ui, Pane, DirectoryPage } {
+    provide { PaneNative, RowMemory, Ui, Pane, DirectoryPage, std.Unsafe } {
         let target = [0u16;32768]
         let error = pane_path(path,mut target)
         if error != 0 { Ui.alertUser(error); return }
         let data = PaneNative.create(1,65568)
         if data == 0 { Ui.alertUser(412); return }
         let _ = RowMemory.copy(data+32,target,(path_length(target)+1)*2)
-        if PaneNative.begin(data) == 0 { pane_dispose(data); Ui.alertUser(413); return }
+
         let p = PaneWindow {}
         Pane.state(mut p)
+        let serial = PaneNative.advance()
+        let _ = pane_receive(p.mail,1)
+        let prefix = std.ffi.MutPtr.from_raw<PaneData>(data)
+        prefix.write(PaneData { serial, hidden: p.hidden })
+        let running = pane_submit(p.mail,p.worker,data)
+        PaneNative.loading(running)
+        if running == 0 { pane_dispose(data); Ui.alertUser(413); return }
         let _ = Pane.title(p.address,path)
         let _ = DirectoryPage.timer(p.host,1,25,0)
     }
 }
 
-fn pane_transfer(right: i32) needs { Pane, PaneNative, MainUI } {
+fn pane_transfer(right: i32) needs { Pane, PaneNative, MainUI, std.Unsafe } {
     let p = PaneWindow {}
     Pane.state(mut p)
     if p.busy != 0 || p.loading != 0 || p.path == 0 { return }
-    if PaneNative.batch(right) == 0 { return }
+    let left = MainState {}
+    MainUI.state(mut left)
+    let other = std.ffi.Ptr.from_raw<PaneData>(p.data).read()
+    let batch = SelectionBatch {
+        list: if right != 0 { p.left } else { p.table },
+        rows: if right != 0 { left.rows } else { other.rows },
+        visible: if right != 0 { left.visible } else { other.count },
+        source: if right != 0 { p.cwd } else { p.path },
+        target: if right != 0 { p.path } else { p.cwd },
+        padding: 0, paths: 0, results: 0, capacity: 0, used: 0
+    }
+    if PaneNative.batch(mut batch,if right != 0 { 1 } else { 2 }) == 0 { return }
     Pane.state(mut p)
     if right != 0 {
         if p.path != 0 { Pane.init(p.path) }

@@ -25,7 +25,7 @@ extern service TagUI {
     fn focus(control: u64) -> u64 = "SetFocus"
     fn invalidate(control: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
     fn commit(color: i32) -> i32 = "lx_tag_apply"
-    fn refresh() -> i32 = "lx_tag_refresh"
+    fn filtered() -> i32 = "lx_tag_filtered"
 }
 
 // Windows COLORREF uses BGR order. The DIB below needs opaque ARGB.
@@ -144,7 +144,7 @@ fn tag_write_locked(color: i32) -> i32 needs { TagUI } {
 
 @export("lx_tag_action")
 pub fn tag_action(code: i32, searching: i32, selected: i32, win: u64, list: u64, filter: u64) {
-    provide { TagUI, Windows } {
+    provide { TagUI, Windows, MainUI } {
         if searching != 0 { TagUI.alert(674); return }
         if code >= 219 && code <= 227 {
             let query = [0u16;80]
@@ -165,7 +165,7 @@ pub fn tag_action(code: i32, searching: i32, selected: i32, win: u64, list: u64,
             if TagUI.message(win,Windows.string(675),Windows.string(660),0x124) != 6 { return }
         } else if color < 0 || selected < 0 { return }
         if tag_write_locked(color) == 0 { TagUI.alert(673) }
-        if TagUI.refresh() == 0 { let _ = TagUI.invalidate(list,0,0) }
+        if TagUI.filtered() != 0 { MainUI.rebuild() } else { let _ = TagUI.invalidate(list,0,0) }
         let _ = TagUI.focus(list)
     }
 }

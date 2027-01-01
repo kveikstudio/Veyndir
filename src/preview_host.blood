@@ -1,0 +1,233 @@
+namespace veyndir
+
+// PreviewHost is UI-thread only. The worker borrows only a result and the
+// SRW-locked queue. Never write back a host snapshot after a reentrant call.
+@derive(Copy)
+@repr(C)
+struct PreviewHost {
+    hwnd: u64 = 0
+    edit: u64 = 0
+    heading: u64 = 0
+    mono: u64 = 0
+    glyph: u64 = 0
+    paper: u64 = 0
+    current: u64 = 0
+    ready: i32 = 0
+    index: i32 = 0
+    hover: i32 = -1
+    pad: i32 = 0
+}
+
+extern service PeekHost {
+    fn host() -> u64 = "lx_peek_host"
+    fn queue() -> u64 = "lx_peek_queue"
+    fn worker() -> u64 = "lx_peek_worker"
+    fn player() -> u64 = "lx_peek_player"
+    fn movie(hwnd: u64, result: u64) -> u64 = "lx_peek_movie"
+    fn pick() -> i32 = "lx_peek_pick"
+    fn create(mut scene: PreviewScene) -> u64 = "lx_peek_create"
+    fn visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn leaf(path: u64) -> u64 = "PathFindFileNameW"
+    fn length(path: u64) -> u64 = "wcslen"
+    fn copy(dest: u64, source: u64, bytes: u64) -> u64 = "memcpy"
+}
+
+fn peek_row(ctx: u64, index: i32) -> bool needs { std.Unsafe, MainUI, PeekHost, NavigationPaths, Windows, Cell } {
+    let list = MainState {}
+    MainUI.state(mut list)
+    if index < 0 || index >= list.visible { return false }
+    let row = std.ffi.Ptr.from_raw<u64>(list.rows).read_at(index.to_u64())
+    let info = std.ffi.Ptr.from_raw<ListingRow>(row).read()
+    let cwd = NavigationPaths.path(3)
+    let name = row+28
+    let used = PeekHost.length(cwd)
+    let count = PeekHost.length(name)
+    if used == 0 || used >= 32768 || count == 0 { return false }
+    let slash = std.ffi.Ptr.from_raw<u16>(cwd).read_at(used-1) != 92
+    let at = if slash { used+1 } else { used }
+    if at+count >= 32768 { return false }
+    let _ = PeekHost.copy(ctx,cwd,used*2)
+    if slash { std.ffi.MutPtr.from_raw<u16>(ctx).write_at(used,92) }
+    let _ = PeekHost.copy(ctx+2*at,name,2*(count+1))
+    let _ = Windows.copy(ctx+peek_title,PeekHost.leaf(name),300)
+    std.ffi.MutPtr.from_raw<u32>(ctx+peek_tail+44).write(info.attr)
+    let kind = info.bits & 7
+    let text = [0u16;64]
+    if kind == 1 || kind == 3 { let _ = Windows.copy(ctx+peek_title+600,Windows.string(19),64) }
+    else {
+        cell_size(mut text,info.bytes,0,false)
+        let _ = Cell.copy(ctx+peek_title+600,text,64)
+    }
+    let stamp = info.modified
+    let local = 0u64
+    let parts = [0u16;8]
+    if Cell.local(mut stamp,mut local) != 0 && Cell.time(mut local,mut parts) != 0 {
+        cell_date(mut text,parts)
+        let _ = Cell.copy(ctx+peek_title+728,text,64)
+    }
+    true
+}
+
+@export("lx_peek_reset")
+pub fn peek_reset() {
+    provide { std.Unsafe, PeekHost, Windows } {
+        let player = PeekHost.player()
+        if player != 0 { let _ = Windows.destroy(std.ffi.Ptr.from_raw<u64>(player).read()) }
+        let host = std.ffi.MutPtr.from_raw<PreviewHost>(PeekHost.host())
+        let old = host.read()
+        let edit = old.edit
+        let current = old.current
+        old.edit = 0
+        old.current = 0
+        old.ready = 0
+        host.write(old)
+        preview_clear(PeekHost.queue(),old.hwnd,edit,current)
+    }
+}
+
+@export("lx_peek_step")
+pub fn peek_step(delta: i32, page: i32) {
+    provide { std.Unsafe, PeekHost, MainUI, Drawing } {
+        let list = MainState {}
+        MainUI.state(mut list)
+        let host = std.ffi.MutPtr.from_raw<PreviewHost>(PeekHost.host())
+        let s = host.read()
+        if s.hwnd == 0 || list.visible <= 0 { return }
+        let index = s.index
+        if page < 0 {
+            if list.visible <= 1 { return }
+            index = (index+list.visible+delta)%list.visible
+        }
+        if index < 0 || index >= list.visible { return }
+        peek_reset()
+        let style = PaintStyle {}
+        Drawing.style(mut style)
+        let updated = host.read()
+        updated.index = index
+        host.write(updated)
+        peek_select(updated.hwnd,list.list,index,if page < 0 { 0 } else { page.to_u32() },list.visible,style.dpi)
+    }
+}
+
+@export("lx_peek_show")
+pub fn peek_show(owner: u64) {
+    provide { std.Unsafe, PeekHost, MainUI, Events, Windows } {
+        let host = std.ffi.MutPtr.from_raw<PreviewHost>(PeekHost.host())
+        let old = host.read()
+        if old.hwnd != 0 { let _ = Windows.destroy(old.hwnd); return }
+        let index = PeekHost.pick()
+        let list = MainState {}
+        MainUI.state(mut list)
+        if index < 0 || index >= list.visible { return }
+        let scene = PreviewScene {}
+        let hwnd = PeekHost.create(mut scene)
+        if hwnd == 0 { return }
+        host.write(PreviewHost { hwnd, index, heading:scene.heading, mono:scene.mono, glyph:scene.glyph, paper:scene.paper })
+        peek_step(0,0)
+        if host.read().hwnd == hwnd && PeekHost.visible(owner) != 0 {
+            let _ = Events.show(hwnd,5)
+            let _ = Events.focus(hwnd)
+        }
+    }
+}
+
+@export("lx_peek_adopt")
+pub fn peek_adopt(hwnd: u64) -> u64 {
+    provide { std.Unsafe, PeekHost, Windows } {
+        let current = preview_take(PeekHost.queue())
+        if current == 0 { return 0 }
+        let host = std.ffi.MutPtr.from_raw<PreviewHost>(PeekHost.host())
+        let result = std.ffi.Ptr.from_raw<PeekResult>(current+peek_tail).read()
+        let s = host.read()
+        s.current = current
+        s.ready = 1
+        host.write(s)
+        if result.video != 0 && PeekHost.movie(hwnd,current) == 0 { let _ = Windows.copy(current+peek_note,Windows.string(41),192) }
+        if result.text != 0 { result.text } else { 1 }
+    }
+}
+
+// Decimal fields are bounded by the calling code (u32 and at least 24
+// units left). The two locale templates keep their translated suffixes.
+fn peek_decimal(mut out: [u16], mut n: u64, value: u32) {
+    let v = value
+    let width = 1u64
+    while v >= 10 { width += 1; v /= 10 }
+    if n+width >= out.len() { return }
+    cell_decimal(mut out,n,width,value.to_u64())
+    n += width
+    out[n] = 0
+}
+
+fn peek_append(mut out: [u16], mut n: u64, text: u64) needs { std.Unsafe } {
+    let p = std.ffi.Ptr.from_raw<u16>(text)
+    let i = 0u64
+    while n+1 < out.len() {
+        let c = p.read_at(i)
+        if c == 0 { break }
+        out[n] = c
+        n += 1
+        i += 1
+    }
+    out[n] = 0
+}
+
+fn peek_scene(mut scene: PreviewScene) needs { std.Unsafe, PeekHost } {
+    let s = std.ffi.Ptr.from_raw<PreviewHost>(PeekHost.host()).read()
+    scene.heading = s.heading
+    scene.mono = s.mono
+    scene.glyph = s.glyph
+    scene.paper = s.paper
+    scene.edit = s.edit
+    scene.hover = s.hover
+    if s.current == 0 { return }
+    let d = std.ffi.Ptr.from_raw<PeekResult>(s.current+peek_tail).read()
+    scene.title = s.current+peek_title
+    scene.note = s.current+peek_note
+    scene.pixels = d.pixels
+    scene.text = d.text
+    scene.width = d.width.to_i32()
+    scene.height = d.height.to_i32()
+    scene.page = d.page.to_i32()
+    scene.pages = d.pages.to_i32()
+}
+
+fn peek_literal(mut text: [u16], mut n: u64, part: [u16]) {
+    if n+part.len() >= text.len() { return }
+    for c in part { text[n] = c; n += 1 }
+    text[n] = 0
+}
+fn peek_labels(title: u64, mut position: [u16], mut meta: [u16]) needs { std.Unsafe } {
+    let d = std.ffi.Ptr.from_raw<PeekResult>(title-peek_title+peek_tail).read()
+    let n = 0u64
+    peek_decimal(mut position,mut n,(d.index+1).to_u32())
+    peek_literal(mut position,mut n,[32u16,32,32,47,32,32,32])
+    peek_decimal(mut position,mut n,d.count.to_u32())
+    n = 0
+    let sep = [32u16,32,32,32,32,183,32,32,32,32,32]
+    let note = title+peek_note-peek_title
+    let pdf = d.pixels != 0 && d.pages != 0
+    if pdf || (d.text != 0 && std.ffi.Ptr.from_raw<u16>(note).read() != 0) {
+        peek_append(mut meta,mut n,note)
+        peek_literal(mut meta,mut n,sep)
+    } else if d.pixels != 0 {
+        peek_decimal(mut meta,mut n,d.source_width)
+        peek_literal(mut meta,mut n,[32u16,215,32])
+        peek_decimal(mut meta,mut n,d.source_height)
+        peek_literal(mut meta,mut n,[32u16,112,120])
+        peek_literal(mut meta,mut n,sep)
+    }
+    peek_append(mut meta,mut n,title+600)
+    if !pdf {
+        peek_literal(mut meta,mut n,sep)
+        peek_append(mut meta,mut n,title+728)
+    }
+}
+
+test "Quick Look numbers cover the full unsigned range without overflow" {
+    let out = [0u16;12]
+    let n = 0u64
+    peek_decimal(mut out,mut n,0)
+    peek_decimal(mut out,mut n,4294967295)
+    assert n == 11 && out[0] == 48 && out[1] == 52 && out[10] == 53 && out[11] == 0
+}

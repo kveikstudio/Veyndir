@@ -109,51 +109,68 @@ fn resolve_action(code: i32, searching: i32, multiple: i32) -> i32 {
 }
 
 
+fn show_gallery(mode: i32) needs { Ui, MainUI, Events, FileShell, std.Unsafe } {
+    Ui.showGallery(mode)
+    let _ = FileShell.invalidate(Ui.button(15),0,1)
+    let s = MainState {}
+    MainUI.state(mut s)
+    let _ = Events.focus(s.list)
+}
+
+fn dispatch_selected_path(code: i32) needs { Ui, NavigationPaths, std.Unsafe } {
+    let path = [0u16;32768]
+    let kind = seed_path(5,mut path)
+    if code == 54 && kind == 1 { Ui.terminalAt(path) }
+    if code == 56 && kind == 2 && Ui.archive(path) != 0 { Ui.unpackFile(path) }
+}
+
 // Resolve search restrictions before touching the filesystem or opening
 // a modal window. Only commands acting on one row need a focused item.
-fn dispatch(request: i32) needs { Ui } {
-    let multi = if request == 32 { Ui.multipleRows() } else { 0 }
-    let code = resolve_action(request,Ui.searching(),multi)
+fn dispatch(request: i32) needs { Ui, MainUI, Events, FileShell, Windows, Navigation, NavigationPaths, std.Unsafe } {
+    let s = MainState {}
+    MainUI.state(mut s)
+    let multi = if request == 32 && Events.send(s.list,0x1032,0,0) > 1 { 1i32 } else { 0i32 }
+    let code = resolve_action(request,s.search,multi)
     if code == -1 { Ui.alertUser(265); return }
     if code == -3 { Ui.setStatus(256); return }
     if code >= 250 && code <= 256 { Ui.thumbOptions(code); return }
-    if code == 210 || (code >= 80 && code <= 89) { Ui.useTools(code); return }
+    if code == 210 || (code >= 80 && code <= 89) { tools_action(code); return }
     if code >= 211 && code <= 229 { Ui.useTag(code); return }
     if code >= 230 && code <= 249 { Ui.themeOptions(code); return }
     if code >= 200 && code <= 202 { Ui.saveTheme(code-200); return }
-    if code == 203 { Ui.showWelcome(); return }
+    if code == 203 { MainUI.welcome(); return }
     if code >= 90 && code <= 98 { Ui.saveLanguage(code-90); return }
     if code == 30 { create_folder(); return }
-    if code == 31 { Ui.shellMenu(); return }
-    if code == 33 { Ui.shellCopy(); return }
-    if code == 34 { Ui.shellCut(); return }
+    if code == 31 { Ui.context(0); return }
+    if code == 33 { Ui.shell(b"copy\0"); return }
+    if code == 34 { Ui.shell(b"cut\0"); return }
     if code >= 35 && code <= 37 { Ui.transferFiles(code); return }
-    if code == 38 { Ui.properties(); return }
-    if code == 39 { Ui.exploreHere(); return }
-    if code == 45 { Ui.dragFiles(); return }
+    if code == 38 { Ui.shell(b"properties\0"); return }
+    if code == 39 { folder_window(2,0); return }
+    if code == 45 { Ui.busy(1); Ui.shell(b"drag\0"); Ui.busy(0); return }
     if code == 46 { Ui.pinHere(); return }
     if code == 47 { Ui.searchTree(); return }
-    if code == 48 { Ui.showHelp(); return }
-    if code == 49 { Ui.newWindow(); return }
-    if code == 52 { Ui.undoLastBatch(); return }
+    if code == 48 { let _ = Ui.showHelp(Ui.owner(),Windows.string(261),Windows.string(262),0); return }
+    if code == 49 { folder_window(0,0); return }
+    if code == 52 { Ui.undoLastBatch(); let _ = FileShell.invalidate(Ui.button(8),0,1); return }
     if code == 53 { Ui.openTerminal(); return }
     if code == 57 { Ui.showFolders(); return }
     if code == 58 { Ui.showExtras(); return }
-    if code == 59 { Ui.editAddress(); return }
-    if code == 60 || code == 61 { Ui.showGallery(code-60); return }
+    if code == 59 { event_control(-2,s.address,s); return }
+    if code == 60 || code == 61 { show_gallery(code-60); return }
     if code == 70 { Ui.openQuick(); return }
     if code == 71 { Ui.stageFiles(); return }
     if code == 72 { Ui.showShelf(); return }
-    let row = Ui.currentRow()
-    if row < 0 {
+    let row = Events.send(s.list,0x100c,0xffffffffffffffff,2).to_i32()
+    if row < 0 || row >= s.visible {
         if code == -2 { Ui.setStatus(256) }
         if code == 55 { Ui.alertUser(257) }
         return
     }
-    if code == -2 { Ui.revealItem(row) }
-    if code == 32 { Ui.editNameAt(row) }
+    if code == -2 { folder_window(1,row) }
+    if code == 32 { let _ = Events.send(s.list,0x1076,row.to_u64(),0) }
     if code == 51 { Ui.showPreview() }
-    if code == 54 && Ui.selectedFolder(row) != 0 { Ui.terminalAt(row) }
+    if code == 54 || code == 56 { dispatch_selected_path(code) }
     if code == 55 { Ui.packFiles() }
-    if code == 56 && Ui.selectedFolder(row) == 0 { Ui.unpackFile(row) }
+
 }

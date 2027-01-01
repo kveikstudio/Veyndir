@@ -1,0 +1,91 @@
+namespace veyndir
+
+// Shell operations run on the UI thread and can reenter the window through
+// modal dialogs. Store the busy flag before invoking any callback. Avoid
+// lending a mutable reference to that flag across a message loop.
+extern service UndoBridge {
+    fn busy() -> i32 = "lx_batch_busy"
+    fn setBusy(value: i32) = "lx_batch_lock"
+    fn paste() = "lx_batch_shell_paste"
+    fn same(a: u64, b: u64) -> i32 = "lstrcmpiW"
+    fn refresh(owner: u64, message: u32, word: u64, data: u64) -> i32 = "PostMessageW"
+    fn redraw(owner: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
+}
+
+@export("lx_undo_store")
+pub fn undo_store(mut slots: [u64], mut count: u64, batch: u64, owner: u64) {
+    if batch == 0 { return }
+    let retired = undo_push(mut slots,mut count,batch)
+    provide { UndoBridge, UndoNative, std.Unsafe } {
+        let item = retired
+        while item != 0 { item = undo_consume(item) }
+        if owner != 0 { let _ = UndoBridge.redraw(owner,0,0) }
+    }
+}
+
+fn undo_verify(path: u64, kind: i32, stamp: u64) -> bool needs { UndoNative, std.Unsafe } {
+    if path == 0 { return false }
+    let handle = UndoNative.open(path,128,7,0,3,0x02200000,0)
+    if handle == invalid_find { return false }
+    let now = UndoStamp {}
+    let ok = UndoNative.stamp(handle,mut now) != 0 &&
+             (now.file_low != 0 || now.file_high != 0) &&
+             undo_unchanged(kind,std.ffi.Ptr.from_raw<UndoStamp>(stamp).read(),now) != 0
+    let _ = UndoNative.close(handle)
+    ok
+}
+
+// Undo uses the same open handle for the identity check and the inverse.
+// Never open a replacement by name after the original object was verified.
+fn undo_inverse(step: u64) -> i32 needs { std.Unsafe, UndoNative, FileIdentity, FileBytes, Directory } {
+    let source = undo_field(step,24)
+    if source == 0 { return 0 }
+    let dst = undo_field(step,16)
+    let n = if dst == 0 { 0u64 } else { UndoNative.length(dst) }
+    if n >= 32768 { return 0 }
+
+    let kind = std.ffi.Ptr.from_raw<i32>(step+8).read()
+    let expected = std.ffi.Ptr.from_raw<UndoStamp>(step+40).read()
+    let file = UndoNative.open(source,0x10080,3,0,3,0x02200000,0)
+    if file == invalid_find { return 0 }
+    let now = UndoStamp {}
+    let result = 0i32
+    if n <= 260 {
+        let target = [0u16;260]
+        if n != 0 { let _ = UndoNative.copy(mut target,dst,n*2) }
+        result = bound_change(file,kind,expected,target[..n],mut now)
+    } else {
+        let target = Vec.filled<u16>(n,0)
+        let _ = UndoNative.copy(mut target,dst,n*2)
+        result = bound_change(file,kind,expected,target,mut now)
+    }
+    let _ = UndoNative.close(file)
+    result
+}
+
+@export("lx_undo_inverse")
+pub fn undo_retry(step: u64) -> i32 {
+    provide { std.Unsafe, UndoNative, FileIdentity, FileBytes, Directory } { undo_inverse(step) }
+}
+
+fn undo_plan(t: UndoTransfer, moving: i32) -> i32 needs { std.Unsafe, UndoNative } {
+    if UndoNative.build(t.plan,t.paths,t.count,moving) == 0 { return 0 }
+    let conflicts = std.ffi.Ptr.from_raw<u32>(t.plan+72).read()
+    let choice = if conflicts == 0 { 1i32 } else { UndoNative.choose(t.plan) }
+    if choice <= 0 { return choice }
+    // A user could replace the destination while the dialog was open.
+    if undo_verify(t.destination,undo_move,t.plan+16) { choice } else { 0 }
+}
+
+fn undo_entry(plan: u64, index: u32) -> u64 needs { std.Unsafe } {
+    undo_field(plan,0)+index.to_u64()*120
+}
+
+fn selection_refresh(status: i32) -> bool {
+    status == -1 || status == 139
+}
+
+test "partial recycle errors refresh the view but cancellations leave it alone" {
+    assert selection_refresh(-1) && selection_refresh(139)
+    assert !selection_refresh(-2) && !selection_refresh(0) && !selection_refresh(420)
+}

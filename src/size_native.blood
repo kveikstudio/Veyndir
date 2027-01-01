@@ -23,7 +23,6 @@ extern service GrepPanel {
     fn module(base: u64, @ptr mut exe: [u16], capacity: u32) -> u32 = "GetModuleFileNameW"
     fn copy(dest: u64, @ptr path: [u16], capacity: i32) -> u64 = "lstrcpynW"
     fn hits(ctx: u64) -> i32 = "lx_grep_count"
-    fn title(ctx: u64, done: i32) = "lx_grep_status"
     fn busy(value: i32) -> i32 = "lx_grep_busy"
     fn read(edit: u64, line: u64, capacity: i32) -> i32 = "GetWindowTextW"
     fn length(path: u64) -> u64 = "wcslen"
@@ -54,7 +53,7 @@ fn grep_shown(ctx: u64, row: i32) -> u64 needs { std.Unsafe } {
     std.ffi.Ptr.from_raw<u64>(ctx+grep_names).read_at(row.to_u64())
 }
 
-fn grep_tick(ctx: u64, table: u64, done: i32) needs { std.Unsafe, GrepPanel } {
+fn grep_tick(ctx: u64, table: u64) needs { std.Unsafe, GrepPanel } {
     let shown = std.ffi.MutPtr.from_raw<i32>(ctx+76)
     let root = ctx+grep_root
     let n = GrepPanel.length(root)
@@ -79,7 +78,6 @@ fn grep_tick(ctx: u64, table: u64, done: i32) needs { std.Unsafe, GrepPanel } {
         let _ = GrepPanel.item(table,0x1074,i.to_u64(),cell)
         i += 1
     }
-    GrepPanel.title(ctx,done)
 }
 
 fn grep_tool(mut path: [u16], n: u64) -> bool {
@@ -145,10 +143,11 @@ extern service SizePanel {
     fn prepare(job: u64, row: u64) -> i32 = "lx_size_prepare"
     fn submit(job: u64) -> i32 = "lx_size_enqueue"
     fn failed() = "lx_size_failed"
-    fn snapshot(mut count: i32, mut pending: i32, mut loading: i32) = "lx_usage_snapshot"
-    fn rank(ctx: u64) = "lx_usage_update"
+    fn snapshot(mut source: UsageSource) = "lx_usage_snapshot"
+    fn selectName(name: u64) = "lx_usage_select"
+    fn join(out: u64, base: u64, leaf: u64) -> i32 = "lx_cf_join"
+    fn clear(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
     fn attach(hwnd: u64) = "lx_usage_attach"
-    fn reveal(id: i32) -> i32 = "lx_usage_reveal"
     fn root(path: u64) -> i32 = "PathIsRootW"
     fn prompt(hwnd: u64, msg: u64, @ptr caption: [u16], style: u32) -> i32 = "MessageBoxW"
 }
@@ -184,17 +183,16 @@ fn usage_refresh(ctx: u64, timer: bool) -> i32 needs { std.Unsafe, SizePanel } {
     let p = std.ffi.Ptr.from_raw<UsageState>(ctx+528).read()
     if p.serial != SizePanel.serial() { return -1 }
     if !timer { return 0 }
-    let count = 0i32
-    let pending = 0i32
-    let loading = 0i32
-    SizePanel.snapshot(mut count,mut pending,mut loading)
-    if p.seen == count && p.left == pending && p.loading == loading { return 0 }
-    SizePanel.rank(ctx)
+    let source = UsageSource {}
+    SizePanel.snapshot(mut source)
+    if p.seen == source.count && p.left == source.left && p.loading == source.loading { return 0 }
+    usage_update_rows(ctx,source)
     1
 }
 
 @export("lx_usage_open")
-pub fn usage_open(owner: u64, focus: u64, name: u64, proc: u64, ctx: u64, cwd: u64, flags: i32, searching: i32) {
+pub fn usage_open(owner: u64, focus: u64, name: u64, proc: u64, ctx: u64, cwd: u64, flags: i32, searching: i32, busy: i32) {
+    if busy != 0 { return }
     provide { std.Unsafe, SizePanel, Windows, Ui, MainUI } {
         if searching != 0 { Ui.alertUser(12); return }
         if (flags & 2) == 0 && SizePanel.prompt(owner,Windows.string(13),[86u16,101,121,110,100,105,114,0],4) == 6 {
@@ -202,7 +200,7 @@ pub fn usage_open(owner: u64, focus: u64, name: u64, proc: u64, ctx: u64, cwd: u
             return
         }
         std.ffi.MutPtr.from_raw<i32>(ctx+528).write(SizePanel.serial())
-        SizePanel.rank(ctx)
+        usage_update(ctx)
         let hwnd = window_popup(owner,name,proc,16,984,632,0,8,1,0x80c80000,1,ctx)
         if hwnd == 0 { return }
         SizePanel.attach(hwnd)
@@ -216,7 +214,7 @@ pub fn usage_open(owner: u64, focus: u64, name: u64, proc: u64, ctx: u64, cwd: u
         }
         if p.current < 0 || p.current >= p.n { return }
         let id = std.ffi.Ptr.from_raw<UsageBox>(ctx).read_at(p.current.to_u64()).id
-        if id >= 0 && SizePanel.reveal(id) != 0 { main_post(owner,8); main_post(owner,82) }
+        if id >= 0 && usage_reveal(id) { main_post(owner,8); main_post(owner,82) }
     }
 }
 

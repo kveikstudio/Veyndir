@@ -86,17 +86,28 @@ fn grep_spawn(exe: [u16], mut command: [u16], wr: u64, sink: u64) -> u64 needs {
     process
 }
 
-fn grep_emit(ctx: u64, input: [u8]) needs { GrepProcessIO, GrepIO } {
+fn grep_publish(ctx: u64, row: [u16]) needs { std.Unsafe, GrepIO } {
+    if GrepIO.done(ctx) != 0 { return }
+    let ptr = GrepIO.allocate(row.len()*2)
+    if ptr == 0 { GrepIO.error(ctx); GrepIO.stop(ctx); return }
+    let _ = GrepIO.copy(ptr,row,row.len()*2)
+    let slot = GrepIO.hits(ctx)
+    std.ffi.MutPtr.from_raw<u64>(ctx+grep_names).write_at(slot.to_u64(),ptr)
+    GrepIO.publish(ctx)
+}
+
+
+fn grep_emit(ctx: u64, input: [u8]) needs { std.Unsafe, GrepProcessIO, GrepIO } {
     if input.len() == 0 || input.len() > 36000 { return }
     let row = [0u16;36001]
     let n = GrepProcessIO.utf16(65001,0,input,input.len().to_i32(),mut row,36000)
     if n > 0 && grep_line(mut row[..n.to_u64()]) != 0 {
-        GrepIO.publish(ctx,row[..n.to_u64()+1])
+        grep_publish(ctx,row[..n.to_u64()+1])
     }
 }
 
 // Decode only complete records so a multibyte character may cross a pipe read.
-fn grep_receive(ctx: u64, process: u64, rd: u64) needs { GrepProcessIO, GrepIO } {
+fn grep_receive(ctx: u64, process: u64, rd: u64) needs { std.Unsafe, GrepProcessIO, GrepIO } {
     let line = [0u8;36000]
     let chunk = [0u8;4096]
     let used = 0u64

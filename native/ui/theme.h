@@ -3,9 +3,17 @@
 #pragma once
 static BOOL night;
 static DWORD appearance,themeAccent;
-static COLORREF themeHot;
-static COLORREF ink,muted,teal,panelColor,surface,highlight,edge;
-static HBRUSH themeSurfaces[11];
+typedef struct {
+    HBRUSH background,bar;
+    HFONT face,heavy,icon;
+    COLORREF ink,muted,accent,surface,panel;
+    int dpi;
+    COLORREF edge,highlight,hot;
+    HFONT mini;
+} PaintStyle;
+static PaintStyle paintStyle;
+static COLORREF surface,highlight,edge;
+static HBRUSH themeSurfaces[10];
 _Static_assert(sizeof(MENUITEMINFOW)==80 && offsetof(MENUITEMINFOW,hbmpItem)==72 &&
     sizeof(BITMAPINFO)==44 && SM_CYMENUCHECK==72 && MIIM_BITMAP==128 &&
     LVM_GETHEADER==0x101f && LVM_SETBKCOLOR==0x1001 && LVM_SETTEXTBKCOLOR==0x1026 &&
@@ -13,22 +21,23 @@ _Static_assert(sizeof(MENUITEMINFOW)==80 && offsetof(MENUITEMINFOW,hbmpItem)==72
 extern DWORD lx_theme_number(const WCHAR *,size_t);
 extern int lx_theme_store(const WCHAR *,size_t,DWORD);
 extern void lx_theme_init(DWORD *,DWORD *);
-extern size_t lx_theme_palette(DWORD,DWORD,DWORD *,size_t,HBRUSH *,size_t);
+extern void lx_theme_palette(DWORD,DWORD,HBRUSH *,size_t,PaintStyle *,BOOL *);
 extern void lx_theme_menu(HMENU,DWORD,DWORD,UINT_PTR *,size_t);
 extern BOOL CALLBACK lx_theme_child(HWND,LPARAM);
 extern void lx_theme_apply(HWND,HBRUSH *,size_t,HBRUSH,WNDENUMPROC,SUBCLASSPROC);
 extern void lx_theme_refresh(HWND);
-extern int lx_theme_action(HWND,int,DWORD *,DWORD *);
+extern void lx_theme_action(HWND,int,DWORD *,DWORD *);
 int lx_theme_night(void){return night;}
 static DWORD prefNumber(const WCHAR *name){return lx_theme_number(name,wcslen(name)+1);}
 static BOOL saveNumber(const WCHAR *name,DWORD value){return lx_theme_store(name,wcslen(name)+1,value);}
 static void palette(void)
 {
-    DWORD colors[9];
-    size_t i=lx_theme_palette(appearance,themeAccent,colors,9,themeSurfaces,11);
-    night=(BOOL)colors[0];ink=colors[1];muted=colors[2];surface=colors[3];
-    panelColor=colors[4];edge=colors[5];teal=colors[6];highlight=colors[7];themeHot=colors[8];
-    white=themeSurfaces[i];pale=themeSurfaces[i+1];accent=themeSurfaces[10];
+    lx_theme_palette(appearance,themeAccent,themeSurfaces,ARRAYSIZE(themeSurfaces),&paintStyle,&night);
+    // Existing native dialogs borrow these handles and colors directly.
+    white=paintStyle.background;
+    surface=paintStyle.surface;
+    edge=paintStyle.edge;
+    highlight=paintStyle.highlight;
 }
 static void themeInit(void)
 {
@@ -54,12 +63,9 @@ _Static_assert(sizeof(HDITEMW)==72 && offsetof(HDITEMW,pszText)==8 && offsetof(H
     offsetof(HDITEMW,fmt)==28 && HDM_GETITEMW==0x120b,"Blood header item ABI");
 extern LRESULT CALLBACK lx_theme_header(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 static BOOL CALLBACK themeChild(HWND c,LPARAM unused){return lx_theme_child(c,(LPARAM)lx_theme_header);}
-static void themeWindow(HWND h){lx_theme_apply(h,themeSurfaces,11,white,lx_theme_child,lx_theme_header);}
+static void themeWindow(HWND h){lx_theme_apply(h,themeSurfaces,ARRAYSIZE(themeSurfaces),white,lx_theme_child,lx_theme_header);}
 static void themeRefresh(void){palette();lx_theme_refresh(win);}
-static void themeAction(int code)
-{
-    if(lx_theme_action(win,code,&appearance,&themeAccent))themeRefresh();
-}
+static void themeAction(int code){lx_theme_action(win,code,&appearance,&themeAccent);}
 static void themeSave(int mode){themeAction(200+mode);}
 _Static_assert(sizeof(CHOOSECOLORW)==72 && offsetof(CHOOSECOLORW,hwndOwner)==8 &&
     offsetof(CHOOSECOLORW,rgbResult)==24 && offsetof(CHOOSECOLORW,lpCustColors)==32 &&

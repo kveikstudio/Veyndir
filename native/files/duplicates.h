@@ -24,11 +24,6 @@ typedef struct {
 } DupScan;
 CHECK_SEARCH_STATE(DupScan);
 
-static BOOL dupAllowed(DWORD a)
-{
-    return a!=INVALID_FILE_ATTRIBUTES &&
-        !(a&(LINK|FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_RECALL_ON_OPEN|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
-}
 extern void lx_dup_paths(DupScan *,WCHAR *,size_t);
 void lx_dup_full(DupScan *d){InterlockedExchange(&d->limited,1);}
 void lx_dup_added(DupScan *d){InterlockedIncrement(&d->files);}
@@ -64,34 +59,10 @@ static DWORD WINAPI dupWorker(void *arg)
     DupScan *d=arg;
     return lx_dup_execute(d,d->path,N,d->left,DUP_CHUNK,d->right,DUP_CHUNK);
 }
-extern int lx_dup_status(int,int,int,int,int,int);
-int lx_dup_tick(DupScan *d,int done)
-{
-    LONG count=InterlockedCompareExchange(&d->shown,0,0);
-    if(ListView_GetItemCount(d->table)!=count)
-        ListView_SetItemCountEx(d->table,count,LVSICF_NOSCROLL|LVSICF_NOINVALIDATEALL);
-    WCHAR info[512];
-    int stateId=lx_dup_status(done,d->error,d->stop,d->limited,count,d->phase);
-    const WCHAR *state=UI(stateId);
-    fmt(info,UI(634),state,d->files,d->hashed,d->groups,count,d->skipped);
-    SetWindowTextW(d->info,info);
-    return count;
-}
-const WCHAR *lx_dup_path(DupScan *d,int index)
-{
-    if((UINT)index>=(UINT)d->shown)return NULL;
-    const WCHAR *path=d->rows[index].path;
-    return dupAllowed(GetFileAttributesW(path))?path:NULL;
-}
-void lx_dup_display(DupScan *d,int index,int column,WCHAR *dest,int capacity)
-{
-    if((UINT)index>=(UINT)d->shown)return;
-    DupRow *row=&d->rows[index];
-    WCHAR value[48];
-    if(column==0)fmt(value,L"%d",row->group);
-    else if(column==1)pretty(row->size,value);
-    StringCchCopyW(dest,capacity,column==2?row->path:value);
-}
+int lx_dup_count(DupScan *d){return InterlockedCompareExchange(&d->shown,0,0);}
+int lx_scan_counter(const volatile LONG *value){return *value;}
+_Static_assert(offsetof(DupScan,phase)==88 && offsetof(DupScan,error)==84 && offsetof(DupScan,groups)==76 &&
+    offsetof(DupScan,limited)==80 && offsetof(DupScan,skipped)==68 && offsetof(DupScan,hashed)==64,"Duplicate panel counters");
 extern void lx_dup_open(HWND,HWND,const WCHAR *,const WCHAR *,WNDPROC,LPTHREAD_START_ROUTINE,int *);
 static void duplicatesOpen(void)
 {

@@ -7,13 +7,19 @@ extern service PinStore {
     fn compare(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
     fn save(@ptr section: [u16], @ptr key: [u16], @ptr path: [u16], @ptr file: [u16]) -> i32 = "WritePrivateProfileStringW"
     fn erase(@ptr section: [u16], @ptr key: [u16], empty: u64, @ptr file: [u16]) -> i32 = "WritePrivateProfileStringW"
-    fn add(@ptr path: [u16]) = "lx_pin_add"
-    fn known(index: i32, path: u64) = "lx_place_known"
+    fn part(@ptr path: [u16]) -> u64 = "PathFindFileNameW"
+    fn copy(@ptr mut out: [u16], src: u64, bytes: u64) -> u64 = "memcpy"
+    fn item(side: u64, msg: u32, key: u64, @ptr label: [u16]) -> i64 = "SendMessageW"
+    fn size(path: u64) -> u64 = "wcslen"
+    fn label(index: i32) -> u64 = "lx_ui_string"
+    fn buffer() -> u64 = "lx_places_buffer"
+    fn count() -> i32 = "lx_places_count"
+    fn setCount(n: i32) = "lx_places_truncate"
+    fn savePath(dst: u64, @ptr path: [u16], bytes: u64) -> u64 = "memcpy"
     fn key(index: i32) -> u64 = "lx_place_key"
     fn folder(id: u64, flags: u32, token: u64, mut path: u64) -> i32 = "SHGetKnownFolderPath"
     fn release(path: u64) = "CoTaskMemFree"
     fn drives() -> u32 = "GetLogicalDrives"
-    fn drive(@ptr path: [u16]) = "lx_place_drive"
 }
 
 const pin_section: [u16;5] = [79,114,116,101,0]
@@ -23,29 +29,78 @@ fn read_pin(file: [u16], slot: u64, mut out: [u16]) -> u32 needs { PinStore } {
     PinStore.read(pin_section,key,[0u16],mut out,260,file)
 }
 
-fn pins_load(file: [u16]) needs { PinStore } {
+// Copy exactly one complete, terminated path into the shared place table.
+// Long known-folder paths cannot fit the MAX_PATH compatibility table.
+fn place_path(path: [u16]) -> bool needs { PinStore } {
+    let i = PinStore.count()
+    if i < 0 || i >= 48 { return false }
+    let n = path_length(path)
+    if n == 0 || n >= 260 || n >= path.len() { return false }
+    let _ = PinStore.savePath(PinStore.buffer()+i.to_u64()*520,path,(n+1)*2)
+    PinStore.setCount(i+1)
+    true
+}
+
+fn place_known(side: u64, name: u64, path: u64) needs { PinStore, Drawing } {
+    if path == 0 { return }
+    let n = PinStore.size(path)
+    if n == 0 || n >= 260 { return }
+    let local = [0u16;260]
+    let _ = PinStore.copy(mut local,path,(n+1)*2)
+    if place_path(local) { let _ = Drawing.send(side,0x180,0,name) }
+}
+
+@export("lx_place_home")
+pub fn place_home(side: u64, label: u64, path: u64) {
+    provide { PinStore, Drawing } { place_known(side,label,path) }
+}
+
+fn pins_load(side: u64, file: [u16]) needs { PinStore } {
     let path = [0u16;260]
+    let label = [0u16;264]
+    label[0] = 0x2605
+    for i in 1..4 { label[i] = 32 }
     for slot in 0..10 {
-        if read_pin(file,slot,mut path) != 0 { PinStore.add(path) }
+        if read_pin(file,slot,mut path) == 0 || !place_path(path) { continue }
+        let leaf = PinStore.part(path)
+        let n = PinStore.size(leaf)
+        let _ = PinStore.copy(mut label[4..],leaf,(n+1)*2)
+        let _ = PinStore.item(side,0x180,0,label)
     }
 }
 
-@export("lx_places")
-pub fn places() {
-    provide { PinStore } {
-        for i in 0..6 {
-            let path = 0u64
-            if PinStore.folder(PinStore.key(i.to_i32()),0x4000,0,mut path) >= 0 {
-                PinStore.known(i.to_i32(),path)
-            }
-            if path != 0 { PinStore.release(path) }
+fn place_drive_label(mut label: [u16], drive: u16) {
+    if label.len() < 2 { return }
+    for i in 0..label.len()-1 {
+        if label[i] == 0 { break }
+        if label[i] == 37 && label[i+1] == 99 {
+            label[i] = drive
+            for j in i+1..label.len()-1 { label[j] = label[j+1] }
+            return
         }
-        let drives = PinStore.drives()
-        for i in 0..26 {
-            if (drives & (1u32 << i.to_u32())) != 0 {
-                PinStore.drive([65u16+i.to_u16(),58,92,0])
-            }
+    }
+}
+
+fn places(side: u64) needs { PinStore, Drawing } {
+    for i in 0..6 {
+        let path = 0u64
+        if PinStore.folder(PinStore.key(i.to_i32()),0x4000,0,mut path) >= 0 {
+            place_known(side,PinStore.label(276+i.to_i32()),path)
         }
+        if path != 0 { PinStore.release(path) }
+    }
+    let drives = PinStore.drives()
+    let template = PinStore.label(282)
+    let n = PinStore.size(template)
+    let label = [0u16;32]
+    if n >= label.len() { return }
+    for i in 0..26 {
+        if (drives & (1u32 << i.to_u32())) == 0 { continue }
+        let letter = 65u16+i.to_u16()
+        if !place_path([letter,58u16,92,0]) { break }
+        let _ = PinStore.copy(mut label,template,(n+1)*2)
+        place_drive_label(mut label,letter)
+        let _ = PinStore.item(side,0x180,0,label)
     }
 }
 
@@ -133,4 +188,10 @@ test "pin toggles and drops share the same slots without overwriting another fav
     assert pin_plan(3,-1,5,5,0) == -2
     assert pin_notice(0,1,1,1) == 523
     assert pin_notice(1,1,1,1) == 517
+}
+
+test "sidebar drive labels replace localized placeholders and preserve trailing punctuation" {
+    let name = [97u16,32,37,99,58,0]
+    place_drive_label(mut name,90)
+    assert name[2] == 90 && name[3] == 58 && name[4] == 0
 }

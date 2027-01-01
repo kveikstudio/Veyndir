@@ -2,8 +2,6 @@ namespace veyndir
 
 extern service GalleryJobs {
     fn visible(item: i32) -> i32 = "lx_tile_visible"
-    fn photo(ctx: u64, @ptr path: [u16], width: i32, height: i32) = "lx_tile_photo"
-    fn decode(ctx: u64, mode: i32, width: i32, height: i32) -> i32 = "lx_tile_decode"
 }
 
 // Choose the oldest off-screen slot only when the cache is full.
@@ -45,53 +43,70 @@ fn cover_dimensions(w: i32, h: i32) -> i32 {
 
 // The worker lends a NUL-terminated folder and owns decoded pixels.
 // One bounded pass. Corrupt photos count towards the two attempts.
-fn cover_read(ctx: u64, folder: [u16], width: i32) needs { Directory, GalleryJobs } {
-    if width == 0 || folder.len() < 4 || folder.len() >= 32768 || folder[1] != 58 || folder[2] != 92 { return }
-    if Directory.drive([folder[0],58,92,0]) != 3 { return }
-    let attr = Directory.attributes(folder)
-    if (attr & 0x441416) != 16 { return }
-    let path = [0u16;32768]
-    let used = folder.len()-1
-    for i in 0..used { path[i] = folder[i] }
-    if append_leaf(mut path,used,[42u16]) == 0 { return }
-    let data = [0u16;296]
-    let handle = Directory.first(path,1,mut data,0,0,0)
-    if handle == invalid_find { return }
-    let attempts = 0i32
-    for i in 0..64 {
-        if i > 0 && Directory.next(handle,mut data) == 0 { break }
-        if (find_attributes(data) & 0x441416) != 0 { continue }
-        let bytes = find_bytes(data)
-        if bytes == 0 || bytes > 67108864 { continue }
-        let n = find_leaf(data)
-        let leaf = data[find_name..find_name+n]
-        if gallery_kind(leaf,bytes,0,0) != 0 || append_leaf(mut path,used,leaf) == 0 { continue }
-        GalleryJobs.photo(ctx,path,width,width*3/4)
-        attempts += 1
-        if attempts == 2 { break }
-    }
-    let _ = Directory.close(handle)
-}
-
 @export("lx_cover_read")
-pub fn cover_sources(ctx: u64, folder: [u16], w: i32, h: i32) -> i32 {
-    let width = cover_dimensions(w,h)
-    provide { Directory, GalleryJobs } { cover_read(ctx,folder,width) }
-    width
+pub fn cover_read(factory: u64, folder: [u16], width: i32, options: u32, mut store: u64, mut photos: ThumbPhotos) {
+    provide { Directory } {
+        if width == 0 || folder.len() < 4 || folder.len() >= 32768 || folder[1] != 58 || folder[2] != 92 { return }
+        if Directory.drive([folder[0],58,92,0]) != 3 { return }
+        let attr = Directory.attributes(folder)
+        if (attr & 0x441416) != 16 { return }
+        let path = [0u16;32768]
+        let used = folder.len()-1
+        for i in 0..used { path[i] = folder[i] }
+        if append_leaf(mut path,used,[42u16]) == 0 { return }
+        let data = [0u16;296]
+        let handle = Directory.first(path,1,mut data,0,0,0)
+        if handle == invalid_find { return }
+        let attempts = 0i32
+        for i in 0..64 {
+            if i > 0 && Directory.next(handle,mut data) == 0 { break }
+            if (find_attributes(data) & 0x441416) != 0 { continue }
+            let bytes = find_bytes(data)
+            if bytes == 0 || bytes > 67108864 { continue }
+            let n = find_leaf(data)
+            let leaf = data[find_name..find_name+n]
+            if gallery_kind(leaf,bytes,0,0) != 0 || append_leaf(mut path,used,leaf) == 0 { continue }
+            let dw = 0i32
+            let dh = 0i32
+            let pixel = wic_photo(factory,path,width,width*3/4,mut dw,mut dh,options,mut store)
+            if pixel != 0 {
+                if photos.count == 0 { photos.left = pixel; photos.lw = dw; photos.lh = dh }
+                else { photos.right = pixel; photos.rw = dw; photos.rh = dh }
+                photos.count += 1
+            }
+            attempts += 1
+            if attempts == 2 { break }
+        }
+        let _ = Directory.close(handle)
+    }
 }
 
-@export("lx_tile_decode_job")
-pub fn decode_job(ctx: u64, kind: i32, compact: i32, options: u32) {
-    let w = if compact != 0 { 32 } else { 168 }
-    let h = if compact != 0 { 32 } else { 118 }
-    provide { GalleryJobs } {
-        if kind == 0 || kind == 3 {
-            let _ = GalleryJobs.decode(ctx,kind,w,h)
-        } else if (options & 16) != 0 && GalleryJobs.decode(ctx,4,w,h) != 0 {
-            if kind == 1 { let _ = GalleryJobs.decode(ctx,5,w,h) }
-        } else {
-            let _ = GalleryJobs.decode(ctx,kind,w,h)
+@export("lx_gallery_decode")
+pub fn decode_job(factory: u64, job: u64, path: [u16], kind: i32, compact: i32, options: u32, mut store: u64) {
+    if job == 0 || path.len() < 2 || path[path.len()-1] != 0 { return }
+    let mw = if compact != 0 { 32 } else { 168 }
+    let mh = if compact != 0 { 32 } else { 118 }
+    let w = 0i32
+    let h = 0i32
+    let seconds = 0u64
+    let pixels = 0u64
+    if kind == 0 {
+        pixels = wic_photo(factory,path,mw,mh,mut w,mut h,options,mut store)
+    } else if kind == 3 {
+        pixels = thumbnail_folder(factory,path,mw,mh,mut w,mut h,options,mut store)
+    } else if kind == 1 || kind == 2 {
+        if (options & 16) != 0 { pixels = thumb_store(mut store,path,mw,mh,mut w,mut h) }
+        if pixels == 0 {
+            pixels = thumbnail_isolated(path,if kind == 1 { 1 } else { 0 },mut w,mut h,mut seconds)
+        } else if kind == 1 {
+            seconds = movie_duration(path)
         }
+    }
+    provide { std.Unsafe } {
+        std.ffi.MutPtr.from_raw<u64>(job+32).write(seconds)
+        std.ffi.MutPtr.from_raw<i32>(job+40).write(w)
+        std.ffi.MutPtr.from_raw<i32>(job+44).write(h)
+        std.ffi.MutPtr.from_raw<u64>(job+48).write(pixels)
     }
 }
 

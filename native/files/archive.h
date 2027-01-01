@@ -6,40 +6,16 @@
 #define LX_AR_FILE 0100000
 #define LX_AR_DIR 0040000
 #define LX_AR_PREVIEW 65536
-// x64 slots shared with the Office and archive browser adapters. All
-// remaining entries are resolved and invoked in archive_codec.blood.
-typedef struct {
-    void *(*read_new)(void);
-    int (*read_support_format_zip)(void *);
-    uintptr_t rar[2];
-    int (*read_open_filename_w)(void *,const WCHAR *,size_t);
-    int (*read_next_header)(void *,void **);
-    intptr_t (*read_data)(void *,void *,size_t);
-    int (*read_free)(void *);
-    const WCHAR *(*entry_pathname_w)(void *);
-    int64_t (*entry_size)(void *);
-    unsigned (*entry_filetype)(void *);
-    const WCHAR *(*entry_hardlink_w)(void *);
-    const WCHAR *(*entry_symlink_w)(void *);
-    int (*entry_is_encrypted)(void *);
-    int (*entry_mtime_is_set)(void *);
-    int64_t (*entry_mtime)(void *);
-    uintptr_t writer_and_filters[22];
-    int (*read_add_passphrase)(void *,const char *);
-    int (*read_has_encrypted_entries)(void *);
-} LxArchive;
-_Static_assert(sizeof(LxArchive)==40*8 && offsetof(LxArchive,read_add_passphrase)==38*8,"Blood archive table");
-static LxArchive ar;
+// InitOnce keeps a failed load retryable. The codec API is private to
+// Blood; the C runtime only supplies the stable process-wide slot storage.
+static uintptr_t ar[40];
 static INIT_ONCE arOnce = INIT_ONCE_STATIC_INIT;
-extern int lx_codec_resolve(LxArchive *,size_t);
+extern int lx_codec_resolve(uintptr_t *,size_t);
 static BOOL CALLBACK lxArchiveLoad(PINIT_ONCE once,void *param,void **result)
 {
-    LxArchive api={0};
-    if(!lx_codec_resolve(&api,40))return FALSE;
-    ar=api;
-    return TRUE;
+    return lx_codec_resolve(ar,ARRAYSIZE(ar));
 }
-LxArchive *lx_codec_table(void){return InitOnceExecuteOnce(&arOnce,lxArchiveLoad,NULL,NULL) ? &ar : NULL;}
+uintptr_t *lx_codec_table(void){return InitOnceExecuteOnce(&arOnce,lxArchiveLoad,NULL,NULL) ? ar : NULL;}
 enum {AR_ZIP=1, AR_RAR, AR_7Z, AR_TAR, AR_GZIP, AR_BZIP, AR_XZ, AR_ZSTD};
 extern int lx_archive_type(const WCHAR *,size_t);
 extern int lx_codec_component(const WCHAR *,size_t);
@@ -57,19 +33,7 @@ static void *arOpenKey(const WCHAR *path,const char *key)
 }
 static void *arOpen(const WCHAR *path) { return arOpenKey(path,NULL); }
 extern void lx_codec_preview(const WCHAR *,size_t,WCHAR *,size_t);
-int lx_ar_preview_next(void *reader,WCHAR *label,WCHAR *name)
-{
-    void *e=NULL;
-    int status=ar.read_next_header(reader,&e);
-    if(status)return status;
-    const WCHAR *raw=ar.entry_pathname_w(e);
-    StringCchCopyW(name,720,raw ? raw : UI(577));
-    if(ar.entry_is_encrypted(e))StringCchCopyW(label,48,UI(488));
-    else if(ar.entry_filetype(e)==LX_AR_DIR)StringCchCopyW(label,48,UI(19));
-    else if(ar.entry_size(e)<0)StringCchCopyW(label,48,L"—");
-    else pretty((U)ar.entry_size(e),label);
-    return 0;
-}
+
 static WCHAR *archiveListing(const WCHAR *path)
 {
     WCHAR *out=calloc(LX_AR_PREVIEW,sizeof(WCHAR));
@@ -93,10 +57,7 @@ static int archiveRunning(void)
     return arRunning;
 }
 extern void lx_codec_discard(LxArchiveJob *);
-static size_t arNormalize(WCHAR *out,size_t cap,const WCHAR *raw,int dir)
-{
-    return raw ? lx_codec_normalize(raw,wcslen(raw),out,cap,dir) : 0;
-}
+
 static int arPath(LxArchiveJob *j,const WCHAR *entry,int dir)
 {
     return entry && lx_codec_destination(j->output,wcslen(j->output),entry,wcslen(entry),dir,j->work,N);
@@ -121,7 +82,7 @@ typedef struct {
 extern int lx_codec_unpack(ArchiveStream *,LxArchiveJob *,const WCHAR *,size_t,int,int,WCHAR *,size_t,WCHAR *,size_t,BYTE *,size_t);
 _Static_assert(sizeof(FILE_DISPOSITION_INFO)==1 && FileDispositionInfo==4,"Blood disposition ABI");
 _Static_assert(sizeof(ArchiveStream)==32 && offsetof(ArchiveStream,status)==24,"Blood archive stream");
-void lx_ar_skip(ArchiveStream *s){s->job->skipped++;}
+
 void lx_ar_wipe(BYTE *buffer){SecureZeroMemory(buffer,LX_AR_BUFFER);}
 static int arUnpack(LxArchiveJob *j)
 {
@@ -140,20 +101,11 @@ extern int lx_codec_pack(ArchivePack *,int,const WCHAR *,size_t,const WCHAR *,si
                          WCHAR *,size_t,WCHAR *,size_t,BYTE *,size_t);
 _Static_assert(offsetof(ArchivePack,zip)==8 && offsetof(ArchivePack,start)==16,"Blood archive writer");
 void *lx_codec_send_address(void){return (void *)lx_codec_send;}
-int lx_pack_select(ArchivePack *s,int i,WCHAR *path)
-{
-    LxArchiveJob *j=s->job;
-    if(FAILED(join(path,j->source,j->names[i])))return 0;
-    s->start=wcslen(path)-wcslen(j->names[i]);
-    return 1;
-}
-void lx_pack_skip(ArchivePack *s){s->job->skipped++;}
+
 extern HANDLE lx_pack_output(const WCHAR *,size_t,const WCHAR *,size_t,WCHAR *,size_t);
 extern int lx_pack_close(HANDLE,int);
 static int arPack(LxArchiveJob *j)
 {
-    if (!InitOnceExecuteOnce(&arOnce, lxArchiveLoad, NULL, NULL))
-        return 0;
     const WCHAR *name=j->count==1 ? j->names[0] : L"", *fallback=UI(588);
     ArchivePack stream={.job=j};
     return lx_codec_pack(&stream,j->count,j->source,wcslen(j->source),name,wcslen(name),fallback,wcslen(fallback),
@@ -165,7 +117,7 @@ static int arPack(LxArchiveJob *j)
 // Blood accesses only the pointers and six ints following the three paths.
 _Static_assert(offsetof(LxArchiveJob,source)==0 && offsetof(LxArchiveJob,output)==65536 &&
     offsetof(LxArchiveJob,names)==196608 && offsetof(LxArchiveJob,count)==196624 &&
-    offsetof(LxArchiveJob,external)==196644 && offsetof(LxArchiveJob,owner)==197672 &&
+    offsetof(LxArchiveJob,skipped)==196628 && offsetof(LxArchiveJob,key)==196648 && offsetof(LxArchiveJob,owner)==197672 &&
     offsetof(Row,name)==28 && LX_ARCHIVE_DONE==0x8049 && CMD==0x8001,"Blood archive job ABI");
 
 int lx_ar_component(const WCHAR *name){return lx_codec_component(name,wcslen(name));}

@@ -19,8 +19,6 @@ struct UsageState {
 }
 
 extern service UsageWindow {
-    fn caption(ctx: u64, index: i32, percent: u32, @ptr mut size: [u16], @ptr mut text: [u16]) -> u64 = "lx_usage_caption"
-    fn highlight() -> u32 = "lx_usage_highlight"
     fn frame(dc: u64, rect: WinRect, brush: u64) -> i32 = "FrameRect"
     fn extent(dc: u64, name: u64, n: i32, @ptr mut out: [i32]) -> i32 = "GetTextExtentPoint32W"
     fn measure(dc: u64, @ptr name: [u16], n: i32, @ptr mut out: [i32]) -> i32 = "GetTextExtentPoint32W"
@@ -83,7 +81,82 @@ fn usage_tile(dc: u64, v: UsageBox, name: u64, size: [u16], text: [u16], style: 
     if extent[0] <= w { paint_text(dc,area,style.face,size,0xffffff,0) }
 }
 
-fn usage_paint(hwnd: u64, dc: u64, ctx: u64) needs { std.Unsafe, Windows, UsageWindow, Drawing } {
+fn usage_number(mut text: [u16], at: u64, x: u32) -> u64 {
+    let n = 1u64
+    let v = x
+    while v >= 10 { v /= 10; n += 1 }
+    if at+n >= text.len() { return at }
+    cell_decimal(mut text,at,n,x.to_u64())
+    at+n
+}
+
+// Only the header and footer templates are interpreted. Their placeholders
+// are verified by the locale generator and substitutions are bounded.
+fn usage_template(mut text: [u16], size: [u16], p: UsageState, flags: i32, footer: bool) needs { std.Unsafe, Windows } {
+    let format = std.ffi.Ptr.from_raw<u16>(Windows.string(if footer { 8 } else { 0 }))
+    let i = 0u64
+    let at = 0u64
+    let field = 0i32
+    while at+1 < text.len() {
+        let c = format.read_at(i)
+        if c == 0 { break }
+        i += 1
+        if c != 37 {
+            text[at] = c
+            at += 1
+            continue
+        }
+        let spec = format.read_at(i)
+        if spec == 0 { break }
+        i += 1
+        if spec == 100 {
+            let count = if !footer { p.seen } else if field == 1 { p.left } else { p.incomplete }
+            at = usage_number(mut text,at,count.to_u32())
+        } else if spec == 115 && footer {
+            if (field == 0 && p.loading != 0) || (field == 3 && (flags & 1) == 0) {
+                let extra = std.ffi.Ptr.from_raw<u16>(Windows.string(if field == 0 { 9 } else { 10 }))
+                let k = 0u64
+                while at+1 < text.len() && extra.read_at(k) != 0 {
+                    text[at] = extra.read_at(k)
+                    at += 1
+                    k += 1
+                }
+            }
+        } else if spec == 115 && field == 1 {
+            for c2 in size {
+                if c2 == 0 || at+1 >= text.len() { break }
+                text[at] = c2
+                at += 1
+            }
+        } else if spec == 115 && (p.left != 0 || p.loading != 0 || p.incomplete != 0) && at+2 < text.len() {
+            text[at] = 0x2265
+            text[at+1] = 32
+            at += 2
+        }
+        field += 1
+    }
+    text[at] = 0
+}
+
+fn usage_percent(mut text: [u16], size: [u16], partial: bool, per: u32) {
+    let pos = 0u64
+    if partial { text[0] = 0x2265; text[1] = 32; pos = 2 }
+    for ch in size {
+        if ch == 0 { break }
+        text[pos] = ch
+        pos += 1
+    }
+    for ch in [32u16,32,183,32,32] { text[pos] = ch; pos += 1 }
+    pos = usage_number(mut text,pos,per/10)
+    text[pos] = 44
+    text[pos+1] = (48+per%10).to_u16()
+    text[pos+2] = 32
+    text[pos+3] = 37
+    text[pos+4] = 0
+}
+
+
+fn usage_paint(hwnd: u64, dc: u64, ctx: u64) needs { std.Unsafe, Windows, UsageWindow, Drawing, SizePanel } {
     let p = std.ffi.Ptr.from_raw<UsageState>(ctx+528).read()
     if p.boxes < 0 || p.boxes > 11 { return }
     let style = PaintStyle {}
@@ -102,7 +175,11 @@ fn usage_paint(hwnd: u64, dc: u64, ctx: u64) needs { std.Unsafe, Windows, UsageW
     usage_fill(dc,rc,style.surface)
     let size = [0u16;64]
     let text = [0u16;512]
-    let path = UsageWindow.caption(ctx,-1,0,mut size,mut text)
+    let source = UsageSource {}
+    SizePanel.snapshot(mut source)
+    let path = source.cwd
+    cell_size(mut size,p.total,0,false)
+    usage_template(mut text,size,p,source.flags,false)
     let upper = paint_px(12,d)
     let lower = paint_px(45,d)
     paint_text(dc,usage_rect(g,upper,split,lower),style.heavy,text,style.ink,0)
@@ -125,21 +202,24 @@ fn usage_paint(hwnd: u64, dc: u64, ctx: u64) needs { std.Unsafe, Windows, UsageW
         let active = index == p.current
         let color = palette[if v.id < 0 { 10u64 } else { i }]
         let percent = ((v.value.to_f64()*1000.0/p.total.to_f64())+0.5).to_u32()
-        let name = UsageWindow.caption(ctx,index,percent,mut size,mut text)
+        let name = if v.id < 0 || v.id >= source.count { Windows.string(6) }
+            else { std.ffi.Ptr.from_raw<u64>(source.rows).read_at(v.id.to_u64())+28 }
+        cell_size(mut size,v.value,0,false)
+        usage_percent(mut text,size,v.partial != 0,percent)
         usage_tile(dc,v,name,size,text,style,color,active)
         v.x1 = split
         v.x2 = w-g
         v.y1 = top+index*step
         v.y2 = v.y1+step
         boxes.write_at(i,v)
-        if active { usage_fill(dc,usage_rect(split,v.y1,w-g,v.y2),UsageWindow.highlight()) }
+        if active { usage_fill(dc,usage_rect(split,v.y1,w-g,v.y2),source.highlight) }
         let mid = (v.y1+v.y2)/2
         usage_fill(dc,usage_rect(split+paint_px(8,d),mid-paint_px(5,d),split+paint_px(18,d),mid+paint_px(5,d)),color)
         let seam = w-g-paint_px(162,d)
         usage_label(dc,usage_rect(split+paint_px(25,d),v.y1,seam,v.y2),if active { style.heavy } else { style.face },name,style.ink,0)
         paint_text(dc,usage_rect(seam,v.y1,w-g-paint_px(6,d),v.y2),style.face,text,style.muted,2)
     }
-    let _ = UsageWindow.caption(ctx,-2,0,mut size,mut text)
+    usage_template(mut text,size,p,source.flags,true)
     let foot = y-paint_px(41,d)
     paint_text(dc,usage_rect(g,bottom+paint_px(7,d),w-g,foot),style.face,text,style.muted,0)
     usage_label(dc,usage_rect(g,foot,w-g,y-paint_px(10,d)),style.face,Windows.string(11),style.ink,0)
@@ -228,4 +308,15 @@ test "usage hit testing excludes shared right and bottom edges" {
     let v = UsageBox { right: 12, bottom: 20, x1: 40, y1: 10, x2: 90, y2: 30 }
     assert usage_hit(v,0,0) && !usage_hit(v,12,10)
     assert usage_hit(v,40,10) && !usage_hit(v,60,30)
+}
+
+test "treemap totals display tenths, 100 percent and lower bounds" {
+    let text = [0u16;512]
+    let size = [51u16,32,66,0]
+    usage_percent(mut text,size,true,1000)
+    assert text[0] == 0x2265 && text[2] == 51 && text[7] == 183
+    assert text[10] == 49 && text[13] == 44 && text[14] == 48
+    assert text[16] == 37 && text[17] == 0
+    usage_percent(mut text,size,false,7)
+    assert text[8] == 48 && text[9] == 44 && text[10] == 55 && text[13] == 0
 }

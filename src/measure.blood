@@ -4,12 +4,10 @@ namespace veyndir
 // has one stack-local WIN32_FIND_DATAW. Never retry a failed on-disk-only
 // request without the placeholder restriction.
 extern service Disk {
-    fn stale(job: u64) -> i32 = "lx_stale"
-    fn partial(job: u64) = "lx_partial"
+    fn generation() -> i32 = "lx_size_generation"
     fn contains(@ptr name: [u16], @ptr term: [u16]) -> u64 = "StrStrIW"
     fn compare(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
     fn regex(job: u64, @ptr name: [u16]) -> i32 = "lx_search_regex"
-    fn collect(job: u64, @ptr data: [u16], parent: [u16], kind: i32) = "lx_collect"
 }
 
 // Mode 0 totals only, 1 literal or size, 2 extension, 3 regex.
@@ -34,36 +32,36 @@ fn search_hit(job: u64, mode: i32, term: [u16], limit: u64, kind: i32, data: [u1
     Disk.contains(leaf,term) != 0
 }
 
-fn walk(job: u64, mut path: [u16], used: u64, depth: u32, search: i32, hidden: i32, term: [u16], limit: u64) -> u64 needs { Disk, Directory, DirectoryPage } {
+fn walk(job: u64, mut path: [u16], used: u64, depth: u32, search: i32, hidden: i32, term: [u16], limit: u64) -> u64 needs { std.Unsafe, RowMemory, Disk, Directory, DirectoryPage } {
     if depth >= 160 || used == 0 || used > 32768-265 {
-        Disk.partial(job)
+        mark_partial(job)
         return 0
     }
     let data = [0u16;296]
-    if append_leaf(mut path,used,[42u16]) == 0 { Disk.partial(job); return 0 }
+    if append_leaf(mut path,used,[42u16]) == 0 { mark_partial(job); return 0 }
     let options = if search != 0 { disk_only | 2 } else { disk_only }
     let handle = Directory.first(path,1,mut data,0,0,options)
     path[used] = 0
-    if handle == invalid_find { Disk.partial(job); return 0 }
+    if handle == invalid_find { mark_partial(job); return 0 }
     let total = 0u64
-    while Disk.stale(job) == 0 {
+    while !job_stale(job) {
         let attr = find_attributes(data)
         if !find_dots(data) && (search == 0 || hidden != 0 || (attr & 6) == 0) {
             let kind = disk_kind(data,search)
             if search != 0 && search_hit(job,search,term,limit,kind,data) {
-                Disk.collect(job,data,path[..used+1],kind)
+                collect_hit(job,data,path[..used],kind)
             }
             if kind == 1 { total += find_bytes(data) }
             else if kind == 2 {
                 let n = find_leaf(data)
                 let end = append_leaf(mut path,used,data[find_name..find_name+n])
-                if n == 0 || end == 0 { Disk.partial(job) }
+                if n == 0 || end == 0 { mark_partial(job) }
                 else { total += walk(job,mut path,end,depth+1,search,hidden,term,limit) }
                 path[used] = 0
-            } else { Disk.partial(job) }
+            } else { mark_partial(job) }
         }
         if Directory.next(handle,mut data) == 0 {
-            if Directory.error() != 18 { Disk.partial(job) }
+            if Directory.error() != 18 { mark_partial(job) }
             break
         }
     }
@@ -74,8 +72,66 @@ fn walk(job: u64, mut path: [u16], used: u64, depth: u32, search: i32, hidden: i
 @export("lx_measure")
 pub fn measure(job: u64, mut path: [u16], search: i32, hidden: i32, term: [u16], limit: u64) -> u64 {
     if path.len() != 32768 { return 0 }
-    provide { Disk, Directory, DirectoryPage } {
+    provide { std.Unsafe, RowMemory, Disk, Directory, DirectoryPage } {
         let length = path_length(path)
         walk(job,mut path,length,0,search,hidden,term,limit)
+    }
+}
+
+// The worker owns Job until publication. Its hit vector is bounded to 4096
+// elements and only contains complete, NUL-terminated relative names.
+fn mark_partial(job: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<i32>(job+8).write(1)
+}
+
+fn job_stale(job: u64) -> bool needs { std.Unsafe, Disk } {
+    std.ffi.Ptr.from_raw<i32>(job).read() != Disk.generation() ||
+        std.ffi.Ptr.from_raw<i32>(job+66608).read() >= 4096
+}
+
+@export("lx_stale")
+pub fn stale_probe(job: u64) -> i32 {
+    provide { std.Unsafe, Disk } { if job_stale(job) { 1 } else { 0 } }
+}
+
+fn collect_hit(job: u64, data: [u16], path: [u16], kind: i32) needs { std.Unsafe, DirectoryPage, RowMemory } {
+    let count = std.ffi.MutPtr.from_raw<i32>(job+66608)
+    let i = count.read()
+    let hits = std.ffi.Ptr.from_raw<u64>(job+66600).read()
+    let offset = std.ffi.Ptr.from_raw<i32>(job+66612).read().to_u64()
+    let n = find_leaf(data)
+    if i < 0 || i >= 4096 || hits == 0 || n == 0 || offset > path.len() {
+        mark_partial(job)
+        return
+    }
+    let prefix = path.len()-offset
+    let row = RowMemory.allocate(32+(prefix+n)*2)
+    if row == 0 { mark_partial(job); return }
+    let bytes = if kind == 1 { find_bytes(data) } else { 0u64 }
+    let item = ListingRow { bytes, modified: row_time(data), attr: find_attributes(data),
+        cloud: DirectoryPage.cloud(data), bits: if kind == 2 { 3u32 } else { 0u32 } }
+    std.ffi.MutPtr.from_raw<ListingRow>(row).write(item)
+    if prefix > 0 {
+        if prefix > 1 { let _ = RowMemory.copy(row+28,path[offset+1..],(prefix-1)*2) }
+        std.ffi.MutPtr.from_raw<u16>(row+28).write_at(prefix-1,92)
+    }
+    let _ = RowMemory.copy(row+28+prefix*2,data[find_name..],(n+1)*2)
+    std.ffi.MutPtr.from_raw<u64>(hits).write_at(i.to_u64(),row)
+    count.write(i+1)
+}
+
+@export("lx_discard_job")
+pub fn discard_job(job: u64) {
+    if job == 0 { return }
+    provide { std.Unsafe, RowMemory } {
+        let hits = std.ffi.Ptr.from_raw<u64>(job+66600).read()
+        if hits != 0 {
+            let count = std.ffi.Ptr.from_raw<i32>(job+66608).read()
+            let rows = std.ffi.Ptr.from_raw<u64>(hits)
+            for i in 0..count.to_u64() { RowMemory.release(rows.read_at(i)) }
+            RowMemory.release(hits)
+        }
+        RowMemory.release(std.ffi.Ptr.from_raw<u64>(job+66592).read())
+        RowMemory.release(job)
     }
 }

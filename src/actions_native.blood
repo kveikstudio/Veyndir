@@ -1,6 +1,7 @@
 namespace veyndir
 
 extern service FileActions {
+    fn once(state: u64, callback: u64, parameter: u64, context: u64) -> i32 = "InitOnceExecuteOnce"
     fn module(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
     @indirect fn expose(proc: u64, mode: i8) -> i8
     @indirect fn placeholder(proc: u64, attr: u32, tag: u32) -> u32
@@ -26,24 +27,34 @@ pub fn cloud_expose() {
     }
 }
 
-@export("lx_cloud_proc")
-pub fn cloud_proc() -> u64 {
+// InitOnce publishes the fully initialized pointer even when multiple
+// directory workers encounter their first placeholder simultaneously.
+@export("lx_cloud_resolve")
+pub fn cloud_resolve(once: u64, target: u64, context: u64) -> i32 {
     provide { std.Unsafe, OfficeIO } {
         let dll = OfficeIO.load([99u16,108,100,97,112,105,46,100,108,108,0],0,0x800)
-        if dll == 0 { return 0 }
-        let proc = OfficeIO.symbol(dll,b"CfGetPlaceholderStateFromAttributeTag\0")
-        if proc == 0 { let _ = OfficeIO.unload(dll) }
-        proc
+        if dll != 0 {
+            let proc = OfficeIO.symbol(dll,b"CfGetPlaceholderStateFromAttributeTag\0")
+            if proc == 0 { let _ = OfficeIO.unload(dll) }
+            else { std.ffi.MutPtr.from_raw<u64>(target).write(proc) }
+        }
+        1
     }
 }
 
+fn cloud_candidate(attr: u32) -> bool { (attr & 0x005c1400) != 0 }
+
 @export("lx_cloud_status")
-pub fn cloud_status(attr: u32, tag: u32, proc: u64) -> i32 {
+pub fn cloud_status(attr: u32, tag: u32, once: u64, callback: u64, target: u64) -> i32 {
+    if !cloud_candidate(attr) { return 0 }
     provide { std.Unsafe, FileActions } {
+        let ok = FileActions.once(once,callback,target,0)
+        let proc = if ok != 0 { std.ffi.Ptr.from_raw<u64>(target).read() } else { 0u64 }
         let state = if proc == 0 { 0u32 } else { FileActions.placeholder(proc,attr,tag) }
         cloud(attr,state)
     }
 }
+
 
 @repr(C)
 struct TerminalLaunch {
@@ -101,7 +112,7 @@ fn action_track(hwnd: u64, menu: u64, flags: u32, x: i32, y: i32) needs { Integr
 
 @export("lx_folder_actions")
 pub fn folder_actions(hwnd: u64, flags: i32, gallery: i32, undo: i32) {
-    provide { std.Unsafe, FileActions, Integration, Windows, MainUI } {
+    provide { std.Unsafe, FileActions, Integration, Windows, MainUI, TagStorage } {
         let menu = Integration.menu()
         if menu == 0 { return }
         action_item(menu,53,547,0)
@@ -137,11 +148,16 @@ fn action_settings(menu: u64) needs { std.Unsafe, FileActions, Integration, Wind
 }
 
 @export("lx_extra_actions")
-pub fn extra_actions(hwnd: u64, button: u64, flags: i32, dual: i32, search: i32, file: i32, archive: i32) {
-    provide { std.Unsafe, FileActions, Integration, Windows, MainUI } {
+pub fn extra_actions(hwnd: u64, button: u64, flags: i32, dual: i32, search: i32, index: i32) {
+    provide { std.Unsafe, FileActions, Integration, Windows, MainUI, TagStorage } {
         let menu = Integration.menu()
         if menu == 0 { return }
-        let local = file != 0 && search == 0
+        let s = MainState {}
+        MainUI.state(mut s)
+        let file = index >= 0 && index < s.visible
+        let local = file && search == 0
+        let name = [0u16;260]
+        let archive = local && tag_name(index,mut name) && archive_format(name[..path_length(name)]) != 0
         action_item(menu,80,558,action_check(dual != 0))
         action_item(menu,81,559,0)
         action_item(menu,82,560,0)
@@ -150,10 +166,10 @@ pub fn extra_actions(hwnd: u64, button: u64, flags: i32, dual: i32, search: i32,
         FileActions.tags(menu)
         action_item(menu,83,562,action_enable(local))
         let _ = Integration.add(menu,0x800,0,0)
-        action_item(menu,51,248,action_enable(file != 0))
+        action_item(menu,51,248,action_enable(file))
         action_item(menu,55,250,action_enable(local))
-        action_item(menu,56,251,action_enable(local && archive != 0))
-        action_item(menu,38,563,action_enable(file != 0))
+        action_item(menu,56,251,action_enable(archive))
+        action_item(menu,38,563,action_enable(file))
         action_item(menu,53,547,0)
         action_item(menu,39,564,0)
         let _ = Integration.add(menu,0x800,0,0)
@@ -185,8 +201,12 @@ extern service TagRecord {
     fn retrieve(@ptr key: [u16], data: u64, length: u64) -> i32 = "lx_tag_retrieve"
     fn index(data: u64, units: u64, start: u64, order: u64, count: u64) -> i32 = "lx_tag_sort_record"
     fn save(snapshot: TagSnapshot, color: i32) -> i32 = "lx_tag_save_record"
-    fn count() -> i32 = "lx_tag_count"
-    fn color(i: i32) -> i32 = "lx_tag_at"
+
+    fn current() -> u64 = "lx_tag_current"
+    fn load() -> i32 = "lx_tag_load"
+    fn cached(row: u64) -> i32 = "lx_tag_cached"
+    fn prefix(a: u64, @ptr b: [u16], length: u64) -> i32 = "_wcsnicmp"
+    fn compare(@ptr a: [u16], b: u64) -> i32 = "lstrcmpiW"
 }
 
 fn release_tags(mut cache: TagSnapshot) needs { RowMemory } {
@@ -238,13 +258,64 @@ pub fn tag_snapshot(mut cache: TagSnapshot, hive: u64, root: [u16], dir: [u16], 
     }
 }
 
+// The snapshot is mutated only on the UI thread. A negative load marker
+// prevents retrying a corrupt value for every visible row.
+fn tag_count() -> i32 needs { std.Unsafe, TagRecord } {
+    let cache = TagRecord.current()
+    let loaded = std.ffi.Ptr.from_raw<i32>(cache+24).read()
+    if loaded < 0 || (loaded == 0 && TagRecord.load() == 0) { return 0 }
+    std.ffi.Ptr.from_raw<i32>(cache+20).read()
+}
+
+fn tag_row(view: u64, visible: i32, index: i32) -> u64 needs { std.Unsafe } {
+    if view == 0 || index < 0 || index >= visible { return 0 }
+    std.ffi.Ptr.from_raw<u64>(view).read_at(index.to_u64())
+}
+
+fn row_tag(row: u64, search: i32) -> i32 needs { std.Unsafe, TagRecord } {
+    if search != 0 || row == 0 || tag_count() <= 0 { return 0 }
+    TagRecord.cached(row)
+}
+
+@export("lx_tag_query")
+pub fn tag_query(query: u64) -> i32 {
+    provide { TagRecord } {
+        if query != 0 && TagRecord.prefix(query,[116u16,97,103,58,0],4) == 0 { 1 } else { 0 }
+    }
+}
+
+@export("lx_tag_resolve")
+pub fn tag_resolve(row: u64, search: i32, query: [u16], filter: i32) -> i32 {
+    provide { std.Unsafe, TagRecord, Windows } {
+        let color = row_tag(row,search)
+        if filter == 0 || color == 0 { return color }
+        let n = path_length(query)
+        if n < 4 || n == query.len() { return 0 }
+        let local = TagRecord.compare(query[4..],Windows.string(660+color)) == 0
+        tag_filter(color,query[4..n],if local { 1 } else { 0 })
+    }
+}
+
+@export("lx_tag_paint")
+pub fn tag_paint(dc: u64, list: u64, index: i32, gallery: i32, view: u64, visible: i32, search: i32,
+                 surface: u32, dpi: i32, tile: WinRect) {
+    provide { std.Unsafe, TagRecord } {
+        let color = row_tag(tag_row(view,visible,index),search)
+        if color == 0 { return }
+        tag_badge(dc,list,if gallery != 0 { -1 } else { index },color,surface,dpi,tile)
+    }
+}
+
+
 @export("lx_tag_controls")
 pub fn tag_controls(parent: u64, first: u32, search: i32, index: i32, visible: i32, list: u64,
                     filtered: i32, dim: i32, mut cache: [u64]) {
-    provide { TagRecord, TagStorage } {
+    provide { std.Unsafe, TagRecord, TagStorage, MainUI } {
+        let s = MainState {}
+        MainUI.state(mut s)
         let valid = search == 0 && index >= 0 && index < visible
-        let current = if valid && TagStorage.rows(list,0x1032,0,0) == 1 { TagRecord.color(index) } else { 0 }
-        let count = if search == 0 { TagRecord.count() } else { 0 }
+        let current = if valid && TagStorage.rows(list,0x1032,0,0) == 1 { row_tag(tag_row(s.rows,visible,index),search) } else { 0 }
+        let count = if search == 0 { tag_count() } else { 0 }
         tag_menu(parent,first,search,if valid { 1 } else { 0 },current,filtered,count,dim,mut cache)
     }
 }
@@ -254,4 +325,13 @@ test "popup commands distinguish disabled and checkmarked options" {
     assert action_check(false) == 0
     assert action_enable(true) == 0
     assert action_enable(false) == 1
+}
+
+test "cloud metadata is resolved only for placeholder candidates" {
+    assert !cloud_candidate(0x20)
+    assert !cloud_candidate(0x10)
+    assert cloud_candidate(0x400)
+    assert cloud_candidate(0x1000)
+    assert cloud_candidate(0x80000)
+    assert cloud_candidate(0x400000)
 }

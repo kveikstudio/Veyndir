@@ -8,38 +8,32 @@ extern service Startup {
     fn metric(index: i32) -> i32 = "GetSystemMetrics"
 }
 
-@export("lx_main_initialize")
-pub fn main_initialize() -> i32 {
-    provide { Startup } {
-        let _ = Startup.dpiAware()
-        let dpi = Startup.dpi()
-        let _ = Startup.controls([8u32,0x4009])
-        let _ = Startup.ole(0)
-        if dpi == 0 { 96 } else { dpi.to_i32() }
-    }
+fn main_initialize() -> i32 needs { Startup } {
+    let _ = Startup.dpiAware()
+    let dpi = Startup.dpi()
+    let _ = Startup.controls([8u32,0x4009])
+    let _ = Startup.ole(0)
+    if dpi == 0 { 96 } else { dpi.to_i32() }
 }
 
-@export("lx_main_create")
-pub fn main_create(proc: u64, cls: u64, title: u64, icon: u64, desktop: i32, dpi: i32) -> u64 {
-    provide { Startup, Windows, Popup } {
-        let instance = Windows.module(0)
-        let desc = WindowClass { proc, instance, icon, cursor: Popup.cursor(0,32512), name: cls }
-        let _ = Popup.register(desc)
-        let width = paint_px(1220,dpi)
-        let height = paint_px(790,dpi)
-        let screen = Startup.metric(0)
-        let available = Startup.metric(1)-paint_px(60,dpi)
-        let style = if desktop != 0 { 0x82000000u32 } else { 0x02cf0000u32 }
-        let default_xy = -2147483647i32-1
-        Popup.create(0,cls,title,style,default_xy,default_xy,if width < screen { width } else { screen },
-            if height < available { height } else { available },0,0,instance,0)
-    }
+fn main_create(proc: u64, cls: u64, title: u64, icon: u64, desktop: i32, dpi: i32) -> u64 needs { Startup, Windows, Popup } {
+    let instance = Windows.module(0)
+    let desc = WindowClass { proc, instance, icon, cursor: Popup.cursor(0,32512), name: cls }
+    let _ = Popup.register(desc)
+    let width = paint_px(1220,dpi)
+    let height = paint_px(790,dpi)
+    let screen = Startup.metric(0)
+    let available = Startup.metric(1)-paint_px(60,dpi)
+    let style = if desktop != 0 { 0x82000000u32 } else { 0x02cf0000u32 }
+    let default_xy = -2147483647i32-1
+    Popup.create(0,cls,title,style,default_xy,default_xy,if width < screen { width } else { screen },
+        if height < available { height } else { available },0,0,instance,0)
 }
 
 // Bounds are shared with the resize path. Create each control directly
 // at its final position. The address editor is hidden until activated.
 fn main_child(hwnd: u64, frame: [i32], slot: u64, cls: u64, title: u64, style: u32,
-              id: u64, font: u64, module: u64) -> u64 needs { Popup, Drawing } {
+          id: u64, font: u64, module: u64) -> u64 needs { Popup, Drawing } {
     let at = slot*4
     let flags = if id == 12 { 0x40000000u32 } else { 0x50000000u32 }
     let h = Popup.create(0,cls,title,flags | style,frame[at],frame[at+1],frame[at+2],frame[at+3],hwnd,id,module,0)
@@ -49,8 +43,8 @@ fn main_child(hwnd: u64, frame: [i32], slot: u64, cls: u64, title: u64, style: u
 
 @export("lx_main_children")
 pub fn main_children(hwnd: u64, font: u64, dpi: i32, picker: i32, classes: [u64], titles: [u64], mut handles: [u64]) -> i32 {
-    if classes.len() != 6 || titles.len() != 18 || handles.len() != 26 { return 0 }
     provide { Windows, Popup, Drawing } {
+        if classes.len() != 6 || titles.len() != 18 || handles.len() != 26 { return 0 }
         let client = WinRect {}
         if Drawing.client(hwnd,mut client) == 0 { return 0 }
         let module = Windows.module(0)
@@ -87,4 +81,104 @@ pub fn main_children(hwnd: u64, font: u64, dpi: i32, picker: i32, classes: [u64]
         }
         1
     }
+}
+
+// The native storage owns the HWNDs. Only startup borrows the callback
+// addresses, class names and current theme snapshot.
+@repr(C)
+struct StartContext {
+    proc: u64 = 0
+    tabs: u64 = 0
+    hover: u64 = 0
+    fileClass: u64 = 0
+    desktopClass: u64 = 0
+    title: u64 = 0
+    icon: u64 = 0
+    font: u64 = 0
+    classes: [u64;6] = [0u64;6]
+    desktop: i32 = 0
+    picker: i32 = 0
+    dark: i32 = 0
+    appearance: u32 = 0
+}
+
+extern service LaunchUI {
+    fn language() = "lx_start_language"
+    fn mode() -> i32 = "lx_start_mode"
+    fn cloud() = "lx_start_cloud"
+    fn context(dpi: i32, mut ctx: StartContext) = "lx_start_context"
+    fn owner(hwnd: u64) = "lx_start_owner"
+    fn attach(@ptr handles: [u64]) = "lx_start_attach"
+    fn theme(hwnd: u64) = "lx_start_theme"
+    fn style(hwnd: u64, @ptr name: [u16], sub: u64) -> i32 = "SetWindowTheme"
+    fn dark(hwnd: u64, key: u32, @ptr value: [i32], size: u32) -> i32 = "DwmSetWindowAttribute"
+    fn hotkey(hwnd: u64, id: i32, modifiers: u32, key: u32) -> i32 = "RegisterHotKey"
+    fn profile(@ptr name: [u16], @ptr mut out: [u16], size: u32) -> u32 = "GetEnvironmentVariableW"
+    fn defined(@ptr name: [u16], out: u64, size: u32) -> u32 = "GetEnvironmentVariableW"
+    fn place(title: u64, @ptr path: [u16]) = "lx_start_place"
+    fn welcome() -> u32 = "lx_start_seen"
+    fn probe() -> i32 = "lx_start_probe"
+}
+
+fn welcome_eligible(desktop: i32, picker: i32) -> bool {
+    desktop == 0 && picker == 0
+}
+
+@export("lx_boot")
+pub fn boot() -> i32 {
+    provide { Startup, LaunchUI, Windows, Popup, Drawing, MainUI, Ui, Events, DirectoryPage } {
+        LaunchUI.language()
+        if LaunchUI.mode() != 0 { return 2 }
+        LaunchUI.cloud()
+        let dpi = main_initialize()
+        let ctx = StartContext {}
+        LaunchUI.context(dpi,mut ctx)
+        let cls = if ctx.desktop != 0 { ctx.desktopClass } else { ctx.fileClass }
+        let hwnd = main_create(ctx.proc,cls,ctx.title,ctx.icon,ctx.desktop,dpi)
+        LaunchUI.owner(hwnd)
+        if hwnd == 0 { return 0 }
+        let titles = [0u64;18]
+        for i in 0..18 { titles[i] = design_label(i.to_i32()) }
+        let handles = [0u64;26]
+        if main_children(hwnd,ctx.font,dpi,ctx.picker,ctx.classes,titles,mut handles) == 0 {
+            let _ = Windows.destroy(hwnd)
+            return 0
+        }
+        LaunchUI.attach(handles)
+        // Veyndir draws the tabs and buttons. Only theme the native controls.
+        if ctx.dark != 0 || ctx.appearance > 2 {
+            let _ = LaunchUI.dark(hwnd,20,[ctx.dark],4)
+            LaunchUI.theme(handles[1])
+            LaunchUI.theme(handles[2])
+            LaunchUI.theme(handles[4])
+            LaunchUI.theme(handles[5])
+        } else {
+            let _ = LaunchUI.style(handles[5],[69u16,120,112,108,111,114,101,114,0],0)
+        }
+        let icons = list_icons(paint_px(30,dpi),paint_px(32,dpi))
+        if icons != 0 { let _ = Drawing.send(handles[5],0x1003,1,icons) }
+        frame_bind(handles[0],ctx.tabs,ctx.hover,dpi,handles[8..])
+        MainUI.sync()
+        if ctx.desktop != 0 {
+            MainUI.bounds()
+            let _ = Events.show(hwnd,4)
+            if LaunchUI.hotkey(hwnd,9,0x4003,68) == 0 { Ui.alertUser(293) }
+        } else { let _ = Events.show(hwnd,1) }
+        if LaunchUI.probe() == 0 && welcome_eligible(ctx.desktop,ctx.picker) && LaunchUI.welcome() == 0 {
+            let suppress = [86u16,69,89,78,68,73,82,95,78,79,95,87,69,76,67,79,77,69,0]
+            if LaunchUI.defined(suppress,0,0) == 0 { let _ = DirectoryPage.timer(hwnd,88,250,0) }
+        }
+        let home = [0u16;260]
+        let n = LaunchUI.profile([85u16,83,69,82,80,82,79,70,73,76,69,0],mut home,260)
+        if n == 0 || n >= 260 { home[0] = 0 }
+        LaunchUI.place(Windows.string(604),home)
+        if DirectoryPage.timer(hwnd,7,30,0) == 0 { MainUI.places() }
+        let _ = DirectoryPage.timer(hwnd,1,250,0)
+        if ctx.desktop != 0 { 3 } else { 1 }
+    }
+}
+
+test "welcome only appears for a normal browser window" {
+    assert welcome_eligible(0,0)
+    assert !welcome_eligible(1,0) && !welcome_eligible(0,1) && !welcome_eligible(1,1)
 }

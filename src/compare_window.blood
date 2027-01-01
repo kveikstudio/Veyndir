@@ -7,18 +7,96 @@ pub struct CompareControls {
     button: u64 = 0
 }
 
+extern service ComparePicker {
+    fn create(@ptr cls: [u32], outer: u64, flags: u32, @ptr iid: [u32], mut obj: u64) -> i32 = "CoCreateInstance"
+    fn release(path: u64) = "CoTaskMemFree"
+    fn length(path: u64) -> u64 = "wcslen"
+    @indirect fn option(fp: u64, obj: u64, flags: u32) -> i32
+    @indirect fn set(fp: u64, obj: u64, arg: u64) -> i32
+    @indirect fn get(fp: u64, obj: u64, mut item: u64) -> i32
+    @indirect fn display(fp: u64, obj: u64, kind: u32, mut path: u64) -> i32
+    @indirect fn dropRef(fp: u64, obj: u64) -> u32
+}
+
+fn comparison_slot(obj: u64, slot: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(slot)
+}
+
+fn comparison_pick(owner: u64, out: u64) -> bool needs { std.Unsafe, ComparePicker, Windows } {
+    let cls = [0xdc1c5a9cu32,0x4ddee88a,0xf860a1a5,0xf7ae202a]
+    let iid = [0xd57c7288u32,0x4768d4ad,0x969d02be,0x60d93295]
+    let dialog = 0u64
+    if ComparePicker.create(cls,0,1,iid,mut dialog) < 0 || dialog == 0 { return false }
+    let item = 0u64
+    let path = 0u64
+    let _ = ComparePicker.set(comparison_slot(dialog,17),dialog,Windows.string(512))
+    let ok = ComparePicker.option(comparison_slot(dialog,9),dialog,0x868) >= 0 &&
+        ComparePicker.set(comparison_slot(dialog,3),dialog,owner) >= 0 &&
+        ComparePicker.get(comparison_slot(dialog,20),dialog,mut item) >= 0 && item != 0 &&
+        ComparePicker.display(comparison_slot(item,5),item,0x80058000,mut path) >= 0 &&
+        path != 0 && ComparePicker.length(path) < 32768
+    if ok { let _ = Windows.copy(out,path,32768) }
+    ComparePicker.release(path)
+    if item != 0 { let _ = ComparePicker.dropRef(comparison_slot(item,2),item) }
+    let _ = ComparePicker.dropRef(comparison_slot(dialog,2),dialog)
+    ok
+}
+
+fn compare_summary(ctx: u64, mut out: [u16]) -> i32 needs { std.Unsafe, CompareWindow, Windows } {
+    let ready = CompareWindow.ready(ctx)
+    let checked = CompareWindow.progress(ctx).to_u64()
+    if ready == 0 {
+        let _ = format_wide(mut out,Windows.string(496),[checked])
+        return -1
+    }
+    let stats = std.ffi.Ptr.from_raw<i32>(ctx+16)
+    let used = stats.read()
+    let skips = stats.read_at(1)
+    let prefix = if stats.read_at(2) != 0 { Windows.string(495) } else { 0u64 }
+    let _ = format_wide(mut out,Windows.string(494),[prefix,checked,(used-skips).to_u64(),(skips+stats.read_at(3)).to_u64()])
+    used
+}
+
+fn compare_value(item: ListText, stamp: CompareStamp) needs { Cell, Windows } {
+    let value = [0u16;96]
+    if stamp.kind == 0 {
+        value[0] = 0x2014
+    } else if (stamp.attr & 16) != 0 {
+        let _ = Windows.copy(item.text,Windows.string(19),item.capacity)
+        return
+    } else {
+        let n = wide_number(mut value,stamp.size,0,false,32)
+        value[n] = 32
+        value[n+1] = 66
+        let utc = stamp.time
+        let local = 0u64
+        let parts = [0u16;8]
+        if Cell.local(mut utc,mut local) != 0 && Cell.time(mut local,mut parts) != 0 {
+            for i in 2..9 { value[n+i] = 32 }
+            value[n+5] = 183
+            let date = n+9
+            cell_date(mut value[date..],parts)
+            let space = date + (if parts[0] > 9999 { 11u64 } else { 10u64 })
+            for i in 0..5 { value[space+1+i] = value[space+3+i] }
+            value[space+6] = 58
+            cell_decimal(mut value,space+7,2,parts[6].to_u64())
+        }
+    }
+    let _ = Cell.copy(item.text,value,item.capacity)
+}
+
 extern service CompareWindow {
     fn controls(ctx: u64, mut out: CompareControls) = "lx_cmp_controls"
-    fn summary(ctx: u64, mut out: [u16]) -> i32 = "lx_cmp_summary"
+    fn ready(ctx: u64) -> i32 = "lx_cmp_published"
+    fn progress(ctx: u64) -> i32 = "lx_cmp_progress"
     fn headline(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
-    fn row(ctx: u64, index: i32) -> u64 = "lx_cmp_row"
-    fn value(dest: u64, capacity: i32, stamp: u64) = "lx_cmp_value"
     fn cancel(ctx: u64) = "lx_cmp_cancel"
 }
 
-fn compare_timer(ctx: u64, hwnd: u64, controls: CompareControls) needs { CompareWindow, Windows, Drawing } {
+fn compare_timer(ctx: u64, hwnd: u64, controls: CompareControls) needs { std.Unsafe, CompareWindow, Windows, Drawing } {
     let summary = [0u16;180]
-    let used = CompareWindow.summary(ctx,mut summary)
+    let used = compare_summary(ctx,mut summary)
     if used >= 0 {
         let _ = Windows.stop(hwnd,1)
         let _ = Drawing.send(controls.table,0x102f,used.to_u64(),0)
@@ -27,9 +105,10 @@ fn compare_timer(ctx: u64, hwnd: u64, controls: CompareControls) needs { Compare
     let _ = CompareWindow.headline(controls.headline,summary)
 }
 
-fn compare_cell(ctx: u64, item: ListText) needs { std.Unsafe, CompareWindow, Windows } {
+fn compare_cell(ctx: u64, item: ListText) needs { std.Unsafe, CompareWindow, Windows, Cell } {
     if (item.mask & 1) == 0 || item.capacity <= 0 || item.text == 0 || item.row < 0 { return }
-    let diff = CompareWindow.row(ctx,item.row)
+    if CompareWindow.ready(ctx) == 0 || item.row >= std.ffi.Ptr.from_raw<i32>(ctx+16).read() { return }
+    let diff = std.ffi.Ptr.from_raw<u64>(ctx+48).read_at(item.row.to_u64())
     if diff == 0 { return }
     if item.column == 0 {
         let _ = Windows.copy(item.text,diff+52,item.capacity)
@@ -39,13 +118,13 @@ fn compare_cell(ctx: u64, item: ListText) needs { std.Unsafe, CompareWindow, Win
             let _ = Windows.copy(item.text,Windows.string(496+reason),item.capacity)
         }
     } else if item.column == 2 || item.column == 3 {
-        CompareWindow.value(item.text,item.capacity,if item.column == 2 { diff } else { diff+24 })
+        compare_value(item,std.ffi.Ptr.from_raw<CompareStamp>(if item.column == 2 { diff } else { diff+24 }).read())
     }
 }
 
 @export("lx_win_compare")
 pub fn compare_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { std.Unsafe, Windows, CompareWindow, Drawing } {
+    provide { std.Unsafe, Windows, CompareWindow, Drawing, Cell } {
         let ctx = window_context(hwnd,msg,l)
         if ctx != 0 {
             if msg == 0x138 { return window_static(w) }

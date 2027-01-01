@@ -5,6 +5,7 @@ extern service ThumbMenu {
     fn add(menu: u64, flags: u32, id: u64, text: u64) -> i32 = "AppendMenuW"
     fn destroy(menu: u64) -> i32 = "DestroyMenu"
     fn ui(index: i32) -> u64 = "lx_ui_string"
+    fn changed(reset: i32) = "lx_thumb_changed"
     fn save(value: u32) -> i32 = "lx_thumb_save"
     fn error(owner: u64, message: u64, @ptr caption: [u16], style: u32) -> i32 = "MessageBoxW"
 }
@@ -37,17 +38,17 @@ pub fn thumbnail_menu(settings: u64, options: u32) {
 }
 
 @export("lx_thumb_setting")
-pub fn thumbnail_setting(id: i32, mut options: u32, owner: u64) -> i32 {
-    if id == 256 { return 1 }
-    if id < 250 || id > 255 { return -1 }
+pub fn thumbnail_setting(id: i32, mut options: u32, owner: u64) {
+    if id == 256 { provide { ThumbMenu } { ThumbMenu.changed(1) }; return }
+    if id < 250 || id > 255 { return }
     let next = options ^ (1u32 << (id-250).to_u32())
     provide { ThumbMenu } {
         if ThumbMenu.save(64 | next) == 0 {
             let _ = ThumbMenu.error(owner,ThumbMenu.ui(799),[86u16,101,121,110,100,105,114,0],16)
-            return -1
+            return
         }
         options = next
-        0
+        ThumbMenu.changed(0)
     }
 }
 

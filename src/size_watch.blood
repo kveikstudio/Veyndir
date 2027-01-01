@@ -162,3 +162,64 @@ pub fn size_restore(entries: [SizeEntry], born: u64, rows: [u64]) -> i32 {
     }
     restored
 }
+
+// The UI keeps fixed arrays in static storage. Index zero disables caching.
+// Resolve the slab only after checking the one-based group index.
+@export("lx_sizes_visit")
+pub fn sizes_visit(mut groups: [SizeGroup], mut entries: [SizeEntry], path: [u16], force: i32,
+                   rows: [u64], mut pending: i32) -> i32 {
+    if pending <= 0 { return 0 }
+    let group = size_visit(mut groups,mut entries,path,force)
+    if group == 0 { return 0 }
+    let index = (group-1).to_u64()
+    let base = index*128
+    pending -= size_restore(entries[base..base+128],groups[index].born,rows)
+    group
+}
+
+@export("lx_sizes_estimate")
+pub fn sizes_estimate(groups: [SizeGroup], entries: [SizeEntry], group: i32,
+                      state: i32, name: [u16], mut value: u64) -> i32 {
+    if group <= 0 || group > 6 || state != 1 || groups.len() != 6 || entries.len() != 768 { return 0 }
+    let index = (group-1).to_u64()
+    let base = index*128
+    size_lookup(entries[base..base+128],groups[index].born,name,0,mut value)
+}
+
+@export("lx_sizes_save")
+pub fn sizes_save(groups: [SizeGroup], mut entries: [SizeEntry], group: i32,
+                  state: i32, name: [u16], value: u64) {
+    if group <= 0 || group > 6 || state != 0 || groups.len() != 6 || entries.len() != 768 { return }
+    let index = (group-1).to_u64()
+    let base = index*128
+    size_store(mut entries[base..base+128],groups[index].born,name,value)
+}
+
+fn size_can_poll(group: i32, pending: i32, active: i32, flags: i32) -> bool {
+    group > 0 && pending == 0 && active == 0 && (flags & 2) != 0
+}
+
+// Called by the 250 ms UI timer. Watches absorb bursts of changes without
+// touching individual directories or allocating another worker thread.
+@export("lx_sizes_poll")
+pub fn sizes_poll(mut groups: [SizeGroup], mut entries: [SizeEntry], mut group: i32,
+                  rows: [u64], mut pending: i32, active: i32, flags: i32,
+                  mut largest: u64, mut next: i32, mut dirty: i32) -> i32 {
+    if !size_can_poll(group,pending,active,flags) { return 0 }
+    let action = size_idle(mut groups,mut entries,group)
+    if action < 0 { group = 0 }
+    if action <= 0 { return 0 }
+    largest = 0
+    next = 0
+    pending = size_refresh(rows)
+    dirty = 1
+    pending
+}
+
+test "subtree watches wait for active jobs and enabled folder totals" {
+    assert size_can_poll(1,0,0,3)
+    assert !size_can_poll(0,0,0,3)
+    assert !size_can_poll(2,0,0,1)
+    assert !size_can_poll(2,1,0,3)
+    assert !size_can_poll(2,0,1,3)
+}

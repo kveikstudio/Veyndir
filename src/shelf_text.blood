@@ -1,0 +1,60 @@
+namespace veyndir
+
+// Shelf strings use only %d and %s. Arguments are explicit so a filename
+// containing '%' is copied verbatim and cannot become part of a format.
+fn shelf_text(mut out: [u16], at: u64, source: u64) -> u64 needs { std.Unsafe } {
+    if source == 0 { return at }
+    let text = std.ffi.Ptr.from_raw<u16>(source)
+    let index = 0u64
+    while at+index+1 < out.len() {
+        let c = text.read_at(index)
+        if c == 0 { break }
+        out[at+index] = c
+        index += 1
+    }
+    at+index
+}
+
+fn shelf_number(mut out: [u16], at: u64, count: i32) -> u64 {
+    let n = count.to_u64()
+    let width = 1u64
+    while n >= 10 { n /= 10; width += 1 }
+    if at+width >= out.len() { return at }
+    cell_decimal(mut out,at,width,count.to_u64())
+    at+width
+}
+
+fn shelf_format(mut out: [u16], id: i32, a: i32, b: i32, first: u64, second: u64) -> u64 needs { std.Unsafe, Windows } {
+    let format = std.ffi.Ptr.from_raw<u16>(Windows.string(id))
+    let i = 0u64
+    let at = 0u64
+    let number = a
+    let text = first
+    while at+1 < out.len() {
+        let c = format.read_at(i)
+        if c == 0 { break }
+        i += 1
+        if c == 37 && format.read_at(i) == 100 {
+            at = shelf_number(mut out,at,number)
+            number = b
+            i += 1
+        } else if c == 37 && format.read_at(i) == 115 {
+            at = shelf_text(mut out,at,text)
+            text = second
+            i += 1
+        } else {
+            out[at] = c
+            at += 1
+        }
+    }
+    out[at] = 0
+    at
+}
+
+test "shelf decimal counts reserve space for NUL" {
+    let out = [0u16;4]
+    assert shelf_number(mut out,0,345) == 3
+    assert out[0] == 51 && out[1] == 52 && out[2] == 53 && out[3] == 0
+    assert shelf_number(mut out,3,7) == 3
+    assert shelf_number(mut out,0,0) == 1 && out[0] == 48
+}

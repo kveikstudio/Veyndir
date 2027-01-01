@@ -65,10 +65,10 @@ pub fn thumbnail_bitmap(bitmap: u64, alpha: i32, mx: i32, my: i32, mut w: i32, m
     }
 }
 
-// IThumbnailCache is apartment-local. The native worker owns only the
-// thread-local pointer. Keep cache-only lookups from invoking a codec.
+// IThumbnailCache is apartment-local. The Blood worker owns one
+// local reference until retirement. Keep cache-only lookups from invoking a codec.
 extern service ThumbCache {
-    fn item(path: u64, bind: u64, @ptr iid: [u32], mut out: u64) -> i32 = "SHCreateItemFromParsingName"
+    fn item(@ptr path: [u16], bind: u64, @ptr iid: [u32], mut out: u64) -> i32 = "SHCreateItemFromParsingName"
     @indirect fn lookup(fp: u64, obj: u64, item: u64, edge: u32, flags: u32, mut shared: u64, result: u64, id: u64) -> i32
 }
 
@@ -81,7 +81,7 @@ pub fn thumb_store_close(mut store: u64) {
 }
 
 @export("lx_thumb_store")
-pub fn thumb_store(mut store: u64, path: u64, mx: i32, my: i32, mut w: i32, mut h: i32) -> u64 {
+pub fn thumb_store(mut store: u64, path: [u16], mx: i32, my: i32, mut w: i32, mut h: i32) -> u64 {
     if mx < 1 || my < 1 || mx > 1024 || my > 1024 { return 0 }
     provide { std.Unsafe, PdfAbi, ThumbCache } {
         if store == 0 {

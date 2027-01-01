@@ -19,8 +19,6 @@ HWND lx_badge_candidate(void){return vBadgeState.candidate;}
 const WCHAR *lx_badge_name(void){return L"Veyndir.DialogButton";}
 WNDPROC lx_badge_callback(void){return lx_badge_proc;}
 WINEVENTPROC lx_badge_listener(void){return lx_badge_focus;}
-int lx_badge_common(HWND dlg){return vClass(dlg,L"#32770");}
-HWND lx_badge_edit(HWND dlg){return vFileEdit(dlg);}
 static void vWatchDialog(HWND dlg){lx_badge_watch(&vBadgeState,vAgent,dlg);}
 static void vCheckDialog(void){lx_badge_check(&vBadgeState,vAgent);}
 static void vDialogWatch(int on){lx_badge_toggle(&vBadgeState,vAgent,on);}

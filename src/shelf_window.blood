@@ -29,8 +29,9 @@ struct ShelfListState {
 extern service ShelfWindow {
     fn info(mut view: ShelfUi) = "lx_shelf_info"
     fn attach(hwnd: u64, table: u64, path: u64) = "lx_shelf_attach"
-    fn heading(@ptr mut text: [u16]) = "lx_shelf_heading"
-    fn folder(row: i32) -> i32 = "lx_shelf_folder"
+    fn detach() -> i32 = "lx_shelf_detach"
+    fn owner() -> u64 = "lx_shelf_owner"
+
     fn control(hwnd: u64, id: i32) -> u64 = "GetDlgItem"
     fn highlight(dc: u64, area: WinRect) -> i32 = "DrawFocusRect"
     fn warning(hwnd: u64, message: u64, title: u64, flags: u32) -> i32 = "MessageBoxW"
@@ -51,7 +52,7 @@ fn shelf_buttons(hwnd: u64, right: i32, bottom: i32, s: PaintStyle) needs { Wind
 
 @export("lx_shelf_open")
 pub fn shelf_open(owner: u64, focus: u64, name: u64, callback: u64) {
-    provide { Windows, Drawing, Popup, Dialog, ShelfWindow } {
+    provide { Windows, Drawing, Popup, Dialog, ShelfWindow, MainUI } {
         let s = PaintStyle {}
         Drawing.style(mut s)
         let hwnd = window_popup(owner,name,callback,203,862,575,s.background,0,0x10000,0x82c80000,1,0)
@@ -79,6 +80,7 @@ pub fn shelf_open(owner: u64, focus: u64, name: u64, callback: u64) {
         let _ = Dialog.select(table)
         dialog_loop(dialog_shelf,hwnd,table,0)
         modal_end(owner,hwnd,focus)
+        if ShelfWindow.detach() != 0 { let _ = MainUI.dispatch(owner,0x8001,4,0) }
     }
 }
 
@@ -133,7 +135,7 @@ fn shelf_label(dc: u64, box: WinRect, font: u64, text: u64, color: u32, align: u
     let _ = Drawing.restore(dc,saved)
 }
 
-fn shelf_paint(hwnd: u64, dc: u64, v: ShelfUi) needs { Windows, Drawing, ShelfWindow } {
+fn shelf_paint(hwnd: u64, dc: u64, v: ShelfUi) needs { Windows, Drawing, std.Unsafe } {
     let r = WinRect {}
     let s = PaintStyle {}
     Drawing.style(mut s)
@@ -143,7 +145,7 @@ fn shelf_paint(hwnd: u64, dc: u64, v: ShelfUi) needs { Windows, Drawing, ShelfWi
     let x = paint_px(22,d)
     let right = r.right-paint_px(20,d)
     let heading = [0u16;100]
-    ShelfWindow.heading(mut heading)
+    let _ = shelf_format(mut heading,198,v.count,0,0,0)
     paint_text(dc,WinRect {left:x,top:paint_px(12,d),right,bottom:paint_px(46,d)},v.brand,heading,s.ink,0)
     shelf_label(dc,WinRect {left:x,top:paint_px(46,d),right,bottom:paint_px(70,d)},s.face,Windows.string(199),s.muted,0)
     let top = paint_px(78,d)
@@ -179,7 +181,8 @@ fn shelf_cell(item: ListText, count: i32) needs { std.Unsafe, Windows, ShelfWind
     if (item.mask & 1) == 0 || item.row < 0 || item.row >= count || item.capacity <= 0 || item.text == 0 { return }
     let value = ShelfPort.stored(item.row)
     if item.column == 1 {
-        value = Windows.string(if ShelfWindow.folder(item.row) != 0 { 19 } else { 177 })
+        let entry = std.ffi.Ptr.from_raw<ShelfEntry>(ShelfPort.items()).read_at(item.row.to_u64())
+        value = Windows.string(if (entry.stamp.attrs & 16) != 0 { 19 } else { 177 })
     } else if item.column == 0 {
         let n = ShelfWindow.length(value)
         while n > 0 && std.ffi.Ptr.from_raw<u16>(value+2*(n-1)).read() != 92 { n -= 1 }

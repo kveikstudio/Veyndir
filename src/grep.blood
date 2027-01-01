@@ -47,7 +47,10 @@ extern service GrepIO {
     fn done(ctx: u64) -> i32 = "lx_grep_done"
     fn stop(ctx: u64) = "lx_search_stop"
     fn file(ctx: u64) = "lx_grep_file"
-    fn publish(ctx: u64, row: [u16]) = "lx_grep_publish"
+    fn allocate(bytes: u64) -> u64 = "malloc"
+    fn copy(dest: u64, @ptr row: [u16], bytes: u64) -> u64 = "memcpy"
+    fn hits(ctx: u64) -> i32 = "lx_grep_count"
+    fn publish(ctx: u64) = "lx_grep_publish"
 }
 
 fn grep_prefix(text: [u16], mut prefix: [u16]) -> u64 {

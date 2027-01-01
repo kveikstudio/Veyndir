@@ -71,26 +71,69 @@ struct SearchState {
     padding: i32
 }
 
+fn duplicate_update(ctx: u64, s: SearchState, done: i32) -> i32 needs { std.Unsafe, SearchWindow, Windows, Drawing } {
+    let count = SearchWindow.published(ctx)
+    if Drawing.send(s.table,0x1004,0,0).to_i32() != count {
+        let _ = Drawing.send(s.table,0x102f,count.to_u64(),3)
+    }
+    let stage = duplicate_status(done,SearchWindow.counter(ctx+84),SearchWindow.counter(ctx+56),
+        SearchWindow.counter(ctx+80),count,SearchWindow.counter(ctx+88))
+    let label = [0u16;512]
+    let _ = format_wide(mut label,Windows.string(634),[Windows.string(stage),SearchWindow.counter(ctx+60).to_u64(),
+        SearchWindow.counter(ctx+64).to_u64(),SearchWindow.counter(ctx+76).to_u64(),count.to_u64(),
+        SearchWindow.counter(ctx+68).to_u64()])
+    let _ = SearchWindow.headline(s.info,label)
+    count
+}
+
+fn grep_headline(ctx: u64, info: u64, done: i32) needs { std.Unsafe, SearchWindow, Windows } {
+    let hits = SearchWindow.counter(ctx+60)
+    let stage = if done == 0 { 162i32 } else if hits == 500 { 163 } else if SearchWindow.counter(ctx+56) != 0 { 164 } else { 165 }
+    let label = [0u16;240]
+    let _ = format_wide(mut label,Windows.string(161),[Windows.string(stage),hits.to_u64(),
+        SearchWindow.counter(ctx+64).to_u64(),SearchWindow.counter(ctx+72).to_u64(),SearchWindow.counter(ctx+68).to_u64()])
+    let _ = SearchWindow.headline(info,label)
+}
+
+fn duplicate_path(ctx: u64, index: i32) -> u64 needs { std.Unsafe, SearchWindow } {
+    if index < 0 || index >= SearchWindow.published(ctx) { return 0 }
+    let path = std.ffi.Ptr.from_raw<DuplicateResult>(ctx+dup_rows_offset).read_at(index.to_u64()).path
+    if path != 0 && duplicate_local(SearchWindow.attributes(path)) { path } else { 0 }
+}
+
+fn duplicate_display(ctx: u64, item: ListText) needs { std.Unsafe, Windows, Cell, SearchWindow } {
+    if item.row < 0 || item.row >= SearchWindow.published(ctx) { return }
+    let row = std.ffi.Ptr.from_raw<DuplicateResult>(ctx+dup_rows_offset).read_at(item.row.to_u64())
+    if item.column == 2 { let _ = Windows.copy(item.text,row.path,item.capacity); return }
+    let text = [0u16;48]
+    if item.column == 0 { let _ = wide_number(mut text,row.group.to_u64(),0,false,32) }
+    else { cell_size(mut text,row.size,0,false) }
+    let _ = Cell.copy(item.text,text,item.capacity)
+}
+
+
 extern service SearchWindow {
-    fn duplicateTick(ctx: u64, done: i32) -> i32 = "lx_dup_tick"
+    fn counter(ptr: u64) -> i32 = "lx_scan_counter"
+    fn published(ctx: u64) -> i32 = "lx_dup_count"
+    fn headline(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    fn attributes(ptr: u64) -> u32 = "GetFileAttributesW"
     fn stop(ctx: u64) = "lx_search_stop"
     fn cancel(thread: u64) -> i32 = "CancelSynchronousIo"
     fn wait(thread: u64, delay: u32) -> u32 = "WaitForSingleObject"
-    fn duplicatePath(ctx: u64, row: i32) -> u64 = "lx_dup_path"
-    fn display(ctx: u64, index: i32, col: i32, dest: u64, length: i32) = "lx_dup_display"
     fn parse(name: u64, bind: u64, mut item: u64, flags: u32, attr: u64) -> i32 = "SHParseDisplayName"
     fn reveal(item: u64, count: u32, selection: u64, flags: u32) -> i32 = "SHOpenFolderAndSelectItems"
     fn release(item: u64) = "CoTaskMemFree"
 }
 
-fn search_tick(ctx: u64, s: SearchState) needs { std.Unsafe, SearchWindow, JobSystem, Windows, Popup, Dialog, GrepPanel } {
+fn search_tick(ctx: u64, s: SearchState) needs { std.Unsafe, SearchWindow, JobSystem, Windows, Popup, Dialog, GrepPanel, Drawing } {
     let done = SearchWindow.wait(s.thread,0) == 0
     let flag = if done { 1i32 } else { 0i32 }
     let focus = s.table
     if s.edit == 0 {
-        if SearchWindow.duplicateTick(ctx,flag) == 0 { focus = s.button }
+        if duplicate_update(ctx,s,flag) == 0 { focus = s.button }
     } else {
-        grep_tick(ctx,s.table,flag)
+        grep_tick(ctx,s.table)
+        grep_headline(ctx,s.info,flag)
     }
     if !done { return }
     let _ = Windows.stop(s.hwnd,1)
@@ -128,14 +171,14 @@ fn search_request(ctx: u64, s: SearchState, close: bool) needs { std.Unsafe, Sea
     }
 }
 
-fn search_notify(ctx: u64, s: SearchState, l: u64) -> bool needs { std.Unsafe, SearchWindow, Drawing } {
+fn search_notify(ctx: u64, s: SearchState, l: u64) -> bool needs { std.Unsafe, SearchWindow, Drawing, Cell, Windows } {
     let header = std.ffi.Ptr.from_raw<NotifyHeader>(l).read()
     if header.source != s.table || s.table == 0 { return false }
     if s.edit == 0 && header.code == 0xffffff4f {
         let item = std.ffi.Ptr.from_raw<ListText>(l+24).read()
         if (item.mask & 1) != 0 && item.row >= 0 && item.column >= 0 && item.column <= 2 &&
             item.text != 0 && item.capacity > 0 && item.row.to_i64() < Drawing.send(s.table,0x1004,0,0) {
-            SearchWindow.display(ctx,item.row,item.column,item.text,item.capacity)
+            duplicate_display(ctx,item)
         }
         return true
     }
@@ -145,7 +188,7 @@ fn search_notify(ctx: u64, s: SearchState, l: u64) -> bool needs { std.Unsafe, S
         std.ffi.Ptr.from_raw<i32>(l+24).read()
     } else { Drawing.send(s.table,0x100c,0xffffffffffffffff,2).to_i32() }
     if index < 0 || index.to_i64() >= Drawing.send(s.table,0x1004,0,0) { return true }
-    let path = if s.edit == 0 { SearchWindow.duplicatePath(ctx,index) } else { grep_shown(ctx,index) }
+    let path = if s.edit == 0 { duplicate_path(ctx,index) } else { grep_shown(ctx,index) }
     let item = 0u64
     if path != 0 && SearchWindow.parse(path,0,mut item,0,0) >= 0 && item != 0 {
         let _ = SearchWindow.reveal(item,0,0,0)
@@ -156,7 +199,7 @@ fn search_notify(ctx: u64, s: SearchState, l: u64) -> bool needs { std.Unsafe, S
 
 @export("lx_win_search")
 pub fn search_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { std.Unsafe, Windows, Drawing, SearchWindow, JobSystem, Popup, Dialog, GrepPanel, DirectoryPage } {
+    provide { std.Unsafe, Windows, Drawing, Cell, SearchWindow, JobSystem, Popup, Dialog, GrepPanel, DirectoryPage } {
         if msg == 0x138 || msg == 0x133 { return window_static(w) }
         if msg == 20 {
             let rect = WinRect {}

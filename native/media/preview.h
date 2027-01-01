@@ -15,10 +15,6 @@ typedef struct
     int index, count;
 
 } PreviewData;
-static HWND previewWindow, previewText;
-static HFONT previewTitle, previewMono, previewGlyph;
-static HBRUSH previewPaper;
-static int previewReady, previewIndex, previewHover = -1;
 typedef struct {
     SRWLOCK lock;
     PreviewData *waiting,*ready;
@@ -26,7 +22,6 @@ typedef struct {
     int running;
 } PreviewQueue;
 static PreviewQueue previewQueue;
-static PreviewData *previewCurrent;
 typedef struct {
     HFONT heading,mono,glyph;
     HBRUSH paper;
@@ -78,104 +73,27 @@ int lx_peek_plan(int w,int h,int mx,int my,int orientation,RasterPlan *p)
     return lx_raster_plan(w,h,mx,my,orientation,0,p);
 }
 void lx_peek_blend(BYTE *dst,size_t bytes){lx_preview_blend(dst,bytes);}
-static void previewClear(void)
-{
-    videoClose();
-    lx_preview_clear(&previewQueue,previewWindow,previewText,previewCurrent);
-    previewText = NULL;
-
-    previewCurrent = NULL;
-    previewReady = 0;
-}
-static void previewClose(void)
-{
-    if (previewWindow)
-        DestroyWindow(previewWindow);
-}
-static void previewSelectPage(int i, UINT page)
-{
-    if (i < 0 || i >= visible || !previewWindow)
-        return;
-    previewClear();
-    previewIndex=i;
-    lx_peek_select(previewWindow,list,i,page,visible,dpi);
-}
-int lx_peek_row(PreviewData *d,int i)
-{
-    if(FAILED(join(d->path,cwd,view[i]->name)))return 0;
-    Row *r=view[i];
-    cp(d->title,PathFindFileNameW(r->name));
-    d->attr = r->attr;
-    if (r->state == 1 || r->state == 3)
-        cp(d->size, UI(19));
-    else
-        pretty(r->bytes, d->size);
-    FILETIME local;
-    SYSTEMTIME t;
-    if (FileTimeToLocalFileTime(&r->time, &local) && FileTimeToSystemTime(&local, &t))
-        fmt(d->date, L"%02d.%02d.%04d   %02d:%02d", t.wDay, t.wMonth, t.wYear, t.wHour, t.wMinute);
-    return 1;
-}
-int lx_peek_submit(PreviewData *d)
-{
-    return lx_preview_submit(&previewQueue,previewWindow,lx_preview_worker,d);
-}
-static void previewSelect(int i) { previewSelectPage(i,0); }
-void lx_preview_scene(PreviewScene *s)
-{
-    static WCHAR position[64],meta[200];
-    *s=(PreviewScene){.heading=previewTitle,.mono=previewMono,.glyph=previewGlyph,.paper=previewPaper,
-        .edit=previewText,.hover=previewHover};
-    PreviewData *d=previewCurrent;
-    if(!d)return;
-    fmt(position,L"%d   /   %d",d->index+1,d->count);
-    if(d->pixels && d->pages)fmt(meta,L"%s     ·     %s",d->note,d->size);
-    else if(d->pixels)fmt(meta,L"%u × %u px     ·     %s     ·     %s",d->sourceWidth,d->sourceHeight,d->size,d->date);
-    else if(*d->note && d->text)fmt(meta,L"%s     ·     %s     ·     %s",d->note,d->size,d->date);
-    else fmt(meta,L"%s     ·     %s",d->size,d->date);
-    s->title=d->title; s->note=d->note; s->pixels=d->pixels; s->text=d->text;
-    s->position=position;s->meta=meta;
-    s->width=d->width; s->height=d->height;s->page=d->page;s->pages=d->pages;
-}
-void lx_preview_hover(int id){previewHover=id;}
-void lx_preview_edit(HWND control){previewText=control;}
-int lx_preview_video(int key){return videoKey(key);}
-void lx_preview_destroy(void)
-{
-    previewClear();
-    previewWindow=NULL;
-    previewHover=-1;
-    previewTitle=previewMono=previewGlyph=NULL;
-    previewPaper=NULL;
-}
-void lx_preview_step(int delta,int page)
-{
-    if(page>=0)previewSelectPage(previewIndex,(UINT)page);
-    else if(visible>1)previewSelect((previewIndex+visible+delta)%visible);
-}
-UINT_PTR lx_preview_adopt(HWND h)
-{
-    PreviewData *d=lx_preview_take(&previewQueue);
-    if(!d)return 0;
-    previewCurrent=d;
-    if(d->video&&!videoOpen(h,d->path))cp(d->note,UI(41));
-    previewReady=1;
-    return d->text?(UINT_PTR)d->text:1;
-}
-static int previewKey(MSG *m)
-{
-    if(!previewWindow)return 0;
-    return lx_preview_input(previewWindow,m->hwnd,m->message,m->wParam,m->lParam,GetKeyState(VK_CONTROL)<0);
-}
-static void previewOpen(void)
-{
-    if(previewWindow){previewClose();return;}
-    int i=selected();
-    if(i<0||i>=visible)return;
-    PreviewScene scene={0};
-    previewWindow=lx_preview_create(win,L"VeyndirQuickLook",lx_win_preview,&scene);
-    if(!previewWindow)return;
-    previewTitle=scene.heading;previewGlyph=scene.glyph;previewMono=scene.mono;previewPaper=scene.paper;
-    previewSelect(i);
-    if(previewWindow&&IsWindowVisible(win)){ShowWindow(previewWindow,SW_SHOW);SetFocus(previewWindow);}
-}
+// The UI thread owns the preview, its controls and the displayed result.
+// The worker only gets the independently locked previewQueue.
+typedef struct {
+    HWND h,edit;
+    HFONT heading,mono,glyph;
+    HBRUSH paper;
+    PreviewData *current;
+    int ready,index,hover,pad;
+} PreviewHost;
+static PreviewHost previewHost={.hover=-1};
+#define previewWindow previewHost.h
+#define previewReady previewHost.ready
+_Static_assert(sizeof(PreviewHost)==72 && offsetof(PreviewHost,current)==48,"Blood PreviewHost");
+PreviewHost *lx_peek_host(void){return &previewHost;}
+PreviewQueue *lx_peek_queue(void){return &previewQueue;}
+LPTHREAD_START_ROUTINE lx_peek_worker(void){return lx_preview_worker;}
+HWND lx_peek_create(PreviewScene *s){return lx_preview_create(win,L"VeyndirQuickLook",lx_win_preview,s);}
+HWND lx_peek_movie(HWND h,PreviewData *d){return videoOpen(h,d->path);}
+VeyndirVideo *lx_peek_player(void){return videoCurrent;}
+int lx_peek_pick(void){return selected();}
+extern void lx_peek_show(HWND);
+static void previewOpen(void){lx_peek_show(win);}
+static void previewClose(void){if(previewWindow)DestroyWindow(previewWindow);}
+static int previewKey(MSG *m){return lx_preview_input(previewWindow,m->hwnd,m->message,m->wParam,m->lParam,GetKeyState(VK_CONTROL)<0);}

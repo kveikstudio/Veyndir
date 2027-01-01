@@ -17,10 +17,6 @@ pub struct UsageBox {
     y2: i32 = 0
 }
 
-extern service UsageRows {
-    fn read(index: i32, mut state: i32) -> u64 = "lx_usage_read"
-}
-
 // Keep ties in enumeration order. The spare slot holds the evicted tail
 // until it is replaced by the sum of all unlisted items.
 fn usage_insert(mut items: [UsageBox], n: u64, id: i32, state: i32, value: u64) -> u64 {
@@ -35,39 +31,87 @@ fn usage_insert(mut items: [UsageBox], n: u64, id: i32, state: i32, value: u64) 
     if n < 10 { n + 1 } else { n }
 }
 
-@export("lx_usage_rank")
-pub fn usage_rank(mut items: [UsageBox], count: i32, prev: i32, mut current: i32,
-                  mut incomplete: i32, mut boxes: i32, mut total: u64) -> i32 {
-    current = 0
-    incomplete = 0
-    boxes = 0
-    total = 0
-    if items.len() < 11 || count < 1 { return 0 }
+// The list backing the treemap is borrowed only while processing a single
+// UI message. Refresh the snapshot after each trip through the modal loop.
+@derive(Copy)
+@repr(C)
+struct UsageSource {
+    rows: u64 = 0
+    cwd: u64 = 0
+    target: u64 = 0
+    filter: u64 = 0
+    count: i32 = 0
+    left: i32 = 0
+    loading: i32 = 0
+    flags: i32 = 0
+    filtered: i32 = 0
+    highlight: u32 = 0
+}
+
+fn usage_update_rows(ctx: u64, source: UsageSource) needs { std.Unsafe } {
+    let dst = std.ffi.MutPtr.from_raw<UsageBox>(ctx)
+    let header = std.ffi.MutPtr.from_raw<UsageState>(ctx+528)
+    let p = header.read()
+    let prev = if p.current >= 0 && p.current < p.n { dst.read_at(p.current.to_u64()).id } else { -1 }
+    p.seen = source.count
+    p.left = source.left
+    p.loading = source.loading
+    p.current = 0
+    p.incomplete = 0
+    p.total = 0
+    let items = [UsageBox {};11]
     let n = 0u64
-    provide { UsageRows } {
-        for i in 0..count.to_u64() {
-            let state = 0i32
-            let value = UsageRows.read(i.to_i32(), mut state)
-            if state == 2 || state == 3 { incomplete += 1 }
-            if state != 1 && state != 3 {
-                if value > 18446744073709551615u64 - total { incomplete += 1; continue }
-                total += value
-                n = usage_insert(mut items, n, i.to_i32(), state, value)
-            }
-        }
+    let rows = std.ffi.Ptr.from_raw<u64>(source.rows)
+    for i in 0..source.count.to_u64() {
+        let row = rows.read_at(i)
+        let state = (std.ffi.Ptr.from_raw<u32>(row+24).read() & 7).to_i32()
+        if state == 2 || state == 3 { p.incomplete += 1 }
+        if state == 1 || state == 3 { continue }
+        let value = std.ffi.Ptr.from_raw<u64>(row).read()
+        if value > 18446744073709551615u64-p.total { p.incomplete += 1; continue }
+        p.total += value
+        n = usage_insert(mut items,n,i.to_i32(),state,value)
     }
-    let other = total
+    let other = p.total
     for i in 0..n {
         other -= items[i].value
-        if items[i].id == prev { current = i.to_i32() }
+        if items[i].id == prev { p.current = i.to_i32() }
+        dst.write_at(i,items[i])
     }
-    boxes = n.to_i32()
+    p.n = n.to_i32()
+    p.boxes = p.n
     if other > 0 {
-        items[n] = UsageBox { id: -1, value: other }
-        boxes += 1
+        dst.write_at(n,UsageBox { id: -1, value: other })
+        p.boxes += 1
     }
-    n.to_i32()
+    header.write(p)
 }
+
+@export("lx_usage_update")
+pub fn usage_update(ctx: u64) {
+    provide { std.Unsafe, SizePanel } {
+        let source = UsageSource {}
+        SizePanel.snapshot(mut source)
+        usage_update_rows(ctx,source)
+    }
+}
+
+fn usage_reveal(id: i32) -> bool needs { std.Unsafe, SizePanel, MainUI } {
+    let src = UsageSource {}
+    SizePanel.snapshot(mut src)
+    if id < 0 || id >= src.count { return false }
+    let row = std.ffi.Ptr.from_raw<u64>(src.rows).read_at(id.to_u64())
+    if (std.ffi.Ptr.from_raw<u32>(row+16).read() & 16) != 0 {
+        return SizePanel.join(src.target,src.cwd,row+28) != 0
+    }
+    if src.filtered != 0 {
+        let _ = SizePanel.clear(src.filter,[0u16])
+        MainUI.rebuild()
+    }
+    SizePanel.selectName(row+28)
+    false
+}
+
 
 // Split on the longest axis, assigning both children the same seam.
 // Depth is bounded by the eleven visible boxes.

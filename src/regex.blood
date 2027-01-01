@@ -31,8 +31,16 @@ priv const RX_DIGIT: u32 = 1
 
 // Only non-ASCII folding and character classification need Windows.
 extern service RxUnicode {
-    fn fold(c: u32) -> u32 = "lx_rx_fold"
-    fn flags(c: u32) -> u32 = "lx_rx_flags"
+    fn lower(@ptr mut text: [u16], count: u32) -> u32 = "CharLowerBuffW"
+    fn types(mode: u32, @ptr text: [u16], count: i32, @ptr mut classes: [u16]) -> i32 = "GetStringTypeW"
+}
+
+fn rx_encode(c: u32, mut text: [u16]) -> u32 {
+    if c <= 0xffff { text[0] = c.to_u16(); return 1 }
+    let scalar = c-0x10000
+    text[0] = (0xd800+(scalar >> 10)).to_u16()
+    text[1] = (0xdc00+(scalar & 0x3ff)).to_u16()
+    2
 }
 
 fn rx_read(text: [u16], mut pos: u64) -> u32 {
@@ -51,11 +59,26 @@ fn rx_read(text: [u16], mut pos: u64) -> u32 {
 
 fn rx_fold(c: u32) -> u32 needs { RxUnicode } {
     if c < 128 { return if c >= 65 && c <= 90 { c + 32 } else { c } }
-    RxUnicode.fold(c)
+    let text = [0u16;2]
+    let n = rx_encode(c,mut text)
+    let _ = RxUnicode.lower(mut text,n)
+    let pos = 0u64
+    rx_read(text,mut pos)
 }
 
 fn rx_flags(c: u32) -> u32 needs { RxUnicode } {
-    if c >= 128 { return RxUnicode.flags(c) }
+    if c >= 128 {
+        let text = [0u16;2]
+        let n = rx_encode(c,mut text)
+        let classes = [0u16;2]
+        let _ = RxUnicode.types(1,text,n.to_i32(),mut classes)
+        let bits = classes[0] | classes[1]
+        let flags = 0u32
+        if (bits & 4) != 0 { flags |= RX_DIGIT }
+        if (bits & 8) != 0 { flags |= RX_SPACE }
+        if (bits & 0x104) != 0 { flags |= RX_WORD }
+        return flags
+    }
     if c >= 48 && c <= 57 { return RX_WORD | RX_DIGIT }
     if (c >= 97 && c <= 122) || c == 95 { return RX_WORD }
     if c == 32 || (c >= 9 && c <= 13) { return RX_SPACE }
@@ -265,8 +288,7 @@ fn rx_sequence(mut s: RxParser, mut p: RxProgram, last: u16, tail: u16) -> u16 {
     result
 }
 
-@export("lx_rx_compile")
-pub fn rx_compile(mut p: RxProgram, text: [u16]) -> i32 needs { RxUnicode } {
+fn rx_compile(mut p: RxProgram, text: [u16]) -> i32 needs { RxUnicode } {
     let s = RxParser {}
     p.count = 1
     p.ops[0] = RxOp {}
@@ -351,4 +373,40 @@ pub fn rx_match(p: RxProgram, text: [u16]) -> i32 needs { RxUnicode } {
         cur = next
     }
     0
+}
+
+// Compile before allocating. A plain filter needs neither a heap allocation
+// nor a program on the caller's stack. The owner frees the previous filter.
+extern service RxHeap {
+    fn allocate(bytes: u64) -> u64 = "malloc"
+    fn copy(dest: u64, program: RxProgram, bytes: u64) -> u64 = "memcpy"
+    fn release(ptr: u64) = "free"
+}
+
+@inline(never)
+fn rx_create(pattern: [u16]) -> u64 needs { RxHeap, RxUnicode } {
+    let program = RxProgram { ops: [RxOp {};384], ranges: [RxRange { lo: 0, hi: 0, mask: 0 };192], count: 0, start: 0 }
+    if rx_compile(mut program,pattern) == 0 { return 0 }
+    let result = RxHeap.allocate(6920)
+    if result != 0 { let _ = RxHeap.copy(result,program,6920) }
+    result
+}
+
+@export("lx_rx_new")
+pub fn rx_new(pattern: [u16]) -> u64 needs { RxHeap, RxUnicode } {
+    rx_create(pattern)
+}
+
+fn rx_prefix(text: [u16]) -> bool {
+    text.len() >= 3 && (text[0] == 114 || text[0] == 82) && (text[1] == 101 || text[1] == 69) && text[2] == 58
+}
+
+@export("lx_rx_filter")
+pub fn rx_filter(old: u64, query: [u16], mut invalid: i32) -> u64 needs { RxHeap, RxUnicode } {
+    if old != 0 { RxHeap.release(old) }
+    invalid = 0
+    if !rx_prefix(query) { return 0 }
+    let result = rx_create(query[3..])
+    if result == 0 { invalid = 1 }
+    result
 }

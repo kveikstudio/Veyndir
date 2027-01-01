@@ -1,0 +1,99 @@
+namespace veyndir
+
+// Both reader and writer contexts begin with a pointer to the job. The
+// transfer thread is the sole writer until it posts the completion message.
+fn codec_skip(ctx: u64) needs { std.Unsafe } {
+    let job = std.ffi.Ptr.from_raw<u64>(ctx).read()
+    let skipped = std.ffi.MutPtr.from_raw<i32>(job+archive_state_at+20)
+    skipped.write(skipped.read()+1)
+}
+
+// Copy each selected name once into the existing 32K job buffer. The
+// prefix before the leaf is stripped when the ZIP header is generated.
+fn codec_pack_path(ctx: u64, index: u64, source: [u16], mut path: [u16]) -> u64 needs { std.Unsafe, CodecApi } {
+    let job = std.ffi.Ptr.from_raw<u64>(ctx).read()
+    let state = std.ffi.Ptr.from_raw<ArchiveJobState>(job+archive_state_at).read()
+    if state.names == 0 || index >= state.count.to_u64() || source.len() == 0 { return 0 }
+    let leaf = std.ffi.Ptr.from_raw<u64>(state.names).read_at(index)
+    if leaf == 0 { return 0 }
+    let length = CodecApi.length(leaf)
+    let slash = source[source.len()-1] != 92
+    let at = source.len()+if slash { 1u64 } else { 0u64 }
+    if length == 0 || at+length >= path.len() { return 0 }
+    for i in 0..source.len() { path[i] = source[i] }
+    if slash { path[at-1] = 92 }
+    let _ = CodecApi.copy(mut path[at..],leaf,length.to_i32()+1)
+    std.ffi.MutPtr.from_raw<u64>(ctx+16).write(at)
+    at+length
+}
+
+fn codec_close_reader(api: u64, reader: u64) needs { std.Unsafe, CodecApi } {
+    let _ = CodecApi.call(ar_slot(api,ar_read_free),reader)
+}
+
+fn codec_preview_next(api: u64, reader: u64, mut label: [u16], mut name: [u16]) -> i32 needs { std.Unsafe, CodecApi, Windows } {
+    let e = 0u64
+    let result = CodecApi.next(ar_slot(api,ar_read_next_header),reader,mut e)
+    if result != 0 { return result }
+    let raw = CodecApi.pointer(ar_slot(api,ar_entry_pathname_w),e)
+    let cap = name.len().to_i32()
+    let _ = CodecApi.copy(mut name,if raw == 0 { Windows.string(577) } else { raw },cap)
+    if CodecApi.call(ar_slot(api,ar_entry_is_encrypted),e) != 0 {
+        let _ = CodecApi.copy(mut label,Windows.string(488),48)
+    } else if CodecApi.call(ar_slot(api,ar_entry_filetype),e) == 16384 {
+        let _ = CodecApi.copy(mut label,Windows.string(19),48)
+    } else {
+        let bytes = CodecApi.time(ar_slot(api,ar_entry_size),e)
+        if bytes < 0 { label[0] = 0x2014; label[1] = 0 }
+        else { cell_size(mut label,bytes.to_u64(),0,false) }
+    }
+    0
+}
+
+fn codec_browser_next(api: u64, reader: u64, mut item: BrowserNode, mut path: [u16]) -> i32 needs { std.Unsafe, CodecApi, BrowserIO } {
+    let e = 0u64
+    let result = CodecApi.next(ar_slot(api,ar_read_next_header),reader,mut e)
+    if result != 0 { return result }
+    let kind = CodecApi.call(ar_slot(api,ar_entry_filetype),e)
+    if (kind != 16384 && kind != 32768) ||
+        CodecApi.pointer(ar_slot(api,ar_entry_hardlink_w),e) != 0 ||
+        CodecApi.pointer(ar_slot(api,ar_entry_symlink_w),e) != 0 { return 0 }
+    let raw = CodecApi.pointer(ar_slot(api,ar_entry_pathname_w),e)
+    if raw == 0 { return 0 }
+    let n = BrowserIO.clean(raw,CodecApi.length(raw),mut path,if kind == 16384 { 1 } else { 0 })
+    if n > 1 {
+        item.units = (n-1).to_u16()
+        item.bytes = CodecApi.time(ar_slot(api,ar_entry_size),e)
+        item.locked = if CodecApi.call(ar_slot(api,ar_entry_is_encrypted),e) != 0 { 1 } else { 0 }
+    }
+    0
+}
+
+// OOXML files use a ZIP reader independently of the filename extension.
+// Truncating a long member could make it match a different XML part.
+fn codec_office_open(api: u64, path: [u16]) -> u64 needs { std.Unsafe, CodecApi } {
+    if api == 0 || path.len() == 0 || path[path.len()-1] != 0 { return 0 }
+    let reader = CodecApi.create(ar_slot(api,ar_read_new))
+    if reader == 0 { return 0 }
+    if !ar_support(api,reader,ar_read_support_format_zip) ||
+        CodecApi.open(ar_slot(api,ar_read_open_filename_w),reader,path,65536) != 0 {
+        codec_close_reader(api,reader)
+        return 0
+    }
+    reader
+}
+
+fn codec_office_next(api: u64, reader: u64, mut name: [u16], mut length: i64) -> i32 needs { std.Unsafe, CodecApi } {
+    let entry = 0u64
+    let result = CodecApi.next(ar_slot(api,ar_read_next_header),reader,mut entry)
+    if result != 0 { return if result == 1 { 0 } else { -1 } }
+    let raw = CodecApi.pointer(ar_slot(api,ar_entry_pathname_w),entry)
+    length = CodecApi.time(ar_slot(api,ar_entry_size),entry)
+    name[0] = 0
+    let cap = name.len()
+    if raw != 0 && CodecApi.call(ar_slot(api,ar_entry_is_encrypted),entry) == 0 &&
+        CodecApi.call(ar_slot(api,ar_entry_filetype),entry) == 32768 && CodecApi.length(raw) < cap {
+        let _ = CodecApi.copy(mut name,raw,cap.to_i32())
+    }
+    1
+}

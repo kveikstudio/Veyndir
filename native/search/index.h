@@ -20,7 +20,3 @@ static int indexFolders(const WCHAR *query,void *ctx,LxIndexAccept accept)
 {
     return query ? lx_folder_index(query,wcslen(query),ctx,accept) : 0;
 }
-int lx_quick_equal(WCHAR a,WCHAR b)
-{
-    return CompareStringOrdinal(&a,1,&b,1,TRUE)==CSTR_EQUAL;
-}

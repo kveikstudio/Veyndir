@@ -6,16 +6,8 @@ typedef struct { HWND edit; LxArchiveJob *job; int accepted; } ArPrompt;
 _Static_assert(sizeof(ArPrompt)==24 && offsetof(ArPrompt,accepted)==16,"ArchivePrompt");
 extern LRESULT CALLBACK lx_win_ar_prompt(HWND,UINT,WPARAM,LPARAM);
 extern int lx_ar_prompt(HWND,HWND,const WCHAR*,WNDPROC,ArPrompt*,const WCHAR*);
-// Keep the only transient cleartext buffer here for guaranteed zeroisation.
-int lx_ar_secret(ArPrompt *p)
-{
-    WCHAR secret[256]={0};
-    int len=GetWindowTextW(p->edit,secret,ARRAYSIZE(secret));
-    p->accepted=len>0 && WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,secret,-1,p->job->key,
-        sizeof p->job->key,NULL,NULL)>0;
-    SecureZeroMemory(secret,sizeof secret);
-    return p->accepted;
-}
+// SecureZeroMemory cannot be optimized away after the last access.
+void lx_ar_clear_secret(WCHAR *text,size_t units){SecureZeroMemory(text,units*sizeof(WCHAR));}
 static int arPassword(LxArchiveJob *j)
 {
     ArPrompt p={.job=j};

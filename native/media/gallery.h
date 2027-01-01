@@ -8,16 +8,14 @@
 _Static_assert(GAL_CAP <= 255, "Blood gallery slot IDs must fit in a byte");
 static int gallery;
 static HIMAGELIST galImages;
-#include "thumbshell.h"
 #include "thumbvideo.h"
-#include "thumbpdf.h"
+
 #include "thumbworker.h"
 
 static HIMAGELIST makeIcons(int w,int h);
 static HIMAGELIST galFallback;
 static int galZoom = 100;
 extern void lx_gallery_blend(BYTE *,size_t);
-static _Thread_local unsigned workerOptions;
 enum { PHOTO, MOVIE, DOCUMENT, COVER };
 // Blood maintains 1-based slot ordering. The UI owns recent and items.
 // Only pending and galJobs are shared, always under galLock.
@@ -60,6 +58,7 @@ typedef struct {
 static GalleryQueue galQueue={&galLock,&galWork,galWorker,galJobs,galCache,galTokens};
 _Static_assert(offsetof(GalRequest,name)==56 && offsetof(GalRequest,data)==48 &&
                offsetof(GalRequest,token)==24 && offsetof(GalleryQueue,running)==56 &&
+               offsetof(GalRequest,seconds)==32 && offsetof(GalRequest,w)==40 && offsetof(GalRequest,h)==44 &&
                LVM_REDRAWITEMS==0x1015,"Blood gallery queue ABI");
 
 // Keep the codec library unloaded in default list mode. WIC receives a
@@ -76,50 +75,30 @@ _Static_assert(offsetof(IWICImagingFactoryVtbl,CreateDecoderFromFileHandle)==5*s
                offsetof(IWICFormatConverterVtbl,Initialize)==8*sizeof(void *) &&
                offsetof(IWICFormatConverterVtbl,CopyPixels)==7*sizeof(void *) &&
                WICBitmapInterpolationModeFant==3,"Blood WIC ABI");
-BYTE *lx_wic_cached(const WCHAR *path,int mx,int my,int *w,int *h){return thumbCached(path,mx,my,w,h);}
 void lx_wic_blend(BYTE *pixels,size_t bytes){lx_gallery_blend(pixels,bytes);}
-extern BYTE *lx_wic_photo(IWICImagingFactory *,const WCHAR *,size_t,int,int,int *,int *,unsigned);
-static BYTE *thumbImage(IWICImagingFactory *f,const WCHAR *path,int mx,int my,int *w,int *h)
-{
-    return lx_wic_photo(f,path,wcslen(path)+1,mx,my,w,h,workerOptions);
-}
 #include "thumbfolder.h"
 
+extern void lx_gallery_decode(IWICImagingFactory *,GalRequest *,const WCHAR *,size_t,int,int,unsigned,void **);
+void lx_gallery_work(IWICImagingFactory *f,GalRequest *q,void **store)
+{
+    lx_gallery_decode(f,q,q->name,wcslen(q->name)+1,q->type,q->compactRow,q->options,store);
+}
+#ifdef VEYNDIR_CONFLICT_TEST
 typedef struct { IWICImagingFactory *factory; GalRequest *job; } DecodeContext;
-extern void lx_tile_decode_job(DecodeContext *,int,int,unsigned);
-int lx_tile_decode(DecodeContext *ctx,int mode,int mw,int mh)
+extern void lx_thumb_store_close(void **);
+static void lx_tile_decode_job(DecodeContext *ctx,int kind,int compact,unsigned options)
 {
+    void *store=NULL;
     GalRequest *q=ctx->job;
-    switch(mode){
-    case PHOTO:q->data=thumbImage(ctx->factory,q->name,mw,mh,&q->w,&q->h);break;
-    case COVER:q->data=thumbFolder(ctx->factory,q->name,mw,mh,&q->w,&q->h);break;
-    case MOVIE:case DOCUMENT:q->data=thumbIsolated(q->name,mode==MOVIE,&q->w,&q->h,&q->seconds);break;
-    case 4:q->data=thumbCached(q->name,mw,mh,&q->w,&q->h);break;
-    case 5:q->seconds=thumbVideoDuration(q->name);break;
-    }
-    return q->data!=NULL;
+    lx_gallery_decode(ctx->factory,q,q->name,wcslen(q->name)+1,kind,compact,options,&store);
+    lx_thumb_store_close(&store);
 }
-extern void lx_gallery_loop(SRWLOCK *,CONDITION_VARIABLE *,const GUID *,const GUID *,UINT);
-GalRequest *lx_gallery_take(void)
-{
-    if (!galPending[0]) return NULL;
-    int slot=lx_gallery_pop(galPending,GAL_CAP)-1;
-    GalRequest *q=galJobs[slot];
-    galJobs[slot]=NULL;
-    return q;
-}
-void lx_gallery_retire(void) { galQueue.running=0; }
-HWND lx_gallery_work(IWICImagingFactory *factory,GalRequest *q)
-{
-    workerOptions=q->options;
-    DecodeContext ctx={factory,q};
-    lx_tile_decode_job(&ctx,q->type,q->compactRow,q->options);
-    return q->recipient;
-}
-void lx_gallery_clean(void){thumbCacheClose();}
+#endif
+extern void lx_gallery_loop(SRWLOCK *,CONDITION_VARIABLE *,const GUID *,const GUID *,UINT,GalRequest **,int *);
+int lx_gallery_next(void){return lx_gallery_pop(galPending,GAL_CAP);}
 static DWORD WINAPI galWorker(void *unused)
 {
-    lx_gallery_loop(&galLock,&galWork,&galClass,&galIID,GAL_READY);
+    lx_gallery_loop(&galLock,&galWork,&galClass,&galIID,GAL_READY,galJobs,&galQueue.running);
     return 0;
 }
 extern void lx_tile_clear(GalleryQueue *,BYTE *,size_t,BYTE *,size_t);
@@ -129,7 +108,7 @@ extern GalTile *lx_tile_request(GalleryQueue *,BYTE *,size_t,BYTE *,size_t,int *
                                 int,const WCHAR *,size_t,U,DWORD,unsigned,int,HWND,const WCHAR *);
 static void galleryReset(void)
 {
-    if(galRecent[0]) lx_tile_clear(&galQueue,galRecent,GAL_CAP,galPending,GAL_CAP);
+    lx_tile_clear(&galQueue,galRecent,GAL_CAP,galPending,GAL_CAP);
 }
 static LRESULT galleryReady(void *ptr)
 {
@@ -137,45 +116,29 @@ static LRESULT galleryReady(void *ptr)
     return 0;
 }
 int lx_tile_visible(int item){return lx_tile_in_view(list,item);}
-static GalTile *galGet(int i)
+GalTile *lx_gallery_bitmap(int i)
 {
     Row *r=view[i];
     return lx_tile_request(&galQueue,galRecent,GAL_CAP,galPending,GAL_CAP,galItems,GAL_CAP,
                            i,r->name,wcslen(r->name),r->bytes,r->attr,thumbFlags,gallery,win,cwd);
 }
-static int galleryImage(int row)
-{
-    return gallery ? 0 : ((view[row]->attr & DIR) ? 0 : 1);
-}
+
 _Static_assert(sizeof(GalTile)==16 && offsetof(GalTile,w)==12 &&
                LVM_GETITEMRECT==0x100e && LVM_GETITEMSTATE==0x102c && LVM_GETHOTITEM==0x103d &&
                LVM_SETICONSPACING==0x1035 && LVM_SETVIEW==0x108e && LVM_HITTEST==0x1012 &&
                LVM_ENSUREVISIBLE==0x1013 && LVM_ARRANGE==0x1016 && LVM_SETIMAGELIST==0x1003 &&
                sizeof(LVHITTESTINFO)<=24, "Blood gallery ABI");
-void lx_gallery_bitmap(int i,GalTile *out)
-{
-    GalTile *g=galGet(i);
-    if(g) *out=*g;
-    else *out=(GalTile){0};
-}
 void lx_gallery_tag(HDC dc,int i,const RECT *tile) { tagsTile(dc,i,*tile); }
-extern int lx_gallery_paint(HWND,HDC,int,int,const WCHAR *,int,int,HIMAGELIST,COLORREF,COLORREF);
+_Static_assert(CDDS_PREPAINT==1 && CDDS_ITEMPREPAINT==0x10001 && CDRF_NOTIFYITEMDRAW==32,
+               "Blood gallery notification ABI");
+extern int lx_gallery_paint(HWND,HDC,int,int,DWORD,Row **,int,int,HIMAGELIST,COLORREF,COLORREF);
 static LRESULT galleryPaint(NMLVCUSTOMDRAW *cd,int detail)
 {
-    int i=(int)cd->nmcd.dwItemSpec;
-    if(i<0 || i>=visible) return CDRF_DODEFAULT;
-    return lx_gallery_paint(list,cd->nmcd.hdc,i,detail,view[i]->name,!!(view[i]->attr&DIR),
-                            galZoom,galFallback,edge,highlight);
+    return lx_gallery_paint(list,cd->nmcd.hdc,(int)cd->nmcd.dwItemSpec,detail,cd->nmcd.dwDrawStage,
+                            view,visible,galZoom,galFallback,edge,highlight);
 }
-static void thumbDetail(NMLVCUSTOMDRAW *cd) { galleryPaint(cd,1); }
-static LRESULT galleryNotify(NMHDR *nm)
-{
-    NMLVCUSTOMDRAW *cd=(void *)nm;
-    if(!gallery) return CDRF_DODEFAULT;
-    if(cd->nmcd.dwDrawStage==CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-    if(cd->nmcd.dwDrawStage!=CDDS_ITEMPREPAINT) return CDRF_DODEFAULT;
-    return galleryPaint(cd,0);
-}
+static void thumbDetail(NMLVCUSTOMDRAW *cd){galleryPaint(cd,1);}
+static LRESULT galleryNotify(NMHDR *nm){return gallery?galleryPaint((NMLVCUSTOMDRAW *)nm,0):CDRF_DODEFAULT;}
 extern void lx_gallery_spacing(HWND,int,int);
 extern void lx_tile_mode(HWND,int,int *,int *,HIMAGELIST *,HIMAGELIST *,int,int);
 void lx_tile_reset(void){galleryReset();}

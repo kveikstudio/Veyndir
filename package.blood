@@ -1,12 +1,18 @@
 Package {
  name: "veyndir"
- version: "0.19.0"
+ version: "0.20.0"
  src: "src"
  entry: "veyndir.main"
  windows: Windows { icon: "assets/Veyndir.ico", product: "Veyndir", description: "Veyndir - File Manager" }
  ffi: Ffi {
  symbols: [
   "lx_*",
+  "GetStringTypeW",
+  "CharLowerBuffW",
+  "wcsrchr",
+  "InitOnceExecuteOnce",
+  "ReleaseStgMedium",
+  "WideCharToMultiByte",
   "SHGetPropertyStoreFromParsingName",
   "lstrcmpiA",
   "FileTimeToSystemTime",

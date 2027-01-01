@@ -28,6 +28,7 @@ using System.Diagnostics;
 using System.Threading;
 public static class BenchWindows {
  public static bool StartupOnly;
+ [DllImport("kernel32.dll")] static extern bool QueryProcessCycleTime(IntPtr process,out ulong cycles);
  delegate bool Callback(IntPtr window,IntPtr data);
  [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr data);
  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -41,6 +42,7 @@ public static class BenchWindows {
  [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
  struct Rect { public int l,t,r,b; }
  public class Result {
+   public ulong ReadyCycles;
    public string Title="",Class="",Status="";
    public double VisibleMS=-1,ReadyMS=-1,PrivateMiB=-1,WorkingSetMiB=-1;
    public int Width,Height;
@@ -114,7 +116,10 @@ public static class BenchWindows {
             if(r.VisibleMS<0)r.VisibleMS=Math.Round(sw.Elapsed.TotalMilliseconds,1);
             IntPtr res;
             if(SendMessageTimeout(h,0,IntPtr.Zero,IntPtr.Zero,2,20,out res)!=IntPtr.Zero){
-               r.ReadyMS=Math.Round(sw.Elapsed.TotalMilliseconds,1); break;
+               r.ReadyMS=Math.Round(sw.Elapsed.TotalMilliseconds,1);
+               if(StartupOnly && !QueryProcessCycleTime(p.Handle,out r.ReadyCycles))
+                   throw new Exception("Cannot read startup CPU cycle count");
+               break;
             }
          }
          Thread.Sleep(3);
@@ -184,7 +189,7 @@ for($pass=0;$pass -le $Rounds;$pass++){
       $r=[BenchWindows]::Run($start)
       }
       $item=[pscustomobject]@{App=$key;Items=$size;Pass=$pass;Status=$r.Status;VisibleMs=$r.VisibleMS;ReadyMs=$r.ReadyMS;PrivateMiB=$r.PrivateMiB;WorkingSetMiB=$r.WorkingSetMiB}
-      if($StartupOnly){$item=$item|Select-Object App,Items,Pass,Status,VisibleMs,ReadyMs}
+      if($StartupOnly){$item=$item|Select-Object App,Items,Pass,Status,VisibleMs,ReadyMs,@{n='ReadyCycles';e={$r.ReadyCycles}}}
       $item|Export-Csv -LiteralPath $Out -NoTypeInformation -Append
       "$pass $key $size $($r.Status) $($r.ReadyMS) $($r.PrivateMiB) $($r.WorkingSetMiB)"
       Start-Sleep -Milliseconds 180

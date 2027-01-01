@@ -3,14 +3,13 @@ namespace veyndir
 @derive(Copy)
 @repr(C)
 struct ThumbPhotos {
-    factory: u64
-    left: u64
-    right: u64
-    lw: i32
-    rw: i32
-    lh: i32
-    rh: i32
-    count: i32
+    left: u64 = 0
+    right: u64 = 0
+    lw: i32 = 0
+    rw: i32 = 0
+    lh: i32 = 0
+    rh: i32 = 0
+    count: i32 = 0
 }
 
 extern service ThumbCover {
@@ -18,14 +17,14 @@ extern service ThumbCover {
 }
 
 @export("lx_thumb_folder")
-pub fn thumbnail_folder(ctx: u64, folder: [u16], mx: i32, my: i32, mut w: i32, mut h: i32) -> u64 {
+pub fn thumbnail_folder(factory: u64, folder: [u16], mx: i32, my: i32, mut w: i32, mut h: i32, options: u32, mut store: u64) -> u64 {
     let width = cover_dimensions(mx,my)
     let height = width*3/4
-    if width == 0 || ctx == 0 { return 0 }
-    provide { std.Unsafe, Directory, GalleryJobs, ThumbCover, ThumbShell } {
-        cover_read(ctx,folder,width)
-        let photos = std.ffi.Ptr.from_raw<ThumbPhotos>(ctx).read()
-        if photos.count == 0 { return 0 }
+    if width == 0 || factory == 0 { return 0 }
+    let photos = ThumbPhotos {}
+    cover_read(factory,folder,width,options,mut store,mut photos)
+    if photos.count == 0 { return 0 }
+    provide { ThumbCover, ThumbShell } {
         let pixels = ThumbShell.alloc((width*height*4).to_u64())
         if pixels != 0 {
             if photos.count == 1 {

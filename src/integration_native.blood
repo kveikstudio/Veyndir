@@ -3,7 +3,8 @@ namespace veyndir
 extern service AgentNative {
     fn module(id: u64, @ptr mut exe: [u16], count: u32) -> u32 = "GetModuleFileNameW"
     fn allow(pid: u32) -> i32 = "AllowSetForegroundWindow"
-    fn notify(action: u32, data: u64) -> i32 = "Shell_NotifyIconW"
+    fn icon() -> u64 = "lx_agent_icon"
+    fn notify(action: u32, data: TrayIcon) -> i32 = "Shell_NotifyIconW"
     fn down() -> i32 = "lx_key_down"
     fn setDown(down: i32) = "lx_key_set"
     fn callback() -> u64 = "lx_key_proc"
@@ -16,31 +17,95 @@ extern service AgentNative {
     fn remove(hook: u64) -> i32 = "UnhookWindowsHookEx"
 }
 
-@export("lx_tray_icon")
-pub fn tray_icon(action: u32, data: u64) -> i32 {
-    provide { AgentNative } { AgentNative.notify(action,data) }
+@repr(C)
+struct TrayIcon {
+    size: u32 = 976
+    padding: u32 = 0
+    hwnd: u64
+    id: u32 = 1
+    flags: u32 = 7
+    callback: u32 = 0x80ae
+    gap: u32 = 0
+    icon: u64
+    tip: [u16;128] = [0u16;128]
+    reserved: [u64;85] = [0u64;85]
 }
 
-@export("lx_do_launch")
-pub fn do_launch(args: [u16]) -> i32 {
-    provide { AgentNative, GrepProcessIO } {
-        let exe = [0u16;2048]
-        let n = AgentNative.module(0,mut exe,2048).to_u64()
-        if n == 0 || n >= exe.len() || n+3+args.len() >= 2400 { return 0 }
-        let cmd = [0u16;2400]
-        cmd[0] = 34
-        for i in 0..n { cmd[i+1] = exe[i] }
-        cmd[n+1] = 34
-        cmd[n+2] = 32
-        for i in 0..args.len() { cmd[n+3+i] = args[i] }
-        let startup = GrepStartup { size: 104, flags: 0 }
-        let child = GrepProcess {}
-        if GrepProcessIO.start(exe,mut cmd,0,0,0,0,0,0,startup,mut child) == 0 { return 0 }
-        let _ = AgentNative.allow(child.pid)
-        let _ = GrepProcessIO.close(child.thread)
-        let _ = GrepProcessIO.close(child.process)
-        1
+fn agent_tray(action: u32) -> i32 needs { Integration, AgentNative, Windows, std.Unsafe } {
+    let options = Integration.options()
+    let data = TrayIcon { hwnd: AgentNative.host(), icon: AgentNative.icon() }
+    let base = [86u16,101,121,110,100,105,114,32,183,32,87,105,110,43,69]
+    let used = if (options&1) != 0 { 15u64 } else { 7u64 }
+    for i in 0..used { data.tip[i] = base[i] }
+    if (options&2) != 0 {
+        let suffix = std.ffi.Ptr.from_raw<u16>(Windows.string(70))
+        for i in 0..127-used {
+            let ch = suffix.read_at(i)
+            if ch == 0 { break }
+            data.tip[used+i] = ch
+        }
     }
+    AgentNative.notify(action,data)
+}
+
+fn agent_digit(mut out: [u16], at: u64, value: u64) -> u64 {
+    let v = value
+    let pos = at
+    if pos >= out.len() { return 0 }
+    out[pos] = 32
+    pos += 1
+    while true {
+        if pos+1 >= out.len() { return 0 }
+        out[pos] = 48+(v%10).to_u16()
+        pos += 1
+        v = v/10
+        if v == 0 { break }
+    }
+    for i in 0..(pos-at-1)/2 {
+        let ch = out[at+1+i]
+        out[at+1+i] = out[pos-1-i]
+        out[pos-1-i] = ch
+    }
+    out[pos] = 0
+    pos
+}
+
+fn agent_choose() needs { Integration, Windows, Picker, LinkFile, DialogBadge, AgentNative, GrepProcessIO } {
+    let dlg = DialogBadge.foreground()
+    let edit = file_edit(dlg)
+    let title = [86u16,101,121,110,100,105,114,0]
+    if edit == 0 {
+        let _ = Integration.notify(0,Windows.string(762),title,64)
+        return
+    }
+    let pid = 0u32
+    if Picker.thread(dlg,mut pid) == 0 || pid == 0 { return }
+    let args = [0u16;64]
+    let prefix = [45u16,45,112,105,99,107]
+    for i in 0..6 { args[i] = prefix[i] }
+    let n = agent_digit(mut args,6,dlg)
+    n = agent_digit(mut args,n,edit)
+    n = agent_digit(mut args,n,pid.to_u64())
+    if n == 0 || do_launch(args[..n]) == 0 { let _ = Integration.notify(0,Windows.string(61),title,16) }
+}
+
+fn do_launch(args: [u16]) -> i32 needs { AgentNative, GrepProcessIO } {
+    let exe = [0u16;2048]
+    let n = AgentNative.module(0,mut exe,2048).to_u64()
+    if n == 0 || n >= exe.len() || n+3+args.len() >= 2400 { return 0 }
+    let cmd = [0u16;2400]
+    cmd[0] = 34
+    for i in 0..n { cmd[i+1] = exe[i] }
+    cmd[n+1] = 34
+    cmd[n+2] = 32
+    for i in 0..args.len() { cmd[n+3+i] = args[i] }
+    let startup = GrepStartup { size: 104, flags: 0 }
+    let child = GrepProcess {}
+    if GrepProcessIO.start(exe,mut cmd,0,0,0,0,0,0,startup,mut child) == 0 { return 0 }
+    let _ = AgentNative.allow(child.pid)
+    let _ = GrepProcessIO.close(child.thread)
+    let _ = GrepProcessIO.close(child.process)
+    1
 }
 
 @export("lx_shortcut")
@@ -97,14 +162,45 @@ extern service LinkFile {
     fn append(@ptr mut path: [u16], @ptr name: [u16]) -> i32 = "PathAppendW"
     fn init(reserved: u64, mode: u32) -> i32 = "CoInitializeEx"
     fn finish() = "CoUninitialize"
-    fn create(mut link: u64, mut file: u64) -> i32 = "lx_link_create"
-    fn read(link: u64, file: u64, @ptr path: [u16], @ptr mut dest: [u16], @ptr mut args: [u16]) -> i32 = "lx_link_read"
-    fn write(link: u64, file: u64, @ptr path: [u16], @ptr exe: [u16], @ptr args: [u16]) -> i32 = "lx_link_write"
-    fn close(link: u64, file: u64) = "lx_link_close"
     fn pid() -> u32 = "GetCurrentProcessId"
     fn equal(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
     fn relocate(@ptr old: [u16], @ptr path: [u16], flags: u32) -> i32 = "MoveFileExW"
     fn deleteFile(@ptr path: [u16]) -> i32 = "DeleteFileW"
+}
+
+extern service LinkCOM {
+    fn cls() -> u64 = "lx_link_class"
+    fn iid() -> u64 = "lx_link_iid"
+    fn persist() -> u64 = "lx_link_persist"
+    fn create(cls: u64, outer: u64, mode: u32, iid: u64, mut link: u64) -> i32 = "CoCreateInstance"
+    @indirect fn query(fp: u64, link: u64, iid: u64, mut file: u64) -> i32
+    @indirect fn release(fp: u64, obj: u64) -> u32
+    @indirect fn load(fp: u64, file: u64, @ptr path: [u16], flags: u32) -> i32
+    @indirect fn getPath(fp: u64, link: u64, @ptr mut dest: [u16], n: i32, info: u64, mode: u32) -> i32
+    @indirect fn arguments(fp: u64, link: u64, @ptr mut args: [u16], n: i32) -> i32
+    @indirect fn text(fp: u64, link: u64, @ptr value: [u16]) -> i32
+    @indirect fn description(fp: u64, link: u64, text: u64) -> i32
+    @indirect fn icon(fp: u64, link: u64, @ptr exe: [u16], index: i32) -> i32
+    @indirect fn save(fp: u64, file: u64, @ptr path: [u16], remember: i32) -> i32
+}
+
+fn link_slot(obj: u64, i: u64) -> u64 needs { std.Unsafe } {
+    let vtable = std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(vtable).read_at(i)
+}
+
+fn link_load(link: u64, file: u64, path: [u16], mut dest: [u16], mut args: [u16]) -> bool needs { std.Unsafe, LinkCOM } {
+    LinkCOM.load(link_slot(file,5),file,path,0) >= 0 &&
+    LinkCOM.getPath(link_slot(link,3),link,mut dest,260,0,4) >= 0 &&
+    LinkCOM.arguments(link_slot(link,10),link,mut args,96) >= 0
+}
+
+fn link_save(link: u64, file: u64, path: [u16], exe: [u16], args: [u16]) -> bool needs { std.Unsafe, LinkCOM, Windows } {
+    LinkCOM.text(link_slot(link,20),link,exe) >= 0 &&
+    LinkCOM.text(link_slot(link,11),link,args) >= 0 &&
+    LinkCOM.description(link_slot(link,7),link,Windows.string(135)) >= 0 &&
+    LinkCOM.icon(link_slot(link,17),link,exe,0) >= 0 &&
+    LinkCOM.save(link_slot(file,6),file,path,1) >= 0
 }
 
 fn login_bits(args: [u16]) -> i32 {
@@ -114,12 +210,12 @@ fn login_bits(args: [u16]) -> i32 {
     args[10].to_i32()-48
 }
 
-fn write_login(link: u64, file: u64, exe: [u16], path: [u16], exists: bool, add: i32, clear: i32) -> i32 needs { LinkFile, Directory } {
+fn write_login(link: u64, file: u64, exe: [u16], path: [u16], exists: bool, add: i32, clear: i32) -> i32 needs { LinkFile, Directory, LinkCOM, std.Unsafe, Windows } {
     let mask = 0i32
     if exists {
         let dest = [0u16;260]
         let args = [0u16;96]
-        if LinkFile.read(link,file,path,mut dest,mut args) == 0 || LinkFile.equal(dest,exe) != 0 { return -1 }
+        if !link_load(link,file,path,mut dest,mut args) || LinkFile.equal(dest,exe) != 0 { return -1 }
         mask = login_bits(args)
         if mask < 0 { return -1 }
     }
@@ -144,7 +240,7 @@ fn write_login(link: u64, file: u64, exe: [u16], path: [u16], exists: bool, add:
     for i in 0..count { temp[n+1+i] = digits[count-1-i] }
     let ext = [46u16,116,109,112,0]
     for i in 0..4 { temp[n+1+count+i] = ext[i] }
-    if Directory.attributes(temp) != 0xffffffff || Directory.error() != 2 || LinkFile.write(link,file,temp,exe,args) == 0 { return -1 }
+    if Directory.attributes(temp) != 0xffffffff || Directory.error() != 2 || !link_save(link,file,temp,exe,args) { return -1 }
     if LinkFile.relocate(temp,path,if exists { 1 } else { 0 }) != 0 { return next }
     let _ = LinkFile.deleteFile(temp)
     -1
@@ -152,7 +248,7 @@ fn write_login(link: u64, file: u64, exe: [u16], path: [u16], exists: bool, add:
 
 @export("lx_login_mask")
 pub fn login_mask(add: i32, clear: i32) -> i32 {
-    provide { LinkFile, AgentNative, Directory } {
+    provide { LinkFile, AgentNative, Directory, std.Unsafe, LinkCOM, Windows } {
         let exe = [0u16;260]
         let path = [0u16;260]
         let n = AgentNative.module(0,mut exe,260)
@@ -168,8 +264,13 @@ pub fn login_mask(add: i32, clear: i32) -> i32 {
         let link = 0u64
         let file = 0u64
         let result = -1i32
-        if LinkFile.create(mut link,mut file) != 0 { result = write_login(link,file,exe,path,exists,add,clear) }
-        LinkFile.close(link,file)
+        if LinkCOM.create(LinkCOM.cls(),0,1,LinkCOM.iid(),mut link) >= 0 && link != 0 {
+            if LinkCOM.query(link_slot(link,0),link,LinkCOM.persist(),mut file) >= 0 && file != 0 {
+                result = write_login(link,file,exe,path,exists,add,clear)
+                let _ = LinkCOM.release(link_slot(file,2),file)
+            }
+            let _ = LinkCOM.release(link_slot(link,2),link)
+        }
         if hr >= 0 { LinkFile.finish() }
         result
     }
@@ -186,7 +287,7 @@ extern service Picker {
     fn children(hwnd: u64, proc: u64, mut result: u64) -> i32 = "EnumChildWindows"
     fn thread(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
     fn find(hwnd: u64, after: u64, @ptr name: [u16], title: u64) -> u64 = "FindWindowExW"
-    fn path(index: i32, @ptr mut path: [u16]) -> i32 = "lx_picker_path"
+    fn row(index: i32) -> u64 = "lx_picker_row"
     fn selected() -> i32 = "lx_picker_selected"
     fn confirm(@ptr path: [u16], multiple: i32) -> i32 = "lx_picker_ask"
     fn text(hwnd: u64, msg: u32, w: u64, @ptr path: [u16], flags: u32, timeout: u32, mut result: u64) -> i64 = "SendMessageTimeoutW"
@@ -243,11 +344,6 @@ fn file_edit(dlg: u64) -> u64 needs { Picker, LinkFile } {
     edit
 }
 
-@export("lx_file_edit")
-pub fn file_edit_ffi(dlg: u64) -> u64 {
-    provide { Picker, LinkFile } { file_edit(dlg) }
-}
-
 fn picker_valid(dlg: u64, edit: u64, pid: u32) -> bool needs { Picker, LinkFile } {
     let id = 0u32
     dlg != 0 && edit != 0 && Picker.thread(dlg,mut id) != 0 && id == pid &&
@@ -257,6 +353,21 @@ fn picker_valid(dlg: u64, edit: u64, pid: u32) -> bool needs { Picker, LinkFile 
 @export("lx_file_valid")
 pub fn file_valid_ffi(dlg: u64, edit: u64, pid: u32) -> i32 {
     provide { Picker, LinkFile } { if picker_valid(dlg,edit,pid) { 1 } else { 0 } }
+}
+
+// Borrow rows only while constructing the path, before confirmation can pump messages.
+fn picker_path(index: i32, mut out: [u16]) -> i32 needs { NavigationPaths, Picker, std.Unsafe } {
+    if copy_source(NavigationPaths.path(3),mut out) == 0 { return -1 }
+    if index < 0 { return 1 }
+    let row = Picker.row(index)
+    if row == 0 { return -1 }
+    let at = path_length(out)
+    if at == 0 || at >= out.len() { return -1 }
+    let n = NavigationPaths.length(row+28)
+    if out[at-1] != 92 { out[at] = 92; at += 1 }
+    if n == 0 || n >= out.len()-at { return -1 }
+    let _ = NavigationPaths.copy(mut out[at..],row+28,(n+1)*2)
+    if (std.ffi.Ptr.from_raw<u32>(row+16).read() & 16) != 0 { 1 } else { 0 }
 }
 
 fn picker_quote(mut path: [u16], pos: u64, one: [u16]) -> u64 {
@@ -277,7 +388,7 @@ fn picker_quote(mut path: [u16], pos: u64, one: [u16]) -> u64 {
 
 @export("lx_transfer_paths")
 pub fn transfer_paths(dlg: u64, edit: u64, pid: u32, win: u64, list: u64) {
-    provide { Picker, LinkFile, Integration, Events } {
+    provide { Picker, LinkFile, Integration, Events, NavigationPaths, std.Unsafe } {
         if !picker_valid(dlg,edit,pid) { Integration.warn(62); return }
         let path = [0u16;32768]
         let index = Picker.selected()
@@ -288,14 +399,14 @@ pub fn transfer_paths(dlg: u64, edit: u64, pid: u32, win: u64, list: u64) {
             let one = [0u16;32768]
             let n = 0u64
             for i in 0..count.to_u64() {
-                if index < 0 || Picker.path(index,mut one) != 0 { Integration.warn(63); return }
+                if index < 0 || picker_path(index,mut one) != 0 { Integration.warn(63); return }
                 n = picker_quote(mut path,n,one)
                 if n == 0 { Integration.warn(766); return }
                 index = Events.send(list,0x100c,index.to_u64(),2).to_i32()
             }
             if index >= 0 { Integration.warn(63); return }
         } else {
-            let dir = Picker.path(index,mut path)
+            let dir = picker_path(index,mut path)
             if dir < 0 { return }
             if dir == 0 && Picker.id(edit) == 0x480 && Picker.find(dlg,0,[68u16,85,73,86,105,101,119,87,110,100,67,108,97,115,115,78,97,109,101,0],0) != 0 { Integration.warn(764); return }
             let n = path_length(path)
@@ -338,4 +449,14 @@ test "dialog transfer quotes each filename and rejects embedded quotes" {
     assert picker_quote(mut path,5,[99u16,0]) == 9
     assert path[5] == 32 && path[6] == 34 && path[8] == 34 && path[9] == 0
     assert picker_quote(mut path,9,[97u16,34,98,0]) == 0
+}
+
+test "picker handles preserve all unsigned decimal digits" {
+    let args = [0u16;64]
+    let n = agent_digit(mut args,6,0xffffffffffffffff)
+    assert n == 27 && args[6] == 32 && args[7] == 49 && args[26] == 53
+    n = agent_digit(mut args,n,0xffffffffffffffff)
+    n = agent_digit(mut args,n,4294967295)
+    assert n == 59 && args[58] == 53 && args[59] == 0
+    assert agent_digit(mut args,62,7) == 0
 }

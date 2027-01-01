@@ -23,15 +23,7 @@ int lx_grep_done(Grep *g){return g->stop || g->hits>=ARRAYSIZE(g->rows);}
 void lx_grep_error(Grep *g){InterlockedIncrement(&g->errors);}
 void lx_grep_skip(Grep *g){InterlockedIncrement(&g->skipped);}
 void lx_grep_file(Grep *g){InterlockedIncrement(&g->files);}
-void lx_grep_publish(Grep *g,const WCHAR *row,size_t units)
-{
-    if(lx_grep_done(g))return;
-    WCHAR *p=malloc(units*sizeof *p);
-    if(!p){lx_grep_error(g);InterlockedExchange(&g->stop,1);return;}
-    memcpy(p,row,units*sizeof *p);
-    g->rows[g->hits]=p;
-    InterlockedIncrement(&g->hits);
-}
+void lx_grep_publish(Grep *g){InterlockedIncrement(&g->hits);}
 static DWORD WINAPI grepWorker(void *arg)
 {
     Grep *g=arg;
@@ -45,14 +37,8 @@ _Static_assert(offsetof(Grep,shown)==76 && offsetof(Grep,exe)==80 && offsetof(Gr
     sizeof(Grep)==201208 && sizeof(LVITEMW)==88,"Blood grep panel ABI");
 int lx_grep_count(Grep *g){return g->hits;}
 int lx_grep_busy(int value){int was=busy;busy=value;return was;}
-void lx_grep_status(Grep *g,int done)
-{
-    WCHAR label[240];
-    fmt(label,UI(161),
-       !done?UI(162):g->hits==500?UI(163):g->stop?UI(164):UI(165),
-       g->hits,g->files,g->skipped,g->errors);
-    SetWindowTextW(g->info,label);
-}
+_Static_assert(offsetof(Grep,hits)==60 && offsetof(Grep,files)==64 && offsetof(Grep,skipped)==72 &&
+    offsetof(Grep,errors)==68,"Grep panel counters");
 extern void lx_grep_open(HWND,HWND,const WCHAR *,WNDPROC,LPTHREAD_START_ROUTINE,HBRUSH,const WCHAR *,size_t);
 static void grepOpen(void)
 {

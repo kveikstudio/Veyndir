@@ -35,7 +35,7 @@ fn trim_path(mut path: [u16], length: u64) -> u64 {
     n
 }
 
-fn navigation_path(code: i32, mut out: [u16]) -> u64 needs { Ui, NavigationPaths, std.Unsafe } {
+fn navigation_path(code: i32, mut out: [u16]) -> u64 needs { Ui, MainUI, NavigationPaths, std.Unsafe } {
     if out.len() != 32768 { return 0 }
     let raw = [0u16; 32768]
     if code == 6 {
@@ -52,7 +52,11 @@ fn navigation_path(code: i32, mut out: [u16]) -> u64 needs { Ui, NavigationPaths
         }
     } else {
         let kind = seed_path(code,mut raw)
-        if kind == 2 && code == 5 { Ui.openFile(raw) }
+        if kind == 2 && code == 5 {
+            if NavigationPaths.special() == 2 { MainUI.transfer() }
+            else if Ui.archive(raw) != 0 { Ui.openArchive(raw) }
+            else if Ui.openFile(Ui.owner(),[111u16,112,101,110,0],raw,0,NavigationPaths.path(3),1) <= 32 { Ui.alertUser(264) }
+        }
         if kind != 1 || raw[0] == 0 { return 0 }
         if code == 3 { let _ = Ui.parent(mut raw) }
     }

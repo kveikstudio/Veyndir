@@ -3,7 +3,6 @@ namespace veyndir
 // A read session owns one libarchive handle, the current entry and at
 // most one new output file. IO calls borrow that session synchronously.
 extern service ArchiveStream {
-    fn skip(ctx: u64) = "lx_ar_skip"
     fn wipe(@ptr mut buffer: [u8]) = "lx_ar_wipe"
     fn removeDir(@ptr path: [u16]) -> i32 = "RemoveDirectoryW"
 }
@@ -58,7 +57,7 @@ fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, want
         let action = archive_action(flags,verify,zip,supports,key)
         if action < 0 { return action }
         if action == 0 { continue }
-        if action == 1 { ArchiveStream.skip(ctx); continue }
+        if action == 1 { codec_skip(ctx); continue }
         let file = 0u64
         if action != 4 {
             if codec_path(ctx,if action == 2 { 1 } else { 0 },mut work) == 0 { return 0 }
@@ -244,14 +243,9 @@ fn pack_close_file(file: u64, ok: i32) -> i32 needs { FileBytes } {
 
 // Creation uses one scratch path and bounded stack cursors. The codec
 // consumes bytes only after a handle check of file type and length.
-extern service ArchivePack {
-    fn selectItem(ctx: u64, index: i32, @ptr mut path: [u16]) -> i32 = "lx_pack_select"
-    fn skip(ctx: u64) = "lx_pack_skip"
-}
-
 // Recheck the opened file before writing. A replacement link must never
 // redirect an in-progress pack. The only payload storage is the job buffer.
-fn pack_data(ctx: u64, file: u64, length: u64, mut buffer: [u8]) -> bool needs { std.Unsafe, CodecApi, ArchivePack, FileBytes } {
+fn pack_data(ctx: u64, file: u64, length: u64, mut buffer: [u8]) -> bool needs { std.Unsafe, CodecApi, FileBytes } {
     let info = [0u32;13]
     if FileBytes.inspect(file,mut info) == 0 || (info[0] & 1040) != 0 ||
        file_length(info[8],info[9]) != length { return false }
@@ -265,10 +259,10 @@ fn pack_data(ctx: u64, file: u64, length: u64, mut buffer: [u8]) -> bool needs {
     true
 }
 
-fn pack_entry(ctx: u64, path: [u16], mut buffer: [u8]) -> i32 needs { std.Unsafe, CodecApi, ArchivePack, FileBytes } {
+fn pack_entry(ctx: u64, path: [u16], mut buffer: [u8]) -> i32 needs { std.Unsafe, CodecApi, FileBytes } {
     let meta = [0u32;9]
     if FileBytes.metadata(path,0,mut meta) == 0 { return 0 }
-    if (meta[0] & 1024) != 0 { ArchivePack.skip(ctx); return 1 }
+    if (meta[0] & 1024) != 0 { codec_skip(ctx); return 1 }
     let dir = (meta[0] & 16) != 0
     let bytes = if dir { 0u64 } else { file_length(meta[7],meta[8]) }
     let seconds = (file_length(meta[6],meta[5])/10000000).to_i64()-11644473600i64
@@ -285,7 +279,7 @@ fn pack_entry(ctx: u64, path: [u16], mut buffer: [u8]) -> i32 needs { std.Unsafe
     if dir { 2 } else { 1 }
 }
 
-fn pack_tree(ctx: u64, mut path: [u16], used: u64, mut buffer: [u8], depth: i32) -> bool needs { std.Unsafe, CodecApi, ArchivePack, Directory, FileBytes } {
+fn pack_tree(ctx: u64, mut path: [u16], used: u64, mut buffer: [u8], depth: i32) -> bool needs { std.Unsafe, CodecApi, Directory, FileBytes } {
     if depth > 128 || used == 0 || used >= path.len() { return false }
     let kind = pack_entry(ctx,path,mut buffer)
     if kind <= 1 { return kind == 1 }
@@ -315,10 +309,10 @@ fn pack_tree(ctx: u64, mut path: [u16], used: u64, mut buffer: [u8], depth: i32)
     ok
 }
 
-fn pack_entries(ctx: u64, count: i32, mut path: [u16], mut buffer: [u8]) -> i32 needs { std.Unsafe, CodecApi, ArchivePack, Directory, FileBytes } {
+fn pack_entries(ctx: u64, count: i32, folder: [u16], mut path: [u16], mut buffer: [u8]) -> i32 needs { std.Unsafe, CodecApi, Directory, FileBytes } {
     for i in 0..count.to_u64() {
-        if ArchivePack.selectItem(ctx,i.to_i32(),mut path) == 0 { return 0 }
-        let n = path_length(path)
+        let n = codec_pack_path(ctx,i,folder,mut path)
+        if n == 0 { return 0 }
         if !pack_tree(ctx,mut path,n,mut buffer,0) { return 0 }
     }
     1
@@ -330,11 +324,12 @@ fn pack_entries(ctx: u64, count: i32, mut path: [u16], mut buffer: [u8]) -> i32 
 pub fn pack_job(ctx: u64, count: i32, folder: [u16], base: [u16],
                 mut out: [u16], mut path: [u16], mut buffer: [u8]) -> i32 {
     if count <= 0 || path.len() != 32768 || out.len() != 32768 || buffer.len() != 65536 { return 0 }
-    provide { std.Unsafe, CodecApi, ArchivePack, Directory, FileBytes } {
+    provide { std.Unsafe, CodecApi, Directory, FileBytes } {
+        if CodecApi.table() == 0 { return 0 }
         let file = pack_output_file(folder,base,mut out)
         if file == invalid_find { out[0] = 0; return 0 }
         let ok = 0i32
-        if codec_begin(ctx,file) != 0 { ok = pack_entries(ctx,count,mut path,mut buffer) }
+        if codec_begin(ctx,file) != 0 { ok = pack_entries(ctx,count,folder,mut path,mut buffer) }
         if codec_end(ctx) == 0 { ok = 0 }
         let result = pack_close_file(file,ok)
         if result < 0 { out[0] = 0 }
@@ -360,10 +355,6 @@ test "archive member selection, encrypted preflight and link rejection" {
 
 // The preview uses two fixed scratch fields and writes directly into the
 // existing UTF-16 output buffer. A member name cannot forge extra rows.
-extern service ArchivePreview {
-    fn next(reader: u64, @ptr mut label: [u16], @ptr mut name: [u16]) -> i32 = "lx_ar_preview_next"
-}
-
 fn archive_line(mut out: [u16], label: [u16], name: [u16]) -> u64 {
     let n = path_length(label)
     let chars = path_length(name)
@@ -385,10 +376,12 @@ pub fn archive_preview(reader: u64, mut out: [u16], mut used: u64) -> i32 {
     used = 0
     let label = [0u16;48]
     let name = [0u16;720]
-    provide { ArchivePreview } {
+    provide { Windows, std.Unsafe, CodecApi } {
+        let api = CodecApi.table()
+        if api == 0 { return 580 }
         for row in 0..1000 {
             if used + 1024 >= out.len() { break }
-            let status = ArchivePreview.next(reader,mut label,mut name)
+            let status = codec_preview_next(api,reader,mut label,mut name)
             if status == 1 { return if row == 0 { 579 } else { 0 } }
             if status < 0 { return 580 }
             if status != 0 { break }

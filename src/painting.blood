@@ -75,11 +75,6 @@ fn rounded_box(dc: u64, r: WinRect, color: u32, radius: i32) needs { Drawing } {
     let _ = Drawing.restore(dc,saved)
 }
 
-@export("lx_paint_box")
-pub fn paint_box(dc: u64, r: WinRect, color: u32, radius: i32) {
-    provide { Drawing } { rounded_box(dc,r,color,radius) }
-}
-
 fn paint_font(dc: u64, face: u64, color: u32) -> i32 needs { Drawing } {
     let saved = Drawing.save(dc)
     if saved == 0 { return 0 }
@@ -91,17 +86,6 @@ fn paint_font(dc: u64, face: u64, color: u32) -> i32 needs { Drawing } {
 
 // A single vertically centered line, literal ampersands and end ellipsis.
 const paint_line: u32 = 0x8824
-
-@export("lx_paint_label")
-pub fn paint_label(dc: u64, rect: WinRect, font: u64, text: u64, color: u32, align: u32) {
-    provide { Drawing } {
-        let saved = paint_font(dc,font,color)
-        if saved == 0 { return }
-        let r = rect.clone()
-        let _ = Drawing.raw(dc,text,-1,mut r,paint_line | align)
-        let _ = Drawing.restore(dc,saved)
-    }
-}
 
 fn paint_text(dc: u64, rect: WinRect, font: u64, text: [u16], color: u32, align: u32) needs { Drawing } {
     let saved = paint_font(dc,font,color)

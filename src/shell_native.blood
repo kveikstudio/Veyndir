@@ -161,7 +161,7 @@ fn context_items(s: ShellState, folder: u64, verb: u64, ids: u64, count: i32) ne
         let name = FileShell.row(index.to_i32())
         if name == 0 { return }
         if count == 1 && verb == 0 {
-            dir = Ui.selectedFolder(index.to_i32()) != 0
+            dir = (std.ffi.Ptr.from_raw<u32>(name-12).read() & 16) != 0
             archive = FileShell.archive(name) != 0
         }
         if FileShell.parse(folder_method(folder,3),folder,s.owner,0,name,0,ids+i*8,0) < 0 { return }
@@ -263,48 +263,45 @@ pub fn tree_command() {
     }
 }
 
-@export("lx_shell_window")
-pub fn folder_window(mode: i32, index: i32) {
-    provide { std.Unsafe, FileShell } {
-        let s = ShellState {}
-        FileShell.state(mut s)
-        if mode == 2 {
-            let _ = FileShell.explore(s.owner,[101u16,120,112,108,111,114,101,0],s.cwd,0,0,1)
-            return
+fn folder_window(mode: i32, index: i32) needs { std.Unsafe, FileShell } {
+    let s = ShellState {}
+    FileShell.state(mut s)
+    if mode == 2 {
+        let _ = FileShell.explore(s.owner,[101u16,120,112,108,111,114,101,0],s.cwd,0,0,1)
+        return
+    }
+    let n = FileShell.length(s.cwd)
+    if n == 0 || n >= 32768 { return }
+    let args = [0u16;32768]
+    let path = std.ffi.Ptr.from_raw<u16>(s.cwd)
+    if mode == 1 {
+        let name = FileShell.row(index)
+        if name == 0 { return }
+        for i in 0..n { args[i] = path.read_at(i) }
+        let at = n
+        if args[n-1] != 92 { args[n] = 92; at += 1 }
+        let len = FileShell.length(name)
+        if at+len >= args.len() { return }
+        let leaf = std.ffi.Ptr.from_raw<u16>(name)
+        for i in 0..len { args[at+i] = leaf.read_at(i) }
+        let pid = 0u64
+        if FileShell.parsePath(args,0,mut pid,0,0) >= 0 {
+            let _ = FileShell.reveal(pid,0,0,0)
+            FileShell.releaseId(pid)
         }
-        let n = FileShell.length(s.cwd)
-        if n == 0 || n >= 32768 { return }
-        let args = [0u16;32768]
-        let path = std.ffi.Ptr.from_raw<u16>(s.cwd)
-        if mode == 1 {
-            let name = FileShell.row(index)
-            if name == 0 { return }
-            for i in 0..n { args[i] = path.read_at(i) }
-            let at = n
-            if args[n-1] != 92 { args[n] = 92; at += 1 }
-            let len = FileShell.length(name)
-            if at+len >= args.len() { return }
-            let leaf = std.ffi.Ptr.from_raw<u16>(name)
-            for i in 0..len { args[at+i] = leaf.read_at(i) }
-            let pid = 0u64
-            if FileShell.parsePath(args,0,mut pid,0,0) >= 0 {
-                let _ = FileShell.reveal(pid,0,0,0)
-                FileShell.releaseId(pid)
-            }
-            return
-        }
-        let trailing = path.read_at(n-1) == 92
-        let last = n+1+if trailing { 1u64 } else { 0u64 }
-        if last+1 >= args.len() { return }
-        args[0] = 34
-        for i in 0..n { args[i+1] = path.read_at(i) }
-        if trailing { args[n+1] = 92 }
-        args[last] = 34
-        let exe = [0u16;32768]
-        let size = FileShell.executable(0,mut exe,32768)
-        if size > 0 && size < 32768 {
-            let _ = FileShell.launch(s.owner,[111u16,112,101,110,0],exe,args,0,1)
-        }
+        return
+    }
+    let trailing = path.read_at(n-1) == 92
+    let last = n+1+if trailing { 1u64 } else { 0u64 }
+    if last+1 >= args.len() { return }
+    args[0] = 34
+    for i in 0..n { args[i+1] = path.read_at(i) }
+    if trailing { args[n+1] = 92 }
+    args[last] = 34
+    let exe = [0u16;32768]
+    let size = FileShell.executable(0,mut exe,32768)
+    if size > 0 && size < 32768 {
+        let _ = FileShell.launch(s.owner,[111u16,112,101,110,0],exe,args,0,1)
     }
 }
 

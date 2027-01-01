@@ -14,8 +14,7 @@ typedef struct { SRWLOCK lock; DualData *waiting,*result; int running,padding; }
 static DualMailbox dualMail;
 _Static_assert(sizeof(DualMailbox)==32 && offsetof(DualMailbox,waiting)==8 && offsetof(DualData,serial)==20,"Pane mailbox ABI");
 extern DWORD WINAPI lx_pane_worker(void *);
-extern int lx_pane_submit(DualMailbox *,LPTHREAD_START_ROUTINE,DualData *);
-extern DualData *lx_pane_receive(DualMailbox *,int);
+
 static volatile LONG dualSerial;
 static int dualLoading;
 static const WCHAR *dualPath(void) { return dualData ? dualData->path : NULL; }
@@ -32,36 +31,20 @@ void lx_pane_scan_native(DualData *d)
     d->failed=lx_pane_read(d,d->path,wcslen(d->path)+1,d->serial,d->hidden,&d->watch);
 }
 
-static void dualCancel(void)
-{
-    InterlockedIncrement(&dualSerial);
-    lx_pane_receive(&dualMail,1);
-    dualLoading=0;
-}
 extern void lx_pane_load_path(const WCHAR *,size_t);
-int lx_pane_begin(DualData *d)
-{
-    d->hidden=flags&1;
-    dualCancel();
-    d->serial=dualSerial;
-    dualLoading=lx_pane_submit(&dualMail,lx_pane_worker,d);
-    return dualLoading;
-}
-int lx_pane_batch(int right)
-{
-    FileBatch b={.list=right?list:dualList,.rows=right?view:dualData->rows,
-                 .visible=right?visible:dualData->count,
-                 .source=right?cwd:dualPath(),.target=right?dualPath():cwd};
-    return selectionCommand(&b,right?1:2);
-}
-
+int lx_pane_advance(void){return InterlockedIncrement(&dualSerial);}
+void lx_pane_loading(int value){dualLoading=value;}
+int lx_pane_batch(FileBatch *batch,int code){return selectionCommand(batch,code);}
 typedef struct {
     HWND host,table,address,up,refresh,close,toLeft,toRight,left,owner;
     const WCHAR *cwd,*path;
     HANDLE watch;
-    int busy, loading, changed, dpi;
+    int busy, loading, hidden, dpi;
+    DualData *data;
+    DualMailbox *mail;
+    LPTHREAD_START_ROUTINE worker;
 } PaneWindow;
-_Static_assert(sizeof(PaneWindow)==120 && offsetof(DualData,path)==32 &&
+_Static_assert(sizeof(PaneWindow)==144 && offsetof(PaneWindow,data)==120 && offsetof(DualData,path)==32 &&
     offsetof(DualData,failed)==16 && offsetof(Row,name)==28 && offsetof(Row,attr)==16 &&
     offsetof(NMITEMACTIVATE,iItem)==24 && offsetof(LVITEMW,iImage)==36, "Pane ABI");
 
@@ -76,7 +59,7 @@ void lx_pane_state(PaneWindow *p)
 {
     *p=(PaneWindow){dualHost,dualList,dualAddr,dualButtons[0],dualButtons[1],dualButtons[2],
                     dualButtons[3],dualButtons[4],list,win,cwd,dualPath(),dualData?dualData->watch:NULL,
-                    busy,dualLoading,dualData && dualData->hidden!=(flags&1),dpi};
+                    busy,dualLoading,flags&1,dpi,dualData,&dualMail,lx_pane_worker};
 }
 void lx_pane_attach(const PaneWindow *p)
 {
@@ -86,35 +69,5 @@ void lx_pane_attach(const PaneWindow *p)
 }
 void lx_pane_layout(void){layout();}
 void lx_pane_load(const WCHAR *path){lx_pane_load_path(path?path:L"",path?wcslen(path)+1:1);}
-void lx_pane_load_buffer(const WCHAR *path){lx_pane_load_path(path?path:L"",path?wcslen(path)+1:1);}
 void lx_pane_toggle(void){dualToggle();}
-void lx_pane_drop(void)
-{
-    dualCancel();
-    dualFree(dualData);
-    dualData=NULL;
-    dualHost=dualList=dualAddr=NULL;
-}
-DualData *lx_pane_take(void)
-{
-    DualData *d=lx_pane_receive(&dualMail,0);
-    if(d) dualLoading=0;
-    return d;
-}
-int lx_pane_replace(DualData *d)
-{
-    if(d->failed){dualFree(d);return -1;}
-    dualFree(dualData);
-    dualData=d;
-    return d->count;
-}
-Row *lx_pane_row(int i){return dualData && i>=0 && i<dualData->count ? dualData->rows[i] : NULL;}
-void lx_pane_format(WCHAR *dest,int capacity,U size)
-{
-    WCHAR value[48];pretty(size,value);StringCchCopyW(dest,capacity,value);
-}
-int lx_pane_picked(WCHAR *path)
-{
-    int i=selected();
-    return i>=0 && i<visible && (view[i]->attr&DIR) && SUCCEEDED(join(path,cwd,view[i]->name));
-}
+void lx_pane_install(DualData *d){dualData=d;}

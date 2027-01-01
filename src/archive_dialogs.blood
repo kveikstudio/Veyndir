@@ -29,15 +29,16 @@ extern service ArchiveUI {
     fn beep(flags: u32) -> i32 = "MessageBeep"
     fn adjust(mut rect: WinRect,style: u32,menu: i32) -> i32 = "AdjustWindowRect"
     fn leaf(path: u64) -> u64 = "PathFindFileNameW"
-    fn secret(ctx: u64) -> i32 = "lx_ar_secret"
+    fn readSecret(hwnd: u64, @ptr mut text: [u16], capacity: i32) -> i32 = "GetWindowTextW"
+    fn encode(codepage: u32, flags: u32, @ptr value: [u16], count: i32, key: u64, size: i32, fallback: u64, used: u64) -> i32 = "WideCharToMultiByte"
+    fn clearSecret(mut text: [u16]) = "lx_ar_clear_secret"
+    fn kind(source: u64) -> i32 = "lx_ab_kind"
     fn ready(ctx: u64) -> i32 = "lx_ab_ready"
-    fn source(ctx: u64) -> u64 = "lx_ab_source"
     fn external(ctx: u64) -> i32 = "lx_ab_external"
     fn rows(ctx: u64) -> i32 = "lx_ab_rows"
     fn describe(ctx: u64) = "lx_ab_summary"
     fn navigate(ctx: u64,index: i32,command: i32) -> i32 = "lx_ab_navigate"
     fn extract(ctx: u64,index: i32) -> i32 = "lx_ab_extract"
-    fn cell(ctx: u64,row: i32,column: i32,dest: u64,capacity: i32) = "lx_ab_cell"
     fn selectRow(hwnd: u64,msg: u32,word: u64,@ptr fields: [u32]) -> i64 = "SendMessageW"
     fn text(hwnd: u64,@ptr value: [u16]) -> i32 = "SetWindowTextW"
 }
@@ -56,6 +57,20 @@ fn archive_clear(edit: u64) needs { Drawing, ArchiveUI } {
     let _ = Drawing.send(edit,0xcd,0,0)
 }
 
+// The dialog holds the only temporary UTF-16 copy. Encode directly into
+// the job's fixed key field and scrub the entire scratch buffer on exit.
+fn archive_secret(ctx: u64) -> i32 needs { ArchiveUI, std.Unsafe } {
+    let slot = std.ffi.MutPtr.from_raw<ArchivePrompt>(ctx)
+    let p = slot.read()
+    let secret = [0u16;256]
+    let length = ArchiveUI.readSecret(p.edit,mut secret,256)
+    let ok = length > 0 && ArchiveUI.encode(65001,128,secret,-1,p.job+196648,1024,0,0) > 0
+    ArchiveUI.clearSecret(mut secret)
+    p.accepted = if ok { 1 } else { 0 }
+    slot.write(p)
+    p.accepted
+}
+
 @export("lx_win_ar_prompt")
 pub fn archive_prompt_proc(hwnd: u64,msg: u32,w: u64,l: u64) -> i64 {
     provide { Windows, Drawing, std.Unsafe, ArchiveUI, Popup, Dialog } {
@@ -64,7 +79,7 @@ pub fn archive_prompt_proc(hwnd: u64,msg: u32,w: u64,l: u64) -> i64 {
         let ctx = Windows.get(hwnd,-21)
         if ctx != 0 && (msg == 16 || (msg == 273 && ((w & 65535) == 1 || (w & 65535) == 2))) {
             let edit = std.ffi.Ptr.from_raw<ArchivePrompt>(ctx).read().edit
-            if msg == 273 && (w & 65535) == 1 && ArchiveUI.secret(ctx) == 0 {
+            if msg == 273 && (w & 65535) == 1 && archive_secret(ctx) == 0 {
                 let _ = ArchiveUI.beep(48)
                 let _ = Dialog.select(edit)
                 return 0
@@ -138,7 +153,7 @@ fn archive_controls(ctx: u64,h: u64) -> i64 needs { std.Unsafe, Drawing, Windows
     let face = style.face
     let ui = ArchiveControls { window: h }
     ui.up = window_button(h,Windows.string(483),0x8000000,0,0,0,0,1,face)
-    ui.address = window_label(h,ArchiveUI.leaf(ArchiveUI.source(ctx)),0x8280,0,0,0,0,face)
+    ui.address = window_label(h,ArchiveUI.leaf(ctx+browse_source),0x8280,0,0,0,0,face)
     ui.info = window_label(h,Windows.string(484),0x4200,0,0,0,0,face)
     ui.extract = window_button(h,Windows.string(485),0x8000000,0,0,0,0,2,face)
     ui.all = window_button(h,Windows.string(486),0x8000000,0,0,0,0,3,face)
@@ -172,16 +187,30 @@ fn archive_layout(ui: ArchiveControls, x: i32, y: i32) needs { Drawing, ArchiveU
     let _ = ArchiveUI.place(ui.all,x-paint_px(155,d),foot,paint_px(143,d),paint_px(32,d),1)
 }
 
-fn archive_refresh(ctx: u64,ui: ArchiveControls) needs { Drawing, ArchiveUI, Dialog, Popup } {
+fn archive_browser_ready(ctx: u64) -> i32 needs { ArchiveUI, std.Unsafe } {
+    if ArchiveUI.ready(ctx) == 0 { return 0 }
+    let index = std.ffi.Ptr.from_raw<BrowserIndex>(ctx+browse_index).read()
+    if index.failed == 0 { return 1 }
+    let kind = ArchiveUI.kind(ctx+browse_source)
+    if kind == 2 || kind == 3 { -2 } else { -1 }
+}
+
+fn archive_refresh(ctx: u64,ui: ArchiveControls) needs { Drawing, ArchiveUI, Dialog, Popup, std.Unsafe } {
     let _ = Drawing.send(ui.table,0x102f,0,0)
     let count = ArchiveUI.rows(ctx)
     let _ = Popup.enable(ui.extract,if count > 0 { 1 } else { 0 })
-    let _ = Popup.enable(ui.all,if count > 0 { 1 } else { 0 })
     let _ = Drawing.send(ui.table,0x102f,count.to_u64(),0)
     if count > 0 {
         let _ = ArchiveUI.selectRow(ui.table,0x102b,0,[0u32,0,0,3,3,0])
         let _ = Drawing.send(ui.table,0x1013,0,0)
     }
+    let prefix = ctx+browse_prefix
+    let nested = std.ffi.Ptr.from_raw<u16>(prefix).read() != 0
+    let address = if nested { prefix } else { ArchiveUI.leaf(ctx+browse_source) }
+    let _ = Drawing.send(ui.address,12,0,address)
+    let _ = Popup.enable(ui.up,if nested { 1 } else { 0 })
+    let index = std.ffi.Ptr.from_raw<BrowserIndex>(ctx+browse_index).read()
+    let _ = Popup.enable(ui.all,if index.count > 0 { 1 } else { 0 })
     ArchiveUI.describe(ctx)
     let _ = Dialog.select(ui.table)
 }
@@ -189,7 +218,7 @@ fn archive_refresh(ctx: u64,ui: ArchiveControls) needs { Drawing, ArchiveUI, Dia
 @export("lx_ab_action")
 pub fn archive_browser_action(ctx: u64,command: i32) {
     provide { Dialog, Drawing, ArchiveUI, Windows, Popup, std.Unsafe } {
-        let status = ArchiveUI.ready(ctx)
+        let status = archive_browser_ready(ctx)
         if status == 0 { return }
         let ui = std.ffi.Ptr.from_raw<ArchiveControls>(ctx).read()
         if status < 0 {
@@ -229,7 +258,7 @@ pub fn archive_browser_proc(hwnd: u64,msg: u32,w: u64,l: u64) -> i64 {
             return 0
         }
         if msg == 0x113 {
-            let status = ArchiveUI.ready(ctx)
+            let status = archive_browser_ready(ctx)
             if status != 0 {
                 let _ = Windows.stop(hwnd,1)
                 if status < 0 {
@@ -255,7 +284,7 @@ pub fn archive_browser_proc(hwnd: u64,msg: u32,w: u64,l: u64) -> i64 {
                 if header.code == 0xffffff4f {
                     let item = std.ffi.Ptr.from_raw<ListText>(l+24).read()
                     if (item.mask & 1) != 0 && item.capacity > 0 && item.text != 0 {
-                        ArchiveUI.cell(ctx,item.row,item.column,item.text,item.capacity)
+                        browser_display(ctx,item.row,item.column,item.text,item.capacity)
                     }
                 }
                 return 0

@@ -6,7 +6,8 @@ extern service TagStorage {
     fn save(hive: u64, @ptr root: [u16], @ptr key: [u16], kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetKeyValueW"
     fn remove(hive: u64, @ptr root: [u16], @ptr key: [u16]) -> i32 = "RegDeleteKeyValueW"
     fn rows(list: u64, message: u32, previous: i64, flags: i64) -> i64 = "SendMessageW"
-    fn name(index: i32, mut name: [u16]) -> i32 = "lx_tag_name"
+    fn length(path: u64) -> u64 = "wcslen"
+    fn copy(@ptr mut out: [u16], src: u64, bytes: u64) -> u64 = "memcpy"
 }
 
 fn tag_units(code: i32, bytes: u32) -> i32 {
@@ -42,11 +43,25 @@ fn tag_remove(hive: u64, root: [u16], key: [u16]) -> i32 needs { TagStorage } {
     if code == 0 || code == 2 || code == 3 { 1 } else { 0 }
 }
 
+// The virtual list may have been filtered since the last menu opened.
+// Only copy a complete, NUL-terminated leaf from a current row.
+fn tag_name(index: i32, mut name: [u16]) -> bool needs { std.Unsafe, MainUI, TagStorage } {
+    let s = MainState {}
+    MainUI.state(mut s)
+    let row = tag_row(s.rows,s.visible,index)
+    if row == 0 { return false }
+    let n = TagStorage.length(row+28)
+    if n == 0 || n >= name.len() { return false }
+    let _ = TagStorage.copy(mut name,row+28,(n+1)*2)
+    true
+}
+
+
 // The writer owns a fresh snapshot under the application mutex. Changes
 // stay private until a single registry write. Recolors and removals can
 // reuse the same allocation. Additional names are collected separately.
 fn tag_edit(hive: u64, root: [u16], key: [u16], dir: [u16], mut data: [u16], order: [u32],
-            color: i32, list: u64) -> i32 needs { TagStorage } {
+            color: i32, list: u64) -> i32 needs { std.Unsafe, MainUI, TagStorage } {
     if color == -1 { return tag_remove(hive,root,key) }
     let selected = TagStorage.rows(list,0x1032,0,0)
     if color < 0 || color > 7 || selected <= 0 || (color != 0 && selected > 4096) { return 0 }
@@ -60,7 +75,7 @@ fn tag_edit(hive: u64, root: [u16], key: [u16], dir: [u16], mut data: [u16], ord
         let next = TagStorage.rows(list,0x100c,row.to_i64(),2)
         if next <= row.to_i64() || next > 2147483647 { return 0 }
         row = next.to_i32()
-        if TagStorage.name(row,mut name) == 0 { return 0 }
+        if !tag_name(row,mut name) { return 0 }
         let n = path_length(name)
         if n == 0 || n >= 260 { return 0 }
         let pos = tag_position(data,order,name[..n])
@@ -104,7 +119,7 @@ pub fn tag_commit(hive: u64, root: [u16], dir: [u16], mut data: [u16],
                   order: [u32], color: i32, list: u64) -> i32 {
     let key = [0u16;17]
     tag_key(dir,mut key)
-    provide { TagStorage } { tag_edit(hive,root,key,dir,mut data,order,color,list) }
+    provide { std.Unsafe, MainUI, TagStorage } { tag_edit(hive,root,key,dir,mut data,order,color,list) }
 }
 
 test "tag registry size distinguishes missing, denied, odd and excessive records" {

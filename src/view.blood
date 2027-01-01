@@ -4,7 +4,6 @@ namespace veyndir
 // Never build a second list of names or move the backing rows.
 extern service ViewRows {
     fn text(row: u64, mode: i32) -> i32 = "lx_view_text"
-    fn selected(after: i32, mut value: u64, mut state: i32) -> i32 = "lx_view_selected"
 }
 
 // Resolve special searches once for each page. Mode 6 means regex,
@@ -64,26 +63,7 @@ pub fn view_build(rows: [u64], mut dst: [u64], start: u64, used: u64,
     if sorted { n.to_i32() } else { -n.to_i32() }
 }
 
-@export("lx_view_summary")
-pub fn view_summary(mut sum: u64) -> i32 {
-    sum = 0
-    let unknown = 0i32
-    let index = -1i32
-    provide { ViewRows } {
-        while true {
-            let value = 0u64
-            let state = 0i32
-            index = ViewRows.selected(index, mut value, mut state)
-            if index < 0 { break }
-            if state != 0 { unknown = 1 }
-            if value > 18446744073709551615u64 - sum { unknown = 1 }
-            else { sum += value }
-        }
-    }
-    unknown
-}
 
-@export("lx_view_status")
 pub fn view_status(search: i32, invalid: i32, loading: i32, error: i32, pending: i32, flags: i32) -> i32 {
     if search != 0 { return if search == 1 { 234 } else { 235 } }
     if invalid != 0 { return 750 }

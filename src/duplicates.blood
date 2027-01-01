@@ -272,7 +272,7 @@ test "duplicate group starts with both files" {
     assert duplicate_rows(false) == 1
 }
 
-@export("lx_dup_status")
+
 pub fn duplicate_status(done: i32, error: i32, cancelled: i32, limited: i32, shown: i32, phase: i32) -> i32 {
     if done == 0 {
         if cancelled != 0 { return 638 }

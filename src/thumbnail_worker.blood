@@ -21,45 +21,52 @@ extern service ThumbChild {
     fn fetch(@ptr mut out: [u16], src: u64, count: u64) -> u64 = "memcpy"
     fn send(dst: u64, @ptr src: [u16], count: u64) -> u64 = "memcpy"
     fn copy(dst: u64, src: u64, count: u64) -> u64 = "memcpy"
-    fn decode(movie: i32, @ptr path: [u16], mut w: i32, mut h: i32, mut seconds: u64) -> u64 = "lx_thumb_decode"
 }
 
 fn thumb_fits(w: i32, h: i32) -> bool {
     w > 0 && w <= 168 && h > 0 && h <= 118
 }
 
-fn thumb_dispatch(handle: u64) -> u32 needs { std.Unsafe, ThumbChild, GrepProcessIO } {
-    let frame = ThumbChild.view(handle,2,0,0,thumb_bytes)
-    if frame == 0 { return 1 }
-    let _ = ThumbChild.errors(3)
-    let _ = GrepProcessIO.flags(handle,1,0)
-    let path = [0u16;32768]
-    let _ = ThumbChild.fetch(mut path,frame+thumb_path,65536)
-    path[32767] = 0
-    if ThumbChild.init(0,0) < 0 { return 1 }
-    let movie = std.ffi.Ptr.from_raw<i32>(frame).read()
-    let w = 0i32
-    let h = 0i32
-    let seconds = 0u64
-    let data = ThumbChild.decode(movie,path,mut w,mut h,mut seconds)
-    if data == 0 || !thumb_fits(w,h) { return 1 }
-    let _ = ThumbChild.copy(frame+thumb_pixels,data,(w*h*4).to_u64())
-    std.ffi.MutPtr.from_raw<i32>(frame+4).write(w)
-    std.ffi.MutPtr.from_raw<i32>(frame+8).write(h)
-    std.ffi.MutPtr.from_raw<u64>(frame+16).write(seconds)
-    GrepProcessIO.free(data)
-    let _ = ThumbChild.unmap(frame)
-    let _ = GrepProcessIO.close(handle)
-    ThumbChild.finish()
-    0
+@export("lx_thumb_dispatch")
+pub fn thumb_dispatch(handle: u64, session: u64) -> u32 {
+    provide { std.Unsafe, ThumbChild, GrepProcessIO } {
+        let frame = ThumbChild.view(handle,2,0,0,thumb_bytes)
+        if frame == 0 { return 1 }
+        let _ = ThumbChild.errors(3)
+        let _ = GrepProcessIO.flags(handle,1,0)
+        let path = [0u16;32768]
+        let _ = ThumbChild.fetch(mut path,frame+thumb_path,65536)
+        path[32767] = 0
+        if ThumbChild.init(0,0) < 0 { return 1 }
+        let movie = std.ffi.Ptr.from_raw<i32>(frame).read()
+        let w = 0i32
+        let h = 0i32
+        let seconds = 0u64
+        let length = path_length(path)+1
+        let data = if movie != 0 {
+            movie_thumbnail(session,path[..length],168,118,mut w,mut h,mut seconds)
+        } else {
+            pdf_thumb(path[..length],168,118,mut w,mut h)
+        }
+        if data == 0 || !thumb_fits(w,h) { return 1 }
+        let _ = ThumbChild.copy(frame+thumb_pixels,data,(w*h*4).to_u64())
+        std.ffi.MutPtr.from_raw<i32>(frame+4).write(w)
+        std.ffi.MutPtr.from_raw<i32>(frame+8).write(h)
+        std.ffi.MutPtr.from_raw<u64>(frame+16).write(seconds)
+        GrepProcessIO.free(data)
+        let _ = ThumbChild.unmap(frame)
+        let _ = GrepProcessIO.close(handle)
+        ThumbChild.finish()
+        0
+    }
 }
 
 @export("lx_thumb_child")
-pub fn thumbnail_child() {
+pub fn thumbnail_child(session: u64) {
     provide { std.Unsafe, ThumbChild, GrepProcessIO } {
         let cmd = ThumbChild.command()
         if ThumbChild.prefix(cmd,[86u16,101,121,110,100,105,114,46,84,104,117,109,98,110,97,105,108,32],18) != 0 { return }
-        let status = thumb_dispatch(ThumbChild.number(cmd+36,0,10))
+        let status = thumb_dispatch(ThumbChild.number(cmd+36,0,10),session)
         ThumbChild.exit(status)
     }
 }

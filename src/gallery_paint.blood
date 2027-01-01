@@ -1,5 +1,6 @@
 namespace veyndir
 
+@derive(Copy)
 @repr(C)
 struct GalleryBitmap {
     data: u64 = 0
@@ -9,7 +10,7 @@ struct GalleryBitmap {
 }
 
 extern service GalleryGdi {
-    fn image(item: i32, mut bitmap: GalleryBitmap) = "lx_gallery_bitmap"
+    fn image(item: i32) -> u64 = "lx_gallery_bitmap"
     fn tag(dc: u64, item: i32, rect: WinRect) = "lx_gallery_tag"
     fn visible(dc: u64, rect: WinRect) -> i32 = "RectVisible"
     fn draw(icons: u64, index: i32, dc: u64, x: i32, y: i32, flags: u32) -> i32 = "ImageList_Draw"
@@ -81,10 +82,15 @@ fn gallery_blit(dc: u64, image: GalleryBitmap, x: i32, y: i32, w: i32, h: i32) n
     let _ = GalleryGdi.copy(dc,x,y,w,h,0,0,sw,sh,image.data,header,0,0xcc0020)
 }
 
-fn gallery_detail(list: u64, dc: u64, row: i32, rect: WinRect, highlight: u32) needs { Drawing, GalleryGdi } {
+fn gallery_bitmap(row: i32) -> GalleryBitmap needs { std.Unsafe, GalleryGdi } {
+    let source = GalleryGdi.image(row)
+    if source == 0 { return GalleryBitmap {} }
+    std.ffi.Ptr.from_raw<GalleryBitmap>(source).read()
+}
+
+fn gallery_detail(list: u64, dc: u64, row: i32, rect: WinRect, highlight: u32) needs { std.Unsafe, Drawing, GalleryGdi } {
     if GalleryGdi.visible(dc,rect) == 0 { return }
-    let image = GalleryBitmap {}
-    GalleryGdi.image(row,mut image)
+    let image = gallery_bitmap(row)
     if image.data == 0 { return }
     let w = rect.right-rect.left
     let h = rect.bottom-rect.top
@@ -108,11 +114,23 @@ fn gallery_detail(list: u64, dc: u64, row: i32, rect: WinRect, highlight: u32) n
     let _ = Drawing.restore(dc,saved)
 }
 
+fn gallery_stage(detail: i32, stage: u32, row: i32, count: i32) -> i32 {
+    if detail == 0 {
+        if stage == 1 { return 32 }
+        if stage != 0x10001 { return 0 }
+    }
+    if row < 0 || row >= count { 0 } else { -1 }
+}
+
 @export("lx_gallery_paint")
-pub fn gallery_paint(list: u64, dc: u64, row: i32, detail: i32, name: u64, folder: i32,
+pub fn gallery_paint(list: u64, dc: u64, row: i32, detail: i32, stage: u32, rows: u64, count: i32,
                      zoom: i32, icons: u64, edge: u32, highlight: u32) -> i32 {
-    if row < 0 { return 0 }
-    provide { Drawing, GalleryGdi } {
+    let action = gallery_stage(detail,stage,row,count)
+    if action >= 0 { return action }
+    provide { std.Unsafe, Drawing, GalleryGdi } {
+        let entry = std.ffi.Ptr.from_raw<u64>(rows).read_at(row.to_u64())
+        let name = entry+28
+        let folder = std.ffi.Ptr.from_raw<u32>(entry+16).read() & 16
         let icon = WinRect { left: 1 }
         if Drawing.tabRect(list,0x100e,row.to_u64(),mut icon) == 0 { return 0 }
         if detail != 0 {
@@ -138,8 +156,7 @@ pub fn gallery_paint(list: u64, dc: u64, row: i32, detail: i32, name: u64, folde
         let _ = Drawing.brush(dc,if chosen { highlight } else if hot { style.panel } else { style.surface })
         let radius = gallery_px(14,dpi)
         let _ = Drawing.round(dc,tile.left,tile.top,tile.right,tile.bottom,radius,radius)
-        let image = GalleryBitmap {}
-        GalleryGdi.image(row,mut image)
+        let image = gallery_bitmap(row)
         if image.data != 0 {
             let w = gallery_px(zoom_px(image.width.to_i32(),zoom),dpi)
             let h = gallery_px(zoom_px(image.height.to_i32(),zoom),dpi)
@@ -171,4 +188,13 @@ test "gallery duration preserves zero padding and multi-digit hours" {
     assert out[0] == 49 && out[2] == 48 && out[3] == 50 && out[6] == 51
     assert gallery_time(444345,mut out) == 9
     assert out[0] == 49 && out[1] == 50 && out[2] == 51 && out[9] == 0
+}
+
+test "gallery paint requests only valid item draws and details ignore prepaint flags" {
+    assert gallery_stage(0,1,-1,0) == 32
+    assert gallery_stage(0,0x10001,-1,1) == 0
+    assert gallery_stage(0,0x10001,1,1) == 0
+    assert gallery_stage(0,0x10001,0,1) == -1
+    assert gallery_stage(0,0x10002,0,1) == 0
+    assert gallery_stage(1,0x10002,0,1) == -1
 }

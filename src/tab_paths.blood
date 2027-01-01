@@ -25,7 +25,10 @@ extern service NavigationPaths {
     fn environment(@ptr name: [u16], @ptr mut out: [u16], size: u32) -> u32 = "GetEnvironmentVariableW"
     fn length(ptr: u64) -> u64 = "wcslen"
     fn copy(@ptr mut out: [u16], ptr: u64, bytes: u64) -> u64 = "memcpy"
-    fn selected() -> u64 = "lx_path_selected"
+    fn state(mut state: MainState) = "lx_main_state"
+    fn send(hwnd: u64, message: u32, word: u64, detail: u64) -> i64 = "SendMessageW"
+    fn places() -> u64 = "lx_places_buffer"
+    fn count() -> i32 = "lx_places_count"
 }
 
 fn tab_update(index: i32, path: [u16], mode: i32) needs { NavigationPaths, Events } {
@@ -65,8 +68,19 @@ fn seed_path(code: i32, mut out: [u16]) -> i32 needs { NavigationPaths, std.Unsa
         let n = NavigationPaths.environment([85u16,83,69,82,80,82,79,70,73,76,69,0],mut out,32768)
         return if n > 0 && n < 32768 { 1 } else { 0 }
     }
+    if code == 7 {
+        let s = MainState {}
+        NavigationPaths.state(mut s)
+        let k = NavigationPaths.send(s.side,0x188,0,0).to_i32()
+        if k < 0 || k >= NavigationPaths.count() { return 0 }
+        return copy_source(NavigationPaths.places()+k.to_u64()*520,mut out)
+    }
     if code == 5 || code == 22 {
-        let row = NavigationPaths.selected()
+        let s = MainState {}
+        NavigationPaths.state(mut s)
+        let k = NavigationPaths.send(s.list,0x100c,0xffffffffffffffff,2).to_i32()
+        if k < 0 || k >= s.visible { return 0 }
+        let row = std.ffi.Ptr.from_raw<u64>(s.rows).read_at(k.to_u64())
         if row == 0 || copy_source(NavigationPaths.path(3),mut out) == 0 { return 0 }
         let used = path_length(out)
         let n = NavigationPaths.length(row+28)

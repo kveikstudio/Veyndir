@@ -51,6 +51,7 @@ extern service TileQueue {
 
 @export("lx_tile_clear")
 pub fn tile_clear(q: GalleryQueue, mut recent: [u8], mut pending: [u8]) {
+    if recent.len() == 0 || recent[0] == 0 { return }
     provide { std.Unsafe, JobSystem, ThumbShell } {
         JobSystem.lock(q.lock)
         let jobs = std.ffi.MutPtr.from_raw<u64>(q.jobs)
@@ -190,7 +191,6 @@ pub fn tile_mode(list: u64, dpi: i32, mut mode: i32, mut zoom: i32, mut images: 
 }
 
 extern service TileWic {
-    fn cached(@ptr path: [u16], mx: i32, my: i32, mut w: i32, mut h: i32) -> u64 = "lx_wic_cached"
     fn blend(pixels: u64, size: u64) = "lx_wic_blend"
     @indirect fn scale(fp: u64, obj: u64, src: u64, width: u32, height: u32, mode: u32) -> i32
 }
@@ -233,10 +233,10 @@ fn thumbnail_dimensions(w: u32, h: u32) -> bool {
 // WIC receives a non-recalling handle. Revalidate attributes and size on
 // that handle so a replaced file cannot bypass the directory scan's limits.
 @export("lx_wic_photo")
-pub fn wic_photo(factory: u64, path: [u16], mx: i32, my: i32, mut w: i32, mut h: i32, options: u32) -> u64 {
+pub fn wic_photo(factory: u64, path: [u16], mx: i32, my: i32, mut w: i32, mut h: i32, options: u32, mut store: u64) -> u64 {
     provide { std.Unsafe, PdfAbi, TileWic, FileIdentity, FileBytes, ThumbShell } {
         if (options & 16) != 0 {
-            let cached = TileWic.cached(path,mx,my,mut w,mut h)
+            let cached = thumb_store(mut store,path,mx,my,mut w,mut h)
             if cached != 0 { return cached }
         }
         if factory == 0 { return 0 }

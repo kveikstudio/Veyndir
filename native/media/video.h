@@ -47,24 +47,9 @@ static DWORD WINAPI videoWorker(void *param)
 }
 extern int lx_video_key(VeyndirVideo *,int);
 extern LRESULT CALLBACK lx_video_proc(HWND,UINT,WPARAM,LPARAM);
-void lx_video_time(HDC dc,int seconds,int total,const RECT *area)
-{
-    WCHAR text[50];
-    fmt(text,total?UI(532):L"%d:%02d",seconds/60,seconds%60);
-    RECT r=*area;
-    DrawTextW(dc,text,-1,&r,DT_SINGLELINE|DT_VCENTER|(total?DT_RIGHT:0));
-}
-void lx_video_retired(VeyndirVideo *v)
-{
-    if(videoCurrent==v)videoCurrent=NULL;
-    videoRelease(v);
-}
-static int videoKey(int vk){return lx_video_key(videoCurrent,vk);}
-static void videoClose(void){if(videoCurrent)DestroyWindow(videoCurrent->h);}
 void lx_movie_current(VeyndirVideo *v){videoCurrent=v;}
 extern HWND lx_movie_open(HWND,const WCHAR *,size_t,const WCHAR *,WNDPROC,LPTHREAD_START_ROUTINE);
 static HWND videoOpen(HWND parent,const WCHAR *full)
 {
-    videoClose();
     return lx_movie_open(parent,full,wcslen(full)+1,L"VeyndirLocalVideo",lx_video_proc,videoWorker);
 }

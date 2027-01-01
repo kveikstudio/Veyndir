@@ -36,7 +36,8 @@ extern service MainUI {
     fn refresh() = "lx_main_refresh"
     fn bounds() = "lx_main_bounds"
     fn resize() = "lx_main_resize"
-    fn quit() -> i32 = "lx_main_quit"
+    fn archiving() -> i32 = "lx_main_archiving"
+    fn closeViews() = "lx_main_close_views"
     fn base(hwnd: u64, dc: u64) = "lx_main_base"
     fn draw(info: u64) = "lx_main_draw"
     fn transfer() = "lx_main_transfer"
@@ -45,7 +46,22 @@ extern service MainUI {
     fn rebuild() = "lx_main_rebuild"
     fn custom(note: u64) -> i64 = "lx_main_custom"
     fn contains(text: u64, query: u64) -> u64 = "StrStrIW"
-    fn ready(job: u64) = "lx_main_ready"
+    fn results(mut state: ResultOwner) = "lx_main_results"
+    fn allocate(count: u64, size: u64) -> u64 = "calloc"
+    fn fail(code: u32) = "ExitProcess"
+    fn install(hits: u64, view: u64, count: i32, partial: i32) = "lx_main_install"
+    fn sized(row: u64, largest: u64) = "lx_main_sized"
+    fn schedule() = "lx_nav_schedule"
+    fn duplicates() = "lx_tool_duplicates"
+    fn panes() = "lx_tool_panes"
+    fn compareFolders() = "lx_tool_compare"
+    fn space() = "lx_tool_usage"
+    fn renameBatch() = "lx_tool_rename"
+    fn grep() = "lx_tool_grep"
+    fn session() = "lx_tool_session"
+    fn association() = "lx_tool_association"
+    fn toggle(flag: i32) = "lx_tool_toggle"
+    fn desktop() = "lx_tool_desktop"
     fn peek(job: u64) -> i64 = "lx_main_peek"
     fn tile(job: u64) -> i64 = "lx_main_tile"
     fn archive(job: u64) = "lx_main_archive"
@@ -58,6 +74,65 @@ extern service MainUI {
     fn summary() = "lx_main_summary"
     fn clean() = "lx_main_clean"
     fn changed() = "lx_main_changed"
+}
+
+fn tools_action(code: i32) needs { MainUI } {
+    if code == 210 { MainUI.duplicates() }
+    else if code == 80 { MainUI.panes() }
+    else if code == 81 { MainUI.compareFolders() }
+    else if code == 82 { MainUI.space() }
+    else if code == 83 { MainUI.renameBatch() }
+    else if code == 84 { MainUI.grep() }
+    else if code == 85 { MainUI.session() }
+    else if code == 86 { MainUI.association() }
+    else if code == 87 || code == 88 { MainUI.toggle(code-86) }
+    else if code == 89 { MainUI.desktop() }
+}
+
+// A completion is consumed on the UI thread. The index is in the backing
+// row array, never the filtered or sorted view in MainState.
+@repr(C)
+struct ResultOwner {
+    list: u64 = 0
+    rows: u64 = 0
+    largest: u64 = 0
+    generation: i32 = 0
+    count: i32 = 0
+}
+
+fn result_state(bits: u32, partial: i32) -> u32 {
+    (bits & 0xfffffff8) | (if partial != 0 { 2u32 } else { 0u32 })
+}
+
+fn main_result(job: u64) needs { MainUI, Drawing, std.Unsafe } {
+    let owner = ResultOwner {}
+    MainUI.results(mut owner)
+    let fields = std.ffi.Ptr.from_raw<i32>(job)
+    if fields.read() != owner.generation { return }
+    let partial = fields.read_at(2)
+    let source = std.ffi.MutPtr.from_raw<u64>(job+66600)
+    let hits = source.read()
+    let found = std.ffi.Ptr.from_raw<i32>(job+66608).read()
+    if hits != 0 {
+        if found < 0 || found > 4096 { return }
+        let view = MainUI.allocate(found.to_u64()+1,8)
+        if view == 0 { MainUI.fail(8); return }
+        let _ = Drawing.send(owner.list,0x102f,0,0)
+        // Transfer ownership only after the new view has been allocated.
+        source.write(0)
+        MainUI.install(hits,view,found,if partial != 0 || found == 4096 { 1 } else { 0 })
+        MainUI.rebuild()
+        return
+    }
+    let index = fields.read_at(1)
+    if found >= 4096 || index < 0 || index >= owner.count { return }
+    let row = std.ffi.Ptr.from_raw<u64>(owner.rows).read_at(index.to_u64())
+    let total = std.ffi.Ptr.from_raw<u64>(job+16).read()
+    let bits = std.ffi.MutPtr.from_raw<u32>(row+24)
+    std.ffi.MutPtr.from_raw<u64>(row).write(total)
+    bits.write(result_state(bits.read(),partial))
+    MainUI.sized(row,if total > owner.largest { total } else { owner.largest })
+    MainUI.schedule()
 }
 
 fn main_post(hwnd: u64, command: i32) needs { MainUI } {
@@ -163,8 +238,11 @@ fn main_timer(hwnd: u64, id: u64) needs { MainUI, Windows, Drawing, Dialog, Size
 
 @export("lx_win_main")
 pub fn main_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { Cell, Ui, std.Unsafe, MainUI, Windows, Drawing, Popup, DirectoryPage, Dialog, SizeWatch } {
-        if msg == 0x8002 { MainUI.ready(l); return 0 }
+    provide { JobSystem, Cell, Ui, std.Unsafe, MainUI, Windows, Drawing, Popup, DirectoryPage, Dialog, SizeWatch } {
+        if msg == 0x8002 {
+            if l != 0 { main_result(l); JobSystem.discard(l) }
+            return 0
+        }
         if msg == 0x8056 { return MainUI.peek(l) }
         if msg == 0x802a { return MainUI.tile(l) }
         if msg == 0x8049 { MainUI.archive(l); return 0 }
@@ -212,11 +290,11 @@ pub fn main_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
                 return 0
             }
             if msg == 16 {
-                if MainUI.quit() != 0 {
-                    if s.desktop != 0 { let _ = MainUI.unregister(hwnd,9) }
-                    let _ = Drawing.revoke(s.side)
-                    Dialog.quit(0)
-                }
+                if MainUI.archiving() != 0 { Ui.alertUser(270); return 0 }
+                MainUI.closeViews()
+                if s.desktop != 0 { let _ = MainUI.unregister(hwnd,9) }
+                let _ = Drawing.revoke(s.side)
+                Dialog.quit(0)
                 return 0
             }
             if msg != 0x4e {
@@ -226,4 +304,9 @@ pub fn main_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
         }
         Windows.defaultProc(hwnd,msg,w,l)
     }
+}
+
+test "size completion keeps selection and row identity bits" {
+    assert result_state(0xfffffff9,0) == 0xfffffff8
+    assert result_state(0x0000f019,1) == 0x0000f01a
 }

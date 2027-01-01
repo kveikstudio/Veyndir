@@ -42,9 +42,7 @@ extern service Peek {
     @indirect fn query(fp: u64, reader: u64, @ptr key: [u16], @ptr mut out: [u64]) -> i32
     @indirect fn scale(fp: u64, scaler: u64, source: u64, w: u32, h: u32, mode: u32) -> i32
     @indirect fn rotate(fp: u64, rotator: u64, source: u64, transform: i32) -> i32
-    fn row(ctx: u64, index: i32) -> i32 = "lx_peek_row"
     fn client(hwnd: u64, mut rc: WinRect) -> i32 = "GetClientRect"
-    fn submit(ctx: u64) -> i32 = "lx_peek_submit"
 }
 
 @export("lx_preview_free")
@@ -172,9 +170,9 @@ fn peek_bound(value: i32, limit: i32) -> u32 {
 
 @export("lx_peek_select")
 pub fn peek_select(hwnd: u64, list: u64, index: i32, page: u32, count: i32, dpi: i32) {
-    provide { std.Unsafe, Peek, Events, Windows } {
+    provide { std.Unsafe, Peek, Events, Windows, PeekHost, NavigationPaths, MainUI, Cell } {
         let ctx = Peek.blank(1,peek_tail+56)
-        if ctx == 0 || Peek.row(ctx,index) == 0 {
+        if ctx == 0 || !peek_row(ctx,index) {
             Peek.free(ctx)
             let _ = Windows.destroy(hwnd)
             return
@@ -193,7 +191,7 @@ pub fn peek_select(hwnd: u64, list: u64, index: i32, page: u32, count: i32, dpi:
         d.height = peek_bound(rc.bottom-paint_px(126,dpi),1800)
         result.write(d)
         let _ = Windows.title(hwnd,ctx+peek_title)
-        if Peek.submit(ctx) == 0 { let _ = Windows.copy(ctx+peek_note,Windows.string(31),192) }
+        if preview_submit(PeekHost.queue(),hwnd,PeekHost.worker(),ctx) == 0 { let _ = Windows.copy(ctx+peek_note,Windows.string(31),192) }
     }
 }
 

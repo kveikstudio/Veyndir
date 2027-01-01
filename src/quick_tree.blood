@@ -3,25 +3,70 @@ namespace veyndir
 // Seed categories retain their existing ranking weights. Results from
 // registered places, current rows and history all use the same matcher.
 extern service QuickSource {
-    fn seed(ctx: u64, source: i32, index: i32) = "lx_quick_seed"
     fn active(ctx: u64) -> i32 = "lx_quick_active"
     fn accept(ctx: u64, @ptr path: [u16]) -> i32 = "lx_quick_accept"
     fn same(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
     fn current(seq: i32) -> i32 = "lx_peek_current"
 }
 
-@export("lx_quick_seeds")
-pub fn quick_seeds(ctx: u64, recent: i32, base: i32, places: i32, rows: i32, typed: i32, search: i32) {
-    if recent < 0 || base < 0 || places < base || rows < 0 { return }
-    provide { QuickSource } {
-        for i in 0..recent.to_u64() { QuickSource.seed(ctx,i.to_i32()+3,i.to_i32()) }
-        for i in base.to_u64()..places.to_u64() { QuickSource.seed(ctx,32,i.to_i32()) }
-        if typed != 0 {
-            for i in 0..base.to_u64() { QuickSource.seed(ctx,33,i.to_i32()) }
-            if search == 0 {
-                for i in 0..rows.to_u64() { QuickSource.seed(ctx,34,i.to_i32()) }
+// Seeding is synchronous on the UI thread, so the existing history and
+// place buffers can be borrowed without taking snapshots. Walk file rows
+// only after typing and only when viewing a regular folder.
+@export("lx_q_seed_view")
+pub fn quick_seed_view(hwnd: u64, edit: u64, mut term: [u16], recent: [u16], places: [u16],
+                       base: i32, rows: u64, count: i32, cwd: [u16], search: i32) {
+    if term.len() != 512 || base < 0 || count < 0 { return }
+    provide { QuickNative, QuickUi, QuickList, std.Unsafe } {
+        QuickUi.clear()
+        QuickList.planPeek()
+        quick_read_term(hwnd,edit,mut term)
+        let n = path_length(term)
+        if n >= term.len() { return }
+        let version = QuickNative.version()
+        let abbreviate = quick_abbreviate(term[..n],0)
+        let typed = term[..n+1]
+        for i in 0..recent.len()/260 {
+            let path = recent[i*260..i*260+260]
+            let used = path_length(path)
+            if used > 0 && used < 260 {
+                let _ = quick_offer(version,path[..used+1],typed,i.to_i32()+3,abbreviate)
             }
         }
+        let total = places.len()/260
+        if base.to_u64() > total { return }
+        // Keep favorites ahead of known folders for case-insensitive duplicates.
+        for group in 0..2 {
+            if group == 1 && n == 0 { break }
+            let start = if group == 0 { base.to_u64() } else { 0u64 }
+            let end = if group == 0 { total } else { base.to_u64() }
+            for i in start..end {
+                let path = places[i*260..i*260+260]
+                let used = path_length(path)
+                if used > 0 && used < 260 {
+                    let _ = quick_offer(version,path[..used+1],typed,if group == 0 { 32 } else { 33 },abbreviate)
+                }
+            }
+        }
+        if n != 0 {
+            if search == 0 && count > 0 && rows != 0 && !cwd.is_empty() && cwd.len() < 32768 {
+                let path = [0u16;32768]
+                for i in 0..cwd.len() { path[i] = cwd[i] }
+                let offset = cwd.len()
+                if path[offset-1] != 92 { path[offset] = 92; offset += 1 }
+                let entries = std.ffi.Ptr.from_raw<u64>(rows)
+                for i in 0..count.to_u64() {
+                    let row = entries.read_at(i)
+                    if (std.ffi.Ptr.from_raw<u32>(row+16).read() & 16) == 0 { continue }
+                    let length = QuickNative.length(row+28)
+                    if length == 0 || length+offset >= path.len() { continue }
+                    let _ = QuickNative.read(mut path[offset..],row+28,(length+1)*2)
+                    let _ = quick_offer(version,path[..offset+length+1],typed,33,abbreviate)
+                }
+            }
+            quick_timer(hwnd,1,1)
+            quick_timer(hwnd,3,1)
+        }
+        QuickUi.update()
     }
 }
 

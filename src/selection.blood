@@ -231,11 +231,20 @@ fn perform_selection(ctx: u64, command: i32, owner: u64, list: u64, search: i32,
 }
 
 @export("lx_selection")
-pub fn selection(ctx: u64, command: i32, owner: u64, list: u64, search: i32, same: i32) -> i32 {
-    provide { Selection, std.Unsafe } {
-        let status = perform_selection(ctx,command,owner,list,search,same)
+pub fn selection(ctx: u64, command: i32, owner: u64, search: i32, main: i32) -> i32 {
+    provide { Selection, std.Unsafe, UndoBridge, Ui } {
+        if UndoBridge.busy() != 0 { return 0 }
+        UndoBridge.setBusy(1)
+        let batch = std.ffi.Ptr.from_raw<SelectionBatch>(ctx).read()
+        let same = batch.target != 0 && UndoBridge.same(batch.source,batch.target) == 0
+        let status = perform_selection(ctx,command,owner,batch.list,search,if same { 1 } else { 0 })
         batch_release(ctx)
-        status
+        UndoBridge.setBusy(0)
+        if status == -2 { UndoBridge.paste() }
+        if status > 0 { Ui.alertUser(status) }
+        if !selection_refresh(status) { return 0 }
+        if main != 0 { let _ = UndoBridge.refresh(owner,0x8001,4,0) }
+        1
     }
 }
 

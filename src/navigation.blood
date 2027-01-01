@@ -6,9 +6,16 @@ extern service Navigation {
     fn install(@ptr path: [u16], options: i32) = "lx_nav_install"
     fn page(handle: u64, @ptr data: [u16], local: i32, force: i32) = "lx_nav_page"
     fn reuse(force: i32) = "lx_nav_reuse"
-    fn sidebar(@ptr path: [u16], watch: u64) = "lx_nav_sidebar"
     fn schedule() = "lx_nav_schedule"
-    fn select(@ptr highlight: [u16]) -> i32 = "lx_nav_select"
+    fn sidebar(watch: u64) = "lx_nav_sidebar"
+    fn select(@ptr highlight: [u16], edit: i32) = "lx_select_name"
+    fn edit(name: u64, flag: i32) = "lx_select_name"
+    fn deferEdit(@ptr highlight: [u16], editing: i32) = "lx_nav_defer"
+    fn registered() -> i32 = "lx_nav_registered"
+    fn editName() -> u64 = "lx_nav_edit_name"
+    fn matchPath(@ptr path: [u16], place: u64) -> i32 = "lstrcmpiW"
+    fn label(id: i32) -> u64 = "lx_ui_string"
+    fn invalidate(window: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
     fn unregistered() = "lx_nav_unregistered"
     fn equal(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
     fn setText(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
@@ -41,6 +48,10 @@ fn load_directory(path: [u16], options: i32) -> i32 needs { Ui, NavigationPaths,
     if s.watch != 0 && s.watch != invalid_find { let _ = Navigation.cancel(s.watch) }
     let _ = Events.send(s.list,0x102f,0,0)
     Navigation.install(path,options)
+    let _ = Navigation.setText(s.address,path)
+    MainUI.sync()
+    let _ = Navigation.invalidate(Ui.button(12),0,1)
+    title_for_folder(hwnd,path)
     if !same || s.search != 0 { let _ = Navigation.setText(s.filter,[0u16]) }
     let _ = Events.send(s.filter,0xcf,0,0)
     let local = n >= 2 && path[1] == 58 && Directory.drive([path[0],58u16,92u16,0u16]) == 3
@@ -48,11 +59,12 @@ fn load_directory(path: [u16], options: i32) -> i32 needs { Ui, NavigationPaths,
     MainUI.state(mut s)
     let delayed = s.loading != 0 || (s.first != 0 && s.pending != 0 && DirectoryPage.timer(hwnd,5,16,0) != 0)
     if !delayed { Navigation.reuse(options & 4) }
-    Navigation.sidebar(path,if local { Directory.watch(path,0,3) } else { 0 })
+    Navigation.sidebar(if local { Directory.watch(path,0,3) } else { 0 })
+    sync_sidebar(s.side,path)
     MainUI.rebuild()
     let _ = Events.focus(s.list)
     if !delayed { Navigation.schedule() }
-    let registered = Navigation.select(highlight) != 0
+    let registered = finish_navigation(highlight,s.loading != 0)
     if !same || !registered {
         if registered {
             let _ = Navigation.revoke(s.list)
@@ -61,4 +73,49 @@ fn load_directory(path: [u16], options: i32) -> i32 needs { Ui, NavigationPaths,
         let _ = DirectoryPage.timer(hwnd,3,200,0)
     }
     1
+}
+
+fn title_for_folder(hwnd: u64, path: [u16]) needs { std.Unsafe, Navigation, NavigationPaths } {
+    let title = [0u16;600]
+    let name = NavigationPaths.part(path)
+    let n = NavigationPaths.length(name)
+    if n < title.len() {
+        let _ = NavigationPaths.copy(mut title,name,(n+1)*2)
+        let brand = [32u16,32,8212,32,32,86,101,121,110,100,105,114]
+        if n+brand.len() < title.len() {
+            for i in 0..brand.len() { title[n+i] = brand[i] }
+            let mode = NavigationPaths.special()
+            if mode != 0 {
+                let suffix = Navigation.label(if mode == 2 { 241 } else { 242 })
+                let count = NavigationPaths.length(suffix)
+                let at = n+brand.len()
+                if at+count < title.len() { let _ = NavigationPaths.copy(mut title[at..],suffix,(count+1)*2) }
+            }
+        }
+    }
+    let _ = Navigation.setText(hwnd,title)
+}
+
+fn sync_sidebar(side: u64, path: [u16]) needs { Navigation, NavigationPaths, Events } {
+    let count = NavigationPaths.count()
+    if count <= 0 { return }
+    let base = NavigationPaths.places()
+    let selected = invalid_find
+    for i in 0..count.to_u64() {
+        if Navigation.matchPath(path,base+520*i) == 0 { selected = i; break }
+    }
+    let _ = Events.send(side,0x186,selected,0)
+}
+
+fn finish_navigation(highlight: [u16], loading: bool) -> bool needs { std.Unsafe, Navigation, Ui } {
+    let _ = Navigation.invalidate(Ui.button(8),0,1)
+    let _ = Navigation.invalidate(Ui.button(9),0,1)
+    let name = Navigation.editName()
+    let leaf = std.ffi.MutPtr.from_raw<u16>(name)
+    let editing = leaf.read() != 0
+    if loading { Navigation.deferEdit(highlight,if editing { 1 } else { 0 }) }
+    else if editing { Navigation.edit(name,1) }
+    else if highlight[0] != 0 { Navigation.select(highlight,0) }
+    leaf.write(0)
+    Navigation.registered() != 0
 }

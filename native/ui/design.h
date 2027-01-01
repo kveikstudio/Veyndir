@@ -20,47 +20,16 @@ _Static_assert(sizeof(NMHDR)==24 && offsetof(NMLVDISPINFOW,item)==24 &&
 const WCHAR *lx_ui_string(int index){return (UINT)index<ARRAYSIZE(messages[0])?UI(index):L"";}
 void lx_theme_window(HWND hwnd){themeWindow(hwnd);}
 // Native controls, custom paint. Locations and styles stay at system DPI.
-static HFONT glyph, brand, mini;
+static HFONT brand, mini;
 extern const WCHAR *lx_design_label(int);
 static const WCHAR *labels(int i){return lx_design_label(i);}
 const WCHAR *lx_design_symbol(int i){return i?L"×":L"+";}
-extern void lx_frame_fonts(int,HFONT *,size_t);
-static void initDesign(void)
-{
-    HFONT faces[5];
-    lx_frame_fonts(dpi,faces,ARRAYSIZE(faces));
-    glyph=faces[0]; brand=faces[1]; mini=faces[2]; font=faces[3]; bold=faces[4];
-}
-typedef struct {
-    HBRUSH background,bar;
-    HFONT face,heavy,icon;
-    COLORREF ink,muted,accent,surface,panel;
-    int dpi;
-    COLORREF edge,highlight,hot;
-    HFONT mini;
-} PaintStyle;
+extern void lx_frame_fonts(int,PaintStyle *,HFONT *,HFONT *,HFONT *);
+static void initDesign(void){lx_frame_fonts(dpi,&paintStyle,&brand,&mini,&font);}
 _Static_assert(sizeof(PaintStyle)==88 && offsetof(PaintStyle,mini)==80 && sizeof(PAINTSTRUCT)==72 && sizeof(TRACKMOUSEEVENT)==24 &&
                sizeof(RECT)==16 && TCM_GETITEMRECT==0x130a && TCM_GETCURSEL==0x130b &&
                TCM_GETITEMCOUNT==0x1304, "Blood painting ABI");
-void lx_paint_style(PaintStyle *out)
-{
-    *out=(PaintStyle){white,pale,font,bold,glyph,ink,muted,teal,surface,panelColor,dpi,edge,highlight,themeHot,mini};
-}
-extern void lx_paint_box(HDC,const RECT *,COLORREF,int);
-extern void lx_paint_label(HDC,const RECT *,HFONT,const WCHAR *,COLORREF,UINT);
-static void box(HDC dc, RECT r, COLORREF color, int corner)
-{
-    lx_paint_box(dc,&r,color,px(corner));
-}
-static void textAt(HDC dc, RECT r, HFONT face, const WCHAR *s, COLORREF c, UINT align)
-{
-    lx_paint_label(dc,&r,face,s,c,align);
-}
-static void sym(HDC dc, RECT r, WCHAR c, COLORREF col)
-{
-    WCHAR s[] = {c, 0};
-    textAt(dc, r, glyph, s, col, DT_CENTER);
-}
+void lx_paint_style(PaintStyle *out){*out=paintStyle;}
 extern void lx_frame_base(HWND,HDC);
 static void paintBase(HWND h,HDC dc){lx_frame_base(h,dc);}
 void lx_frame_split(int x,int y,int w,int h){dualLayout(x,y,w,h);}

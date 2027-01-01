@@ -75,7 +75,9 @@ pub fn job_worker(base: u64) -> u32 {
 }
 
 @export("lx_job_reset")
-pub fn job_reset(base: u64) {
+pub fn job_reset(base: u64, mut current: i32, mut active: i32) {
+    current = 0
+    active = 0
     provide { std.Unsafe, JobSystem } {
         let ptr = std.ffi.MutPtr.from_raw<JobQueue>(base+16)
         JobSystem.lock(base)
@@ -87,7 +89,7 @@ pub fn job_reset(base: u64) {
 }
 
 @export("lx_job_submit")
-pub fn job_submit(base: u64, proc: u64, job: u64, active: i32) -> i32 {
+pub fn job_submit(base: u64, proc: u64, job: u64, mut active: i32) -> i32 {
     provide { std.Unsafe, JobSystem } {
         let ptr = std.ffi.MutPtr.from_raw<JobQueue>(base+16)
         JobSystem.lock(base)
@@ -105,7 +107,7 @@ pub fn job_submit(base: u64, proc: u64, job: u64, active: i32) -> i32 {
             q.waiting += 1
         }
         ptr.write(q)
-        if accept { JobSystem.wake(base+8) }
+        if accept { active += 1; JobSystem.wake(base+8) }
         JobSystem.unlock(base)
         if accept { 1 } else { 0 }
     }

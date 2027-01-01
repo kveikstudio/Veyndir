@@ -1,18 +1,29 @@
 namespace veyndir
 
 // Only retry ERROR_ALREADY_EXISTS. Read the thread error immediately.
-fn create_folder() needs { Ui } {
+fn create_folder() needs { Ui, NavigationPaths, Windows, Navigation, MainUI, std.Unsafe } {
     let path = [0u16; 32768]
+    let leaf = [0u16;260]
+    let root = NavigationPaths.path(3)
+    if copy_source(root,mut path) == 0 { Ui.alertUser(259); return }
+    let used = path_length(path)
     for k in 1..10000 {
-        if Ui.folderName(k.to_i32(),mut path) == 0 { break }
+        let pattern = Windows.string(if k == 1 { 110 } else { 258 })
+        let n = format_wide(mut leaf,pattern,[k])
+        if n == 0 || n >= 259 || append_leaf(mut path,used,leaf[..n]) == 0 { break }
         if Ui.createDir(path,0) != 0 {
-            Ui.folderCreated(path)
+            Ui.folderCreated(path,leaf)
+            let s = MainState {}
+            MainUI.state(mut s)
+            let _ = Navigation.setText(s.filter,[0u16])
+            main_post(Ui.owner(),4)
             return
         }
         if Ui.lastError() != 183 { break }
     }
-    Ui.createError()
+    Ui.alertUser(259)
 }
+
 
 // Directory + NUL, then [color, non-empty leaf, NUL]. Verify the full
 // directory against hash collisions before indexing the names.

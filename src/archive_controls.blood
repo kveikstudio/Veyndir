@@ -37,9 +37,8 @@ struct BrowserRow {
 }
 
 extern service BrowserIO {
+    fn clean(raw: u64, length: u64, mut path: [u16], directory: i32) -> u64 = "lx_ab_clean"
     fn open(path: u64) -> u64 = "lx_ab_open"
-    fn next(reader: u64, mut node: BrowserNode, @ptr mut path: [u16]) -> i32 = "lx_ab_next"
-    fn close(reader: u64) = "lx_ab_close"
     fn resize(items: u64,size: u64) -> u64 = "realloc"
     fn duplicate(@ptr name: [u16]) -> u64 = "_wcsdup"
     fn release(ptr: u64) = "free"
@@ -51,7 +50,6 @@ extern service BrowserIO {
     fn length(path: u64) -> u64 = "wcslen"
     fn segment(node: u64,prefix: u64,length: u64,previous: u64,pass: i32) -> i32 = "lx_ab_segment"
     fn copy(target: u64,source: u64,limit: i32) -> u64 = "lstrcpynW"
-    fn pretty(bytes: i64,@ptr mut text: [u16]) = "lx_ab_pretty"
     fn busy(delta: i32) = "lx_ab_busy"
     fn start(job: u64) = "lx_ab_start"
     fn parent(hwnd: u64) -> u64 = "GetLastActivePopup"
@@ -79,9 +77,10 @@ fn browser_limit(seen: i32,bytes: u64) -> bool {
 
 @export("lx_ab_read")
 pub fn browser_read(ctx: u64) -> u32 {
-    provide { BrowserIO, ArchiveJobs, std.Unsafe } {
+    provide { BrowserIO, ArchiveJobs, std.Unsafe, CodecApi } {
+        let api = CodecApi.table()
         let index = BrowserIndex {}
-        let reader = BrowserIO.open(ctx+browse_source)
+        let reader = if api == 0 { 0u64 } else { BrowserIO.open(ctx+browse_source) }
         let path = [0u16;32768]
         let capacity = 0i32
         let bytes = 0u64
@@ -91,7 +90,7 @@ pub fn browser_read(ctx: u64) -> u32 {
         let skipped = 0i32
         while reader != 0 && BrowserIO.stopped(ctx) == 0 {
             let item = BrowserNode {}
-            let status = BrowserIO.next(reader,mut item,mut path)
+            let status = codec_browser_next(api,reader,mut item,mut path)
             if status == 1 { index.incomplete = skipped; break }
             if status != 0 {
                 if status < 0 && index.count == 0 { index.failed = 1 }
@@ -113,7 +112,7 @@ pub fn browser_read(ctx: u64) -> u32 {
             std.ffi.MutPtr.from_raw<BrowserNode>(index.items).write_at(index.count.to_u64(),item)
             index.count += 1
         }
-        if reader != 0 { BrowserIO.close(reader) }
+        if reader != 0 { codec_close_reader(api,reader) }
         if BrowserIO.stopped(ctx) == 0 && index.count > 0 {
             BrowserIO.sort(index.items,index.count)
             index.rows = ArchiveJobs.allocate(index.count.to_u64(),16)
@@ -218,7 +217,7 @@ pub fn browser_display(ctx: u64,idx: i32,column: i32,dest: u64,capacity: i32) {
             let _ = BrowserIO.copy(dest,Windows.string(label),capacity)
         } else {
             let text = [0u16;260]
-            if row.folder == 0 && item.bytes >= 0 { BrowserIO.pretty(item.bytes,mut text) }
+            if row.folder == 0 && item.bytes >= 0 { cell_size(mut text,item.bytes.to_u64(),0,false) }
             let _ = ArchiveJobs.copy(dest,text,capacity)
         }
     }
@@ -254,7 +253,7 @@ pub fn browser_show(path: [u16],owner: u64,list: u64,cls: u64,proc: u64,title: u
         BrowserIO.busy(-1)
         // The worker may still be filling its private index on early close.
         // Only the UI owns the job pointer.
-        let job = if ArchiveUI.ready(ctx) == 1 { std.ffi.Ptr.from_raw<u64>(ctx+browse_index+32).read() } else { 0u64 }
+        let job = if archive_browser_ready(ctx) == 1 { std.ffi.Ptr.from_raw<u64>(ctx+browse_index+32).read() } else { 0u64 }
         if job != 0 { BrowserIO.start(job) }
         browser_release(ctx)
     }

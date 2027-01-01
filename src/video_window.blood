@@ -22,8 +22,6 @@ extern service MovieUI {
     fn release(lock: u64) = "ReleaseSRWLockShared"
     fn event(a: u64, manual: i32, initial: i32, name: u64) -> u64 = "CreateEventW"
     fn signal(h: u64) -> i32 = "SetEvent"
-    fn retired(ctx: u64) = "lx_video_retired"
-    fn text(dc: u64, seconds: i32, kind: i32, area: WinRect) = "lx_video_time"
     fn ellipse(dc: u64, x: i32, y: i32, r: i32, b: i32) -> i32 = "Ellipse"
     fn triangle(dc: u64, @ptr points: [i32], n: i32) -> i32 = "Polygon"
     fn mul(a: i32, b: i32, c: i32) -> i32 = "MulDiv"
@@ -31,6 +29,29 @@ extern service MovieUI {
     fn mode(dc: u64, kind: i32) -> i32 = "SetStretchBltMode"
     fn stretch(dc: u64, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32,
                data: u64, @ptr info: [i32], use: u32, op: u32) -> i32 = "StretchDIBits"
+}
+
+fn movie_time(dc: u64, seconds: i32, total: i32, area: WinRect) needs { std.Unsafe, Windows, Drawing } {
+    let n = 0u64
+    let out = [0u16;64]
+    let value = if seconds < 0 { 0u32 } else { seconds.to_u32() }
+    peek_decimal(mut out,mut n,value/60)
+    out[n] = 58
+    cell_decimal(mut out,n+1,2,(value%60).to_u64())
+    n += 3
+    if total != 0 {
+        // Locale 532 uses the common seven-unit "%d:%02d" prefix.
+        let label = Windows.string(532)
+        let p = std.ffi.Ptr.from_raw<u16>(label)
+        let template = [37u16,100,58,37,48,50,100]
+        let suffix = true
+        for i in 0..7 {
+            if template[i] != p.read_at(i) { suffix = false; break }
+        }
+        if suffix { peek_append(mut out,mut n,label+14) }
+    }
+    let rect = area.clone()
+    let _ = Drawing.text(dc,out,-1,mut rect,if total == 0 { 36 } else { 38 })
 }
 
 fn movie_fill(dc: u64, brush: u64, l: i32, t: i32, r: i32, b: i32) needs { Drawing } {
@@ -100,8 +121,8 @@ fn movie_paint(hwnd: u64, ctx: u64, dc: u64) needs { std.Unsafe, MovieUI, Window
         let a = paint_px(8,dpi)
         let _ = MovieUI.triangle(dc,[x,mid-a,paint_px(36,dpi),mid,x,mid+a],3)
     }
-    MovieUI.text(dc,(s.position/10000000).to_i32(),0,WinRect { left:paint_px(52,dpi), top:y, right:left-paint_px(8,dpi), bottom:r.bottom })
-    MovieUI.text(dc,(s.duration/10000000).to_i32(),1,WinRect { left:right+paint_px(9,dpi), top:y, right:w-paint_px(18,dpi), bottom:r.bottom })
+    movie_time(dc,(s.position/10000000).to_i32(),0,WinRect { left:paint_px(52,dpi), top:y, right:left-paint_px(8,dpi), bottom:r.bottom })
+    movie_time(dc,(s.duration/10000000).to_i32(),1,WinRect { left:right+paint_px(9,dpi), top:y, right:w-paint_px(18,dpi), bottom:r.bottom })
     let _ = Drawing.restore(dc,saved)
 }
 
@@ -133,7 +154,7 @@ pub fn movie_key(ctx: u64, vk: i32) -> i32 {
 
 @export("lx_video_proc")
 pub fn movie_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { std.Unsafe, Windows, Drawing, MovieUI, JobSystem } {
+    provide { std.Unsafe, Windows, Drawing, MovieUI, JobSystem, PeekHost, MovieNative } {
         let ctx = window_context(hwnd,msg,l)
         if ctx == 0 { return Windows.defaultProc(hwnd,msg,w,l) }
         if msg == 20 { return 1 }
@@ -164,7 +185,8 @@ pub fn movie_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
             let _ = MovieUI.signal(std.ffi.Ptr.from_raw<u64>(ctx+16).read())
             JobSystem.unlock(ctx+24)
             let _ = Windows.set(hwnd,-21,0)
-            MovieUI.retired(ctx)
+            if PeekHost.player() == ctx { MovieNative.current(0) }
+            movie_release(ctx)
             return 0
         }
         Windows.defaultProc(hwnd,msg,w,l)
