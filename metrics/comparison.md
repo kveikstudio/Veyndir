@@ -78,6 +78,16 @@ These are documented capabilities of the tested versions. Only the launch and me
 | VeinExplorer | Two panes, nested archives with an external tool, appearance customization and optional Windows folder and dialog integration | [0.4.1 README](https://github.com/davidsmorais/vein/tree/0.4.1#readme) |
 | Windows Explorer | Built-in shell integration, OneDrive, Home, Gallery and native archive handling including ZIP, RAR, 7z and TAR on Windows 11 24H2 | [Microsoft guide](https://support.microsoft.com/en-us/windows/file-explorer-in-windows-ef370130-1cca-9dc5-e0df-2f7416fe1cb1) · [Archives](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/zip-and-unzip-files) |
 
+## Direct Windows Explorer test
+
+The [README table](../README.md#veyndir-vs-windows-file-explorer) uses [a separate six-round run](explorer-0.21.csv) with three methods in rotation for each folder size. Pass zero warms the caches. Each cell is the median of passes one through five. Use this command with the extracted 0.21.0 release.
+
+```powershell
+./scripts/compare.ps1 -ExplorerOnly -Veyndir C:\Apps\Veyndir\Veyndir.exe -Rounds 5 -Out explorer-0.21.csv
+```
+
+The test confirms that the two Explorer methods actually produced a new process and a reused process respectively. It aborts on a mismatch. The path of each new Explorer window is checked before closing it. The script samples the cumulative kernel and user CPU time of the window-owning process, using `Process.TotalProcessorTime`. It subtracts the pre-open reading for a reused shell. On this system the counter advances in roughly 15.6 ms steps. The measurement is CPU time for opening the folder and the next 1.2 seconds after the first response. It does not measure sustained idle utilization. Other processes such as the Shell launcher and out-of-process extensions are outside the sample. Private bytes measure committed private memory. The working set includes resident shared pages.
+
 ## What the timer actually measures
 
 - In each round the script rotates launch order, supplying the same flat local folder of 100 or 2,000 empty TXT files as argument and working directory. Apps keep their default window sizes. For both Veyndir builds and the three other standalone programs, environment variables point to temporary profiles, with a fresh roaming directory per launch and a reusable local cache. Veyndir skips the tour. This does not isolate registry settings or guarantee identical startup work.

@@ -1,8 +1,12 @@
 #requires -Version 7.3
-param([string]$Veyndir,[string]$BloodExplorer,[string]$Opah,[string]$VeinExplorer,[string]$Baseline,[switch]$StartupOnly,[switch]$PairOnly,[switch]$ShellOnly,[int]$Rounds=5,[string]$Out='comparison.csv')
+param([string]$Veyndir,[string]$BloodExplorer,[string]$Opah,[string]$VeinExplorer,[string]$Baseline,[switch]$StartupOnly,[switch]$PairOnly,[switch]$ShellOnly,[switch]$ExplorerOnly,[int]$Rounds=5,[string]$Out='comparison.csv')
 $ErrorActionPreference='Stop'
 if($StartupOnly -and (!$PairOnly -or $ShellOnly)){throw 'StartupOnly requires PairOnly'}
 $bins=[ordered]@{Veyndir=$Veyndir;BloodExplorer=$BloodExplorer;Opah=$Opah;VeinExplorer=$VeinExplorer;Windows="$env:windir\explorer.exe"}
+if($ExplorerOnly){
+    if($PairOnly -or $ShellOnly -or $Baseline -or $StartupOnly){throw "Use ExplorerOnly with Veyndir, Rounds and Out"}
+    $bins=[ordered]@{Veyndir=$Veyndir;Windows="$env:windir\explorer.exe";Shell="$env:windir\explorer.exe"}
+}
 if($PairOnly){
     if(!$Baseline){throw 'PairOnly requires Baseline'}
     $bins=[ordered]@{Veyndir=$Veyndir}
@@ -43,6 +47,7 @@ public static class BenchWindows {
  struct Rect { public int l,t,r,b; }
  public class Result {
    public ulong ReadyCycles;
+   public double CpuMs;
    public string Title="",Class="",Status="";
    public double VisibleMS=-1,ReadyMS=-1,PrivateMiB=-1,WorkingSetMiB=-1;
    public int Width,Height;
@@ -71,7 +76,7 @@ public static class BenchWindows {
    var before=Cabinets();var r=new Result();r.Status="Missing";
    var mem=new System.Collections.Generic.Dictionary<int,long[]>();
    foreach(var proc in Process.GetProcessesByName("explorer")){
-       using(proc) mem[proc.Id]=new long[]{proc.PrivateMemorySize64,proc.WorkingSet64};
+       using(proc) mem[proc.Id]=new long[]{proc.PrivateMemorySize64,proc.WorkingSet64,proc.TotalProcessorTime.Ticks};
    }
    timeBeginPeriod(1);
    try {
@@ -89,7 +94,8 @@ public static class BenchWindows {
             int pid;GetWindowThreadProcessId(h,out pid);r.Hwnd=h.ToInt64();r.Pid=pid;
             Thread.Sleep(1200);
             using(var owner=Process.GetProcessById(pid)){
-              var baseline=mem.ContainsKey(pid)?mem[pid]:new long[]{0,0};
+              var baseline=mem.ContainsKey(pid)?mem[pid]:new long[]{0,0,0};
+              r.CpuMs=Math.Round((owner.TotalProcessorTime.Ticks-baseline[2])/10000d,2);
               r.PrivateMiB=Math.Round((owner.PrivateMemorySize64-baseline[0])/1048576d,2);
               r.WorkingSetMiB=Math.Round((owner.WorkingSet64-baseline[1])/1048576d,2);
               r.Status=mem.ContainsKey(pid)?"Shared":"New";
@@ -129,6 +135,7 @@ public static class BenchWindows {
       h=Find(p.Id);
       if(h==IntPtr.Zero){r.Status="No window";return r;}
       p.Refresh();
+      r.CpuMs=Math.Round(p.TotalProcessorTime.TotalMilliseconds,2);
       r.PrivateMiB=Math.Round(p.PrivateMemorySize64/1048576d,2);
       r.WorkingSetMiB=Math.Round(p.WorkingSet64/1048576d,2);
       StringBuilder text=new StringBuilder(512);
@@ -165,10 +172,10 @@ for($pass=0;$pass -le $Rounds;$pass++){
       $start.ArgumentList.Add($d)
       $start.WorkingDirectory=$d
       $start.UseShellExecute=$false
-      if($key -eq 'Windows'){
+      if($key -in 'Windows','Shell'){
         $start.ArgumentList.Clear(); $start.Arguments='/n,"'+$d+'"'
         $opener=$null
-        if($ShellOnly){$opener=[Action]{ $sh.Open($d) }}
+        if($ShellOnly -or $key -eq 'Shell'){$opener=[Action]{ $sh.Open($d) }}
         $r=[BenchWindows]::Explorer($start,$opener)
         $owned=@($sh.Windows() | Where-Object { $_.HWND -eq $r.Hwnd })
         if($owned.Count -ne 1 -or $owned[0].Document.Folder.Self.Path -ne $d){throw "Unverified Explorer window. Stopping without closing it."}
@@ -189,6 +196,11 @@ for($pass=0;$pass -le $Rounds;$pass++){
       $r=[BenchWindows]::Run($start)
       }
       $item=[pscustomobject]@{App=$key;Items=$size;Pass=$pass;Status=$r.Status;VisibleMs=$r.VisibleMS;ReadyMs=$r.ReadyMS;PrivateMiB=$r.PrivateMiB;WorkingSetMiB=$r.WorkingSetMiB}
+      if($ExplorerOnly){
+         $expected=@{Veyndir="OK";Windows="New";Shell="Shared"}
+         if($r.Status -ne $expected[$key]){throw "Unexpected process mode for $key ($($r.Status))"}
+         $item|Add-Member -NotePropertyName CpuMs -NotePropertyValue $r.CpuMs
+      }
       if($StartupOnly){$item=$item|Select-Object App,Items,Pass,Status,VisibleMs,ReadyMs,@{n='ReadyCycles';e={$r.ReadyCycles}}}
       $item|Export-Csv -LiteralPath $Out -NoTypeInformation -Append
       "$pass $key $size $($r.Status) $($r.ReadyMS) $($r.PrivateMiB) $($r.WorkingSetMiB)"

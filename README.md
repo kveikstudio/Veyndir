@@ -6,6 +6,25 @@ A small, keyboard-friendly Windows 11 x64 file manager by Kveik Studio. Jump str
 
 [Download the unsigned ZIP](https://github.com/kveikstudio/Veyndir/releases/latest) · [Deutsches Handbuch](docs/Handbuch.md) · [Builds](https://github.com/kveikstudio/Veyndir/actions/workflows/windows.yml) · [Report a bug](https://github.com/kveikstudio/Veyndir/issues)
 
+## Veyndir vs. Windows File Explorer
+
+How quickly does a folder open, and how much CPU time and RAM does it take? These are medians from **five warm opens** per case on one Windows 11 PC. The order rotated between rounds.
+
+| Files | App | Visible (ms) | Responsive (ms) | CPU time (ms) | Private RAM (MiB) | Working set (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 100 | **Veyndir 0.21.0** | 43.0 | 76.4 | 140.6 | 3.59 | 22.89 |
+| 100 | Explorer, new process | 804.5 | 890.9 | 2015.6 | 172.30 | 252.36 |
+| 100 | Explorer, existing shell (change) | 356.7 | 440.2 | 1187.5 | 2.23 | 5.01 |
+| 2,000 | **Veyndir 0.21.0** | 40.5 | 69.5 | 125.0 | 3.71 | 23.04 |
+| 2,000 | Explorer, new process | 716.9 | 717.0 | 2140.6 | 172.67 | 252.61 |
+| 2,000 | Explorer, existing shell (change) | 351.8 | 446.2 | 1171.9 | 2.59 | 5.85 |
+
+**Speed** measures time from requesting the folder until the window appears and answers a message. The list can still be filling in. **CPU time** adds up work across threads through 1.2 seconds after that response. It can exceed elapsed time. Both **RAM** columns are sampled then and overlap.
+
+For an existing shell, CPU and RAM show the change in the running Explorer process, including any concurrent shell activity. A new process shows its total usage. Only the window owner is measured. Results vary with hardware, caches and background load.
+
+[Raw data](metrics/explorer-0.21.csv) · [How to reproduce](metrics/comparison.md#direct-windows-explorer-test) · [Five file managers compared](metrics/comparison.md) · [20,000 files](metrics/comparison.md#large-folder-and-regex-filtering)
+
 ![Midnight theme with violet accents, color tags and folder sizes](docs/screenshots/Midnight.png)
 
 ## First launch
