@@ -1,0 +1,209 @@
+namespace veyndir
+
+// Per-user filesystem directories only. The C boundary supplies immutable UTF-16
+// key names, never command lines or registry data. All HKEYs except the hive are
+// closed in the scope that opens them.
+extern service FolderRegistry {
+    fn open(key: u64, name: u64, options: u32, access: u32, mut handle: u64) -> i32 = "RegOpenKeyExW"
+    fn create(key: u64, name: u64, reserved: u32, cls: u64, options: u32, access: u32,
+              attributes: u64, mut handle: u64, mut disposition: u32) -> i32 = "RegCreateKeyExW"
+    fn close(key: u64) -> i32 = "RegCloseKey"
+    fn read(key: u64, name: u64, reserved: u64, mut kind: u32, @ptr mut text: [u16], mut size: u32) -> i32 = "RegQueryValueExW"
+    fn marker(key: u64, name: u64, reserved: u64, mut kind: u32, mut value: u32, mut size: u32) -> i32 = "RegQueryValueExW"
+    fn write(key: u64, name: u64, reserved: u32, kind: u32, @ptr text: [u16], size: u32) -> i32 = "RegSetValueExW"
+    fn literal(key: u64, name: u64, reserved: u32, kind: u32, text: u64, size: u32) -> i32 = "RegSetValueExW"
+    fn stamp(key: u64, name: u64, reserved: u32, kind: u32, mut value: u32, size: u32) -> i32 = "RegSetValueExW"
+    fn erase(key: u64, name: u64) -> i32 = "RegDeleteValueW"
+    fn dropKey(key: u64, name: u64) -> i32 = "RegDeleteKeyW"
+    fn compare(@ptr a: [u16], b: u64) -> i32 = "lstrcmpiW"
+    fn exact(@ptr a: [u16], @ptr b: [u16]) -> i32 = "wcscmp"
+    fn length(text: u64) -> u64 = "wcslen"
+    fn executable(module: u64, @ptr mut path: [u16], size: u32) -> u32 = "GetModuleFileNameW"
+    fn drive(@ptr root: [u16]) -> u32 = "GetDriveTypeW"
+    fn question(hwnd: u64, msg: u64, title: u64, style: u32) -> i32 = "MessageBoxW"
+    fn warning(hwnd: u64, msg: u64, @ptr title: [u16], style: u32) -> i32 = "MessageBoxW"
+    fn changed(event: i32, flags: u32, first: u64, second: u64) = "SHChangeNotify"
+}
+
+@derive(Copy)
+struct FolderNames {
+    verb: u64
+    command: u64
+    child: u64
+    previous: u64
+    marker: u64
+}
+
+// -1 rejects malformed values, 0 means no value, positive sizes include the
+// terminating WCHAR. An empty REG_SZ has size 1 and must survive round trips.
+fn folder_units(status: i32, kind: u32, bytes: u32, text: [u16]) -> i32 {
+    if status == 2 { return 0 }
+    if status != 0 || kind != 1 || bytes < 2 || bytes%2 != 0 { return -1 }
+    let n = (bytes/2).to_u64()
+    if n > text.len() || n > 1024 || path_length(text[..n])+1 != n { return -1 }
+    n.to_i32()
+}
+
+fn folder_read(key: u64, value: u64, mut text: [u16]) -> i32 needs { FolderRegistry } {
+    let kind = 0u32
+    let bytes = (text.len()*2).to_u32()
+    let status = FolderRegistry.read(key,value,0,mut kind,mut text,mut bytes)
+    if status == 2 { text[0] = 0 }
+    folder_units(status,kind,bytes,text)
+}
+
+fn folder_same(key: u64, prior: [u16], units: i32) -> bool needs { FolderRegistry } {
+    let now = [0u16;1024]
+    folder_read(key,0,mut now) == units && FolderRegistry.exact(now,prior) == 0
+}
+
+fn folder_stamp(units: i32) -> u32 {
+    if units > 0 { 0x4c494e01 } else { 0x4c494e00 }
+}
+
+fn folder_backup(key: u64, names: FolderNames, mut text: [u16]) -> i32 needs { FolderRegistry } {
+    let verb = 0u64
+    if FolderRegistry.open(key,names.verb,0,1,mut verb) != 0 { return -1 }
+    let value = 0u32
+    let kind = 0u32
+    let bytes = 4u32
+    let units = -1i32
+    if FolderRegistry.marker(verb,names.marker,0,mut kind,mut value,mut bytes) == 0 && kind == 4 && bytes == 4 {
+        units = folder_read(verb,names.previous,mut text)
+        if units >= 0 && (value != folder_stamp(units) || FolderRegistry.compare(text,names.verb) == 0) { units = -1 }
+    }
+    let _ = FolderRegistry.close(verb)
+    units
+}
+
+fn folder_remove_verb(key: u64, names: FolderNames) -> bool needs { FolderRegistry } {
+    // RegDeleteKeyW is non-recursive. Never erase unknown subkeys.
+    let code = FolderRegistry.dropKey(key,names.child)
+    (code == 0 || code == 2) && FolderRegistry.dropKey(key,names.verb) == 0
+}
+
+fn folder_restore(key: u64, names: FolderNames, prior: [u16], units: i32) -> bool needs { FolderRegistry } {
+    let text = [0u16;1024]
+    let old = folder_backup(key,names,mut text)
+    if old < 0 || !folder_same(key,prior,units) { return false }
+    if FolderRegistry.compare(prior,names.verb) == 0 {
+        if old == 0 {
+            if FolderRegistry.erase(key,0) != 0 { return false }
+        } else if FolderRegistry.write(key,0,0,1,text,old.to_u32()*2) != 0 { return false }
+    }
+    // A different default chosen in the meantime stays untouched.
+    folder_remove_verb(key,names)
+}
+
+fn folder_command(exe: [u16], mut command: [u16]) -> u32 {
+    let n = exe.len()
+    if n < 2 || n >= 2048 || n+8 > command.len() || exe[1] != 58 { return 0 }
+    command[0] = 34
+    for i in 0..n {
+        if exe[i] == 37 || exe[i] == 0 || exe[i] == 34 { return 0 }
+        command[i+1] = exe[i]
+    }
+    // Closing quote, space, quoted %1 and terminating NUL.
+    let suffix = [34u16,32,34,37,49,34,0]
+    for i in 0..suffix.len() { command[n+1+i] = suffix[i] }
+    ((n+8)*2).to_u32()
+}
+
+fn folder_literal(key: u64, value: u64) -> bool needs { FolderRegistry } {
+    value != 0 && FolderRegistry.literal(key,0,0,1,value,(FolderRegistry.length(value).to_u32()+1)*2) == 0
+}
+
+fn folder_install(key: u64, names: FolderNames, prior: [u16], units: i32) -> bool needs { FolderRegistry, Windows } {
+    let exe = [0u16;2048]
+    let n = FolderRegistry.executable(0,mut exe,2048).to_u64()
+    if n == 0 || n >= exe.len() || FolderRegistry.compare(prior,names.verb) == 0 { return false }
+    let command = [0u16;2070]
+    let bytes = folder_command(exe[..n],mut command)
+    if bytes == 0 || FolderRegistry.drive([exe[0],58u16,92,0]) != 3 { return false }
+    let disposition = 0u32
+    let verb = 0u64
+    if FolderRegistry.create(key,names.verb,0,0,0,0x20006,0,mut verb,mut disposition) != 0 { return false }
+    if disposition != 1 { let _ = FolderRegistry.close(verb); return false }
+    let mark = folder_stamp(units)
+    let cmd = 0u64
+    let ok = folder_literal(verb,Windows.string(374)) &&
+        (units == 0 || FolderRegistry.write(verb,names.previous,0,1,prior,units.to_u32()*2) == 0) &&
+        FolderRegistry.stamp(verb,names.marker,0,4,mut mark,4) == 0 &&
+        FolderRegistry.create(verb,names.command,0,0,0,0x20006,0,mut cmd,mut disposition) == 0
+    if ok {
+        ok = FolderRegistry.write(cmd,0,0,1,command,bytes) == 0
+        let _ = FolderRegistry.close(cmd)
+    }
+    let _ = FolderRegistry.close(verb)
+    // Commit last, after re-reading the exact default shown at confirmation.
+    if ok && folder_same(key,prior,units) && folder_literal(key,names.verb) { return true }
+    let _ = folder_remove_verb(key,names)
+    false
+}
+
+@export("lx_folder_enabled")
+pub fn folder_enabled(hive: u64, root: u64, verb: u64) -> i32 {
+    provide { FolderRegistry } {
+        let key = 0u64
+        if FolderRegistry.open(hive,root,0,1,mut key) != 0 { return 0 }
+        let current = [0u16;1024]
+        let active = folder_read(key,0,mut current) > 0 && FolderRegistry.compare(current,verb) == 0
+        let _ = FolderRegistry.close(key)
+        if active { 1 } else { 0 }
+    }
+}
+
+@export("lx_folder_toggle")
+pub fn folder_toggle(hwnd: u64, hive: u64, root: u64, verb: u64, command: u64, child: u64,
+                     previous: u64, marker: u64) {
+    provide { FolderRegistry, Windows } {
+        let names = FolderNames { verb, command, child, previous, marker }
+        let key = 0u64
+        let current = [0u16;1024]
+        let status = FolderRegistry.open(hive,root,0,15,mut key)
+        let units = if status == 2 { 0i32 } else if status == 0 { folder_read(key,0,mut current) } else { -1i32 }
+        let title = [86u16,101,121,110,100,105,114,0]
+        if units < 0 {
+            if status == 0 { let _ = FolderRegistry.close(key) }
+            let _ = FolderRegistry.warning(hwnd,Windows.string(376),title,48)
+            return
+        }
+        if status == 2 { key = 0 }
+        let backup = [0u16;1024]
+        let active = units > 0 && FolderRegistry.compare(current,verb) == 0
+        let clean = !active && key != 0 && folder_backup(key,names,mut backup) >= 0
+        let question = if active { 377i32 } else if clean { 378i32 } else { 379i32 }
+        if FolderRegistry.question(hwnd,Windows.string(question),Windows.string(380),0x124) == 6 {
+            let disposition = 0u32
+            let ready = key != 0 || FolderRegistry.create(hive,root,0,0,0,15,0,mut key,mut disposition) == 0
+            let ok = ready && (if active || clean { folder_restore(key,names,current,units) }
+                               else { folder_install(key,names,current,units) })
+            if ok { FolderRegistry.changed(0x08000000,0,0,0) }
+            else { let _ = FolderRegistry.warning(hwnd,Windows.string(381),title,48) }
+        }
+        if key != 0 { let _ = FolderRegistry.close(key) }
+    }
+}
+
+test "folder defaults distinguish absent, empty, malformed and valid strings" {
+    let sample = [65u16,0,66,0]
+    assert folder_units(2,0,0,sample) == 0
+    assert folder_units(0,1,2,[0u16]) == 1
+    assert folder_units(0,1,4,sample) == 2
+    assert folder_units(0,1,8,sample) == -1
+    assert folder_units(0,1,3,sample) == -1
+    assert folder_units(0,1,2,sample) == -1
+    assert folder_units(0,4,4,sample) == -1
+    assert folder_units(234,1,6000,sample) == -1
+    assert folder_stamp(0) != folder_stamp(1)
+}
+
+test "folder command quotes path and single argument and rejects percent expansion" {
+    let out = [0u16;14]
+    assert folder_command([67u16,58,92,65,32,66],mut out) == 28
+    assert out[0] == 34 && out[7] == 34 && out[8] == 32 && out[9] == 34
+    assert out[10] == 37 && out[11] == 49 && out[12] == 34 && out[13] == 0
+    assert folder_command([67u16,58,92,37,49],mut out) == 0
+    assert folder_command([67u16,58,92,65,32,66,67],mut out) == 0
+    assert folder_command([92u16,92,97,92,98],mut out) == 0
+}

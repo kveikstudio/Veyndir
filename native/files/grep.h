@@ -6,107 +6,37 @@ typedef struct {
     HANDLE thread;
     int closing,padding;
     volatile LONG stop,hits,files,errors,skipped;
-    int shown,base,pos,used;
-    WCHAR exe[N],root[N],path[N],line[256],args[N],cmd[N];
+    int shown;
+    WCHAR exe[N],root[N],path[N],line[256];
     WCHAR *rows[500];
-    char incoming[36000];
 } Grep;
 CHECK_SEARCH_STATE(Grep);
-extern int lx_grep_line(WCHAR *,size_t);
-extern int lx_grep_quote(const WCHAR *,size_t,WCHAR *,size_t);
-extern void lx_grep_search(Grep *,WCHAR *,size_t);
-static void grepLine(Grep *g)
-{
-    if(g->hits>=500 || !g->used) return;
-    int n=MultiByteToWideChar(CP_UTF8,0,g->incoming,g->used,NULL,0);
-    WCHAR *p=calloc(n+1,sizeof(WCHAR));
-    if(!p) { InterlockedExchange(&g->stop,1); return; }
-    MultiByteToWideChar(CP_UTF8,0,g->incoming,g->used,p,n);
-    if(!lx_grep_line(p,n)){free(p);return;}
-    g->rows[g->hits]=p;
-    InterlockedIncrement(&g->hits);
-}
-int lx_grep_done(Grep *g) { return g->stop || g->hits>=500; }
-void lx_grep_batch(Grep *g)
-{
-    if(lx_grep_done(g)||g->pos==g->base)return;
-    cp(g->cmd,g->args);
-    g->pos=g->base; g->args[g->pos]=0;
-    SECURITY_ATTRIBUTES sa={sizeof sa,NULL,TRUE};
-    STARTUPINFOEXW si={0};
-    si.StartupInfo.cb=sizeof si;
-    si.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
-    HANDLE rd=NULL,wr=NULL,nil=NULL;
-    HANDLE inherit[2];
-    PROCESS_INFORMATION pi={0};
-    SIZE_T length=0;
-    DWORD result=2;
-    BOOL ready=FALSE;
-    if(!CreatePipe(&rd,&wr,&sa,0) || !SetHandleInformation(rd,HANDLE_FLAG_INHERIT,0))goto end;
-    nil=CreateFileW(L"NUL",GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,NULL);
-    if(nil==INVALID_HANDLE_VALUE)goto end;
-    si.StartupInfo.hStdInput=si.StartupInfo.hStdError=nil;
-    si.StartupInfo.hStdOutput=wr;
-    inherit[0]=nil; inherit[1]=wr;
-    InitializeProcThreadAttributeList(NULL,1,0,&length);
-    si.lpAttributeList=malloc(length);
-    if(!si.lpAttributeList || !(ready=InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&length)) ||
-       !UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherit,sizeof inherit,NULL,NULL))goto end;
-    if(!CreateProcessW(g->exe,g->cmd,NULL,NULL,TRUE,EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS,
-                       NULL,NULL,&si.StartupInfo,&pi))goto end;
-    CloseHandle(wr); wr=NULL;
-    CloseHandle(pi.hThread);
-    g->used=0;
-    for(;;) {
-        char buf[4096];
-        DWORD avail=0,n=0;
-        if(lx_grep_done(g)) { TerminateProcess(pi.hProcess,1); break; }
-        if(!PeekNamedPipe(rd,NULL,0,NULL,&avail,NULL))break;
-        if(!avail) { WaitForSingleObject(pi.hProcess,10); continue; }
-        if(!ReadFile(rd,buf,sizeof buf,&n,NULL)||!n)break;
-        for(DWORD i=0;i<n;i++) {
-            if(buf[i]=='\n') {grepLine(g);g->used=0;}
-            else if(g->used<sizeof g->incoming) g->incoming[g->used++]=buf[i];
-        }
-    }
-    if(!lx_grep_done(g)) grepLine(g);
-    CloseHandle(rd); rd=NULL;
-    while(WaitForSingleObject(pi.hProcess,40)==WAIT_TIMEOUT)
-        if(lx_grep_done(g))TerminateProcess(pi.hProcess,1);
-    GetExitCodeProcess(pi.hProcess,&result);
-    CloseHandle(pi.hProcess);
-end:
-    if(ready) DeleteProcThreadAttributeList(si.lpAttributeList);
-    free(si.lpAttributeList);
-    if(rd) CloseHandle(rd);
-    if(wr) CloseHandle(wr);
-    if(nil && nil!=INVALID_HANDLE_VALUE) CloseHandle(nil);
-    if(result>1) InterlockedIncrement(&g->errors);
-    if(!pi.hProcess) InterlockedExchange(&g->stop,1);
-}
+_Static_assert(sizeof(SECURITY_ATTRIBUTES)==24 && sizeof(STARTUPINFOEXW)==112 &&
+    offsetof(STARTUPINFOW,dwFlags)==60 && offsetof(STARTUPINFOW,hStdInput)==80 &&
+    offsetof(STARTUPINFOEXW,lpAttributeList)==104 && sizeof(PROCESS_INFORMATION)==24 &&
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST==0x20002 &&
+    (EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS)==0x08084000,
+    "Blood search process ABI");
+extern void lx_grep_search(Grep *,WCHAR *,size_t,const WCHAR *,size_t,const WCHAR *,size_t);
+int lx_grep_done(Grep *g){return g->stop || g->hits>=ARRAYSIZE(g->rows);}
 void lx_grep_error(Grep *g){InterlockedIncrement(&g->errors);}
 void lx_grep_skip(Grep *g){InterlockedIncrement(&g->skipped);}
-int lx_grep_position(Grep *g){return g->pos;}
-void lx_grep_add(Grep *g,const WCHAR *path,int len)
+void lx_grep_file(Grep *g){InterlockedIncrement(&g->files);}
+void lx_grep_publish(Grep *g,const WCHAR *row,size_t units)
 {
-    StringCchPrintfW(g->args+g->pos,N-g->pos,L" \"%s\"",path);
-    g->pos+=len+3;
-    InterlockedIncrement(&g->files);
+    if(lx_grep_done(g))return;
+    WCHAR *p=malloc(units*sizeof *p);
+    if(!p){lx_grep_error(g);InterlockedExchange(&g->stop,1);return;}
+    memcpy(p,row,units*sizeof *p);
+    g->rows[g->hits]=p;
+    InterlockedIncrement(&g->hits);
 }
 static DWORD WINAPI grepWorker(void *arg)
 {
     Grep *g=arg;
     exposeCloudMetadata();
     cp(g->path,g->root);
-    // Escape the literal according to the Windows argv quoting rules.
-    fmt(g->args,L"bgrep.exe --no-config -F -i -n -H --color never --no-heading -j 1 -m 100 --max-columns 320 --max-columns-preview -e \"");
-    WCHAR *out=g->args+wcslen(g->args);
-    int n=lx_grep_quote(g->line,wcslen(g->line),out,N-wcslen(g->args)-5);
-    if(n<0){InterlockedIncrement(&g->errors);return 0;}
-    out+=n;
-    wcscpy(out,L"\" --");
-    g->pos=g->base=(int)wcslen(g->args);
-    lx_grep_search(g,g->path,N);
+    lx_grep_search(g,g->path,N,g->exe,wcslen(g->exe)+1,g->line,wcslen(g->line));
     return 0;
 }
 static void grepClear(Grep *g)

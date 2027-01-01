@@ -172,156 +172,60 @@ static int vTray(DWORD op)
     fmt(ni.szTip,L"Veyndir%s%s",(vOptions&1)?L" · Win+E":L"",(vOptions&2)?UI(70):L"");
     return Shell_NotifyIconW(op,&ni);
 }
-static int vSet(int bit,int on)
-{
-    if(bit!=1 && bit!=2)return 0;
-    if(!!(vOptions&bit)==on)return 1;
-    if(bit==1){
-        if(on){
-            vShortcut=SetWindowsHookExW(WH_KEYBOARD_LL,vRemap,GetModuleHandleW(NULL),0);
-            if(!vShortcut) return 0;
-        }else{
-            UnhookWindowsHookEx(vShortcut);vShortcut=NULL;vDown=0;
-        }
-    }else{
-        if(on && !RegisterHotKey(vAgent,2,MOD_ALT|MOD_CONTROL|MOD_NOREPEAT,'V')) return 0;
-        if(!on) UnregisterHotKey(vAgent,2);
-    }
-    vOptions^=bit;
-    if(bit==2)vDialogWatch(on);
-    SetPropW(vAgent,L"VeyndirOptions",(HANDLE)(UINT_PTR)vOptions);
-    vTray(NIM_MODIFY);
-    if(!vOptions) PostMessageW(vAgent,WM_CLOSE,0,0);
-    return 1;
-}
+
+// The standalone dialog and shortcut probes compile only the native callbacks.
+// The application also links the Blood session controller below.
+#ifdef VEYNDIR_BLOOD
+extern int lx_agent_set(HWND,int,int,int);
+extern LRESULT lx_agent_event(HWND,UINT,WPARAM,LPARAM,UINT,int);
+extern void lx_agent_run(int);
+extern int lx_agent_enabled(int);
+extern void lx_agent_toggle(HWND,int);
+extern void lx_agent_bounds(HWND);
+extern void lx_agent_desktop(HWND);
+extern int lx_agent_mode(void);
+static int vSet(int bit,int on){return lx_agent_set(vAgent,vOptions,bit,on);}
 static LRESULT CALLBACK vProc(HWND h,UINT m,WPARAM w,LPARAM l)
 {
-    if(m==vRestart && vRestart){if(!vTray(NIM_ADD))DestroyWindow(h);return 0;}
-    switch(m){
-    case V_FOCUS: if(vOptions&2)vWatchDialog(GetForegroundWindow());return 0;
-    case WM_TIMER: if(w==V_CHECK_DIALOG)vCheckDialog();return 0;
-    case V_SET: return vSet((int)w,!!l);
-    case WM_HOTKEY: if(w==2 && (vOptions&2))vChoose(); return 0;
-    case V_OPEN: if(vOptions&1) vLaunch(NULL);return 0;
-    case V_TRAY:
-        if(l==WM_LBUTTONUP || l==WM_RBUTTONUP){
-            HMENU menu=CreatePopupMenu();
-            AppendMenuW(menu,MF_STRING,4,UI(72));
-            if(vOptions&1) AppendMenuW(menu,MF_STRING,1,UI(73));
-            if(vOptions&2) AppendMenuW(menu,MF_STRING,2,UI(74));
-            AppendMenuW(menu,MF_STRING,3,UI(75));
-            POINT p; GetCursorPos(&p); SetForegroundWindow(h);
-            int id=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,h,NULL);
-            DestroyMenu(menu);
-            if(id==4)vLaunch(NULL);
-            else if(id==3 && vRemember(3,0))DestroyWindow(h);
-            else if((id==1 || id==2) && vRemember(id,0))vSet(id,0);
-        }
-        return 0;
-    case WM_DESTROY:
-        vDialogWatch(0);
-        if(vShortcut)UnhookWindowsHookEx(vShortcut);
-        if(vOptions&2)UnregisterHotKey(h,2);
-        vTray(NIM_DELETE);RemovePropW(h,L"VeyndirOptions");PostQuitMessage(0);return 0;
-    }
-    return DefWindowProcW(h,m,w,l);
+    return lx_agent_event(h,m,w,l,vRestart,vOptions);
 }
 static HWND vHost(void){return FindWindowW(vAgentClass,NULL);}
-static int vEnabled(int bit)
+static int vEnabled(int bit){return lx_agent_enabled(bit);}
+static void vAgentRun(int bit){lx_agent_run(bit);}
+static void vToggle(int bit){lx_agent_toggle(win,bit);}
+static void vDesktopBounds(void){lx_agent_bounds(win);}
+static void vToggleDesk(void){lx_agent_desktop(win);}
+static int vMode(void){return lx_agent_mode();}
+
+const WCHAR *lx_agent_class(void){return vAgentClass;}
+const WCHAR *lx_agent_desk_class(void){return vDeskClass;}
+WNDPROC lx_agent_proc(void){return vProc;}
+int lx_agent_login(void){return vLogin(0,0);}
+int lx_agent_remember(int bit,int enabled){return vRemember(bit,enabled);}
+int lx_agent_launch(const WCHAR *args){return vLaunch(args);}
+void lx_agent_issue(int id){issue(UI(id));}
+int lx_agent_tray(DWORD op){return vTray(op);}
+void lx_agent_init(HWND h,UINT message){vAgent=h;vRestart=message;}
+int lx_agent_options(void){return vOptions;}
+void lx_agent_update(int options){vOptions=options;}
+void lx_agent_watch(int on){vDialogWatch(on);}
+void lx_agent_focus(void){vWatchDialog(GetForegroundWindow());}
+void lx_agent_check(void){vCheckDialog();}
+void lx_agent_choose(void){vChoose();}
+void lx_agent_set_desktop(void){vDesktop=1;}
+int lx_agent_picker(HWND dialog,HWND edit,DWORD pid)
 {
-    HWND h=vHost();
-    return h && ((UINT_PTR)GetPropW(h,L"VeyndirOptions")&bit);
+    vDialog=dialog;vInput=edit;vPid=pid;
+    return vValid();
 }
-static void vAgentRun(int bit)
+int lx_agent_shortcut(int on)
 {
-    HANDLE mutex=CreateMutexW(NULL,FALSE,L"Local\\Veyndir.Session.06");
-    if(!mutex || GetLastError()==ERROR_ALREADY_EXISTS){
-        MessageBoxW(NULL,UI(77),L"Veyndir",MB_ICONINFORMATION);
-        if(mutex)CloseHandle(mutex);return;
+    if(on){
+        vShortcut=SetWindowsHookExW(WH_KEYBOARD_LL,vRemap,GetModuleHandleW(NULL),0);
+        return vShortcut!=NULL;
     }
-    WNDCLASSW cls={.lpfnWndProc=vProc,.hInstance=GetModuleHandleW(NULL),.lpszClassName=vAgentClass};
-    RegisterClassW(&cls);
-    vRestart=RegisterWindowMessageW(L"TaskbarCreated");
-    vAgent=CreateWindowW(vAgentClass,UI(79),WS_POPUP,0,0,0,0,NULL,NULL,cls.hInstance,NULL);
-    int tray=vAgent && vTray(NIM_ADD);
-    if(tray){
-        if(bit&1)vSet(1,1);
-        if(bit&2)vSet(2,1);
-    }
-    if(!tray || !vOptions){
-        if(vAgent)DestroyWindow(vAgent);
-        MessageBoxW(NULL,UI(80),L"Veyndir",MB_ICONWARNING);
-    }else{
-        if(vOptions!=bit)issue(UI(81));
-        MSG msg;
-        while(GetMessageW(&msg,NULL,0,0)>0) DispatchMessageW(&msg);
-    }
-    CloseHandle(mutex);
+    if(vShortcut)UnhookWindowsHookEx(vShortcut);
+    vShortcut=NULL;vDown=0;
+    return 1;
 }
-static void vToggle(int bit)
-{
-    int live=!!vEnabled(bit),saved=vLogin(0,0);
-    int on=!live && !(saved>=0 && (saved&bit));
-    if(on && MessageBoxW(win,bit==1?
-        UI(82):
-        UI(761),
-        UI(84),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES)return;
-    if(!vRemember(bit,on))return;
-    if(!on && !live)return;
-    HWND h=vHost();
-    DWORD_PTR ok=0;
-    if(h){
-        if(!SendMessageTimeoutW(h,V_SET,bit,on,SMTO_ABORTIFHUNG,1500,&ok) || !ok){
-            vRemember(bit,!on);
-            issue(UI(85));
-        }
-    }else if(on && !vLaunch(bit==1?L"--enable-e":L"--enable-dialog")){
-        vRemember(bit,0);
-        issue(UI(88));
-    }
-}
-static void vDesktopBounds(void)
-{
-    RECT r;
-    if(SystemParametersInfoW(SPI_GETWORKAREA,0,&r,0))
-        SetWindowPos(win,HWND_BOTTOM,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_FRAMECHANGED);
-}
-static void vToggleDesk(void)
-{
-    HWND h=FindWindowW(vDeskClass,NULL);
-    int saved=vLogin(0,0);
-    if(h || (saved>=0 && (saved&4))){if(vRemember(4,0) && h)PostMessageW(h,WM_CLOSE,0,0);return;}
-    if(MessageBoxW(win,UI(89),L"Veyndir",MB_YESNO|MB_ICONQUESTION)==IDYES && vRemember(4,1) && !vLaunch(L"--desktop")){
-        vRemember(4,0);
-        issue(UI(91));
-    }
-}
-static int vMode(void)
-{
-    if(!wcsstr(GetCommandLineW(),L"--"))return 0;
-    int argc=0;WCHAR **argv=CommandLineToArgvW(GetCommandLineW(),&argc);
-    int end=0;
-    if(argv && argc==2 && !wcsncmp(argv[1],L"--restore-",10) && argv[1][10]>='1' && argv[1][10]<='7' && !argv[1][11]){
-        int bits=argv[1][10]-'0';
-        if((bits&4) && !FindWindowW(vDeskClass,NULL))vLaunch(L"--desktop");
-        if((bits&3) && !vHost())vAgentRun(bits&3);
-        end=1;
-    }else if(argv && argc==2 && (!wcscmp(argv[1],L"--enable-e") || !wcscmp(argv[1],L"--enable-dialog"))){
-        int bit=!wcscmp(argv[1],L"--enable-e")?1:2;
-        int saved=vLogin(0,0);
-        if(saved>0 && (saved&bit))vAgentRun(bit);
-        end=1;
-    }else if(argv && argc==2 && (!wcscmp(argv[1],L"--session-win-e")||!wcscmp(argv[1],L"--session-dialog"))){
-        vAgentRun(!wcscmp(argv[1],L"--session-win-e")?1:2);end=1;
-    }else if(argv && argc==2 && !wcscmp(argv[1],L"--desktop")){
-        HWND previous=FindWindowW(vDeskClass,NULL);
-        if(previous){ShowWindow(previous,SW_RESTORE);SetForegroundWindow(previous);end=1;}
-        else vDesktop=1;
-    }else if(argv && argc==5 && !wcscmp(argv[1],L"--pick")){
-        vDialog=(HWND)(UINT_PTR)_wcstoui64(argv[2],NULL,10);
-        vInput=(HWND)(UINT_PTR)_wcstoui64(argv[3],NULL,10);
-        vPid=wcstoul(argv[4],NULL,10);
-        if(!vValid()){issue(UI(97));end=1;}
-    }
-    LocalFree(argv);return end;
-}
+#endif

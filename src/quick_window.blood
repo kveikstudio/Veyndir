@@ -1,0 +1,305 @@
+namespace veyndir
+
+// The quick path UI owns three windows. The C adapter keeps handles and
+// published results for the worker threads and the host message filter.
+extern service QuickUi {
+    fn window() -> u64 = "lx_q_window"
+    fn edit() -> u64 = "lx_q_edit"
+    fn list() -> u64 = "lx_q_list"
+    fn count() -> i32 = "lx_q_count"
+    fn targets(hwnd: u64, edit: u64, list: u64) = "lx_q_targets"
+    fn choose(row: i32) = "lx_q_choose"
+    fn go(tab: i32) = "lx_q_go"
+    fn close() = "lx_q_close"
+    fn update() = "lx_q_update"
+    fn run(source: i32) = "lx_q_run"
+    fn peek() = "lx_q_peek"
+    fn query() = "lx_q_query"
+    fn mini() -> u64 = "lx_q_mini"
+    fn edge() -> u32 = "lx_q_edge"
+    fn highlight() -> u32 = "lx_q_highlight"
+    fn line(index: i32) -> u64 = "lx_q_line"
+    fn pending(mut files: i32, mut folders: i32, @ptr mut summary: [u16]) -> i32 = "lx_q_pending"
+    fn item(data: u64, mut rect: WinRect, mut selected: i32, mut label: u64, mut full: u64) -> u64 = "lx_q_item"
+    fn text(window: u64, @ptr mut text: [u16], capacity: i32) -> i32 = "GetWindowTextW"
+    fn frame(dc: u64, rect: WinRect, brush: u64) -> i32 = "FrameRect"
+    fn brush(index: i32) -> u64 = "GetSysColorBrush"
+    fn moveControl(control: u64, x: i32, y: i32, width: i32, height: i32, redraw: i32) -> i32 = "MoveWindow"
+    fn invalidate(window: u64, rect: WinRect, erase: i32) -> i32 = "InvalidateRect"
+    fn timer(window: u64, id: u64, delay: u32, callback: u64) -> u64 = "SetTimer"
+    fn trim(@ptr mut text: [u16], @ptr separators: [u16]) -> i32 = "StrTrimW"
+}
+
+@export("lx_q_timer")
+pub fn quick_timer(window: u64, id: i32, active: i32) {
+    provide { QuickUi, Windows } {
+        let delay = quick_delay(id,active)
+        if delay > 0 { let _ = QuickUi.timer(window,id.to_u64(),delay.to_u32(),0) }
+        else { let _ = Windows.stop(window,id.to_u64()) }
+    }
+}
+
+@export("lx_q_read_term")
+pub fn quick_read_term(window: u64, edit: u64, mut query: [u16]) {
+    provide { QuickUi, Windows } {
+        if query.len() != 512 { return }
+        for timer in 1..4 { let _ = Windows.stop(window,timer) }
+        query[0] = 0
+        let _ = QuickUi.text(edit,mut query,512)
+        let _ = QuickUi.trim(mut query,[32u16,9,0])
+    }
+}
+
+@export("lx_q_refresh")
+pub fn quick_refresh(window: u64, preview: i32, dpi: i32) {
+    provide { QuickUi, Drawing } {
+        let r = WinRect {}
+        if Drawing.client(window,mut r) == 0 { return }
+        if preview != 0 {
+            r.left = r.right*58/100
+            r.top = paint_px(94,dpi)
+            r.bottom -= paint_px(45,dpi)
+        } else {
+            r.right = r.right*58/100
+            r.top = paint_px(58,dpi)
+            r.bottom = paint_px(94,dpi)
+        }
+        let _ = QuickUi.invalidate(window,r,0)
+    }
+}
+
+@export("lx_q_open")
+pub fn quick_open(owner: u64, cls: u64, callback: u64) {
+    provide { QuickUi, Popup, Windows, Dialog, Drawing } {
+        if QuickUi.window() != 0 { let _ = Dialog.select(QuickUi.edit()); return }
+        let module = Windows.module(0)
+        let desc = WindowClass { flags: 0x20000, proc: callback, instance: module,
+            cursor: Popup.cursor(0,32512), name: cls }
+        let _ = Popup.register(desc)
+        let r = WinRect {}
+        if Popup.bounds(owner,mut r) == 0 { return }
+        let style = PaintStyle {}
+        Drawing.style(mut style)
+        let dpi = style.dpi
+        let width = r.right-r.left-paint_px(30,dpi)
+        if width > paint_px(968,dpi) { width = paint_px(968,dpi) }
+        let height = r.bottom-r.top-paint_px(32,dpi)
+        if height < paint_px(314,dpi) { height = paint_px(314,dpi) }
+        if height > paint_px(536,dpi) { height = paint_px(536,dpi) }
+        let x = r.left+(r.right-r.left-width)/2
+        let gap = (r.bottom-r.top-height)/3
+        let y = if gap > 0 { r.top+gap } else { r.top }
+        let hwnd = Popup.create(0x02000080,cls,Windows.string(119),0x82000000,x,y,width,height,owner,0,module,0)
+        if hwnd == 0 { return }
+        let edit = window_control(hwnd,[69u16,68,73,84,0],0,0x80,paint_px(60,dpi),paint_px(24,dpi),
+            width-paint_px(99,dpi),paint_px(25,dpi),1,style.heavy,0)
+        let _ = Drawing.send(edit,0xc5,510,0)
+        let _ = Drawing.send(edit,0x1501,1,Windows.string(475))
+        let left = paint_px(12,dpi)
+        let top = paint_px(94,dpi)
+        let w = width*58/100-paint_px(23,dpi)
+        let h = height-paint_px(139,dpi)
+        let list = Windows.child(0,[76u16,73,83,84,66,79,88,0],0,0x50202011,left,top,w,h,hwnd,2,module,0)
+        if edit == 0 || list == 0 { let _ = Windows.destroy(hwnd); return }
+        QuickUi.targets(hwnd,edit,list)
+        let _ = Drawing.send(list,0x1a0,0,paint_px(55,dpi).to_u64())
+        let _ = QuickUi.moveControl(list,left,top,w,h,1)
+        QuickUi.query()
+        if Dialog.visible(owner) != 0 {
+            Windows.theme(hwnd)
+            let _ = Popup.show(hwnd,5)
+            let _ = Dialog.select(edit)
+        }
+    }
+}
+
+fn quick_selection(list: u64) -> i32 needs { Drawing } {
+    let selected = Drawing.send(list,list_get_selection,0,0)
+    if selected < 0 || selected > 2147483647 { -1 } else { selected.to_i32() }
+}
+
+@export("lx_q_event")
+pub fn quick_event(mut msg: WindowMessage) -> i32 {
+    provide { Dialog, Events, Drawing, QuickUi } {
+        let hwnd = QuickUi.window()
+        if hwnd == 0 { return 0 }
+        if (msg.code == 0x201 || msg.code == 0x204 || msg.code == 0x207) &&
+            msg.window != hwnd && Dialog.child(hwnd,msg.window) == 0 {
+            QuickUi.close()
+            return 0
+        }
+        if msg.code != 0x100 { return 0 }
+        let list = QuickUi.list()
+        let edit = QuickUi.edit()
+        let ctrl = if Events.keyState(17) < 0 { 1i32 } else { 0i32 }
+        let action = quick_key((msg.word & 0xffff).to_u32(),ctrl,quick_selection(list),QuickUi.count())
+        if action >= 0 { QuickUi.choose(action) }
+        else if action == -2 { QuickUi.close() }
+        else if action == -3 { QuickUi.go(0) }
+        else if action == -4 { QuickUi.go(1) }
+        else if action == -5 {
+            let _ = Dialog.select(edit)
+            let _ = Dialog.send(edit,0xb1,0,0xffffffffffffffff)
+        } else if action == -6 {
+            if Dialog.focus() == list {
+                let _ = Dialog.select(edit)
+                msg.window = edit
+            }
+            let _ = Events.translate(mut msg)
+            let _ = Events.dispatch(mut msg)
+        }
+        1
+    }
+}
+
+fn quick_label(dc: u64, rect: WinRect, font: u64, label: u64, color: u32) needs { Drawing } {
+    let saved = paint_font(dc,font,color)
+    if saved != 0 {
+        let r = rect.clone()
+        let _ = Drawing.raw(dc,label,-1,mut r,paint_line)
+        let _ = Drawing.restore(dc,saved)
+    }
+}
+
+fn quick_row(dc: u64, style: PaintStyle, top: i32, left: i32, right: i32,
+             folder: bool, label: u64) needs { Drawing } {
+    let dpi = style.dpi
+    let icon = WinRect { left: left+paint_px(13,dpi), top, right: left+paint_px(43,dpi), bottom: top+paint_px(31,dpi) }
+    let glyph = if folder { 0xe8b7u16 } else { 0xe8a5u16 }
+    paint_text(dc,icon,style.icon,[glyph,0],if folder { style.accent } else { style.muted },1)
+    let line = WinRect { left: left+paint_px(48,dpi), top, right: right-paint_px(18,dpi), bottom: icon.bottom }
+    quick_label(dc,line,style.face,label,style.ink)
+}
+
+fn quick_paint(hwnd: u64, dc: u64) needs { Drawing, Windows, QuickUi } {
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let dpi = style.dpi
+    let r = WinRect {}
+    if Drawing.client(hwnd,mut r) == 0 { return }
+    let w = r.right
+    let b = r.bottom
+    let x = w*58/100
+    let _ = Drawing.fill(dc,r,style.background)
+    let _ = QuickUi.frame(dc,r,QuickUi.brush(22))
+    let input = WinRect { left: paint_px(14,dpi), top: paint_px(13,dpi),
+        right: w-paint_px(14,dpi), bottom: paint_px(57,dpi) }
+    rounded_box(dc,input,style.panel,paint_px(13,dpi))
+    let lens = WinRect { left: paint_px(17,dpi), top: input.top, right: paint_px(58,dpi), bottom: input.bottom }
+    paint_text(dc,lens,style.icon,[0xe721u16,0],style.accent,1)
+    let note = [0u16;220]
+    let _ = QuickUi.text(hwnd,mut note,220)
+    let subtitle = WinRect { left: paint_px(24,dpi), top: paint_px(60,dpi), right: x-paint_px(8,dpi), bottom: paint_px(94,dpi) }
+    paint_text(dc,subtitle,QuickUi.mini(),note,style.muted,0)
+    let divider = WinRect { left: x, top: paint_px(72,dpi), right: x+1, bottom: b-paint_px(51,dpi) }
+    rounded_box(dc,divider,QuickUi.edge(),0)
+    let heading = WinRect { left: x+paint_px(20,dpi), top: subtitle.top, right: w-paint_px(12,dpi), bottom: subtitle.bottom }
+    quick_label(dc,heading,QuickUi.mini(),Windows.string(467),style.muted)
+    let none = QuickUi.count() == 0
+    if none {
+        let empty = WinRect { left: subtitle.left, top: subtitle.bottom, right: x-paint_px(12,dpi), bottom: paint_px(127,dpi) }
+        quick_label(dc,empty,style.face,Windows.string(468),style.muted)
+    }
+    let files = 0i32
+    let folders = 0i32
+    let summary = [0u16;160]
+    let status = QuickUi.pending(mut files,mut folders,mut summary)
+    let y = paint_px(96,dpi)
+    let info = WinRect { left: heading.left, top: y, right: w-paint_px(8,dpi), bottom: y+paint_px(31,dpi) }
+    if status != 0 {
+        let title = if none { 469i32 } else { status }
+        quick_label(dc,info,style.face,Windows.string(title),style.muted)
+    } else {
+        paint_text(dc,info,style.heavy,summary,style.ink,0)
+        y += paint_px(41,dpi)
+        let k = 0i32
+        while k < 10 && k < folders+files && y+paint_px(32,dpi) < b-paint_px(42,dpi) {
+            quick_row(dc,style,y,x,w,k < folders,QuickUi.line(k))
+            y += paint_px(32,dpi)
+            k += 1
+        }
+    }
+    let footer = WinRect { left: 1, top: b-paint_px(42,dpi), right: w-1, bottom: b-1 }
+    rounded_box(dc,footer,style.panel,0)
+    let help = WinRect { left: paint_px(21,dpi), top: b-paint_px(41,dpi), right: w-paint_px(14,dpi), bottom: b }
+    quick_label(dc,help,style.face,Windows.string(473),style.muted)
+}
+
+fn quick_draw_item(data: u64) needs { QuickUi, Drawing } {
+    let r = WinRect {}
+    let selected = 0i32
+    let label = 0u64
+    let full = 0u64
+    let dc = QuickUi.item(data,mut r,mut selected,mut label,mut full)
+    if dc == 0 { return }
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let dpi = style.dpi
+    let _ = Drawing.fill(dc,r,style.background)
+    if selected != 0 {
+        let inset = paint_px(2,dpi)
+        r.left += inset
+        r.right -= inset
+        r.top += paint_px(1,dpi)
+        r.bottom -= paint_px(1,dpi)
+        rounded_box(dc,r,QuickUi.highlight(),paint_px(13,dpi))
+    }
+    let icon = WinRect { left: paint_px(6,dpi), top: r.top, right: paint_px(41,dpi), bottom: r.bottom }
+    let color = if selected != 0 { style.accent } else { style.muted }
+    paint_text(dc,icon,style.icon,[0xe8b7u16,0],color,1)
+    let top = r.top
+    r.left = paint_px(46,dpi)
+    r.right -= paint_px(10,dpi)
+    r.top = top+paint_px(3,dpi)
+    r.bottom = top+paint_px(27,dpi)
+    quick_label(dc,r,style.heavy,label,if selected != 0 { style.accent } else { style.ink })
+    r.top = top+paint_px(26,dpi)
+    r.bottom = top+paint_px(50,dpi)
+    let saved = paint_font(dc,style.face,style.muted)
+    if saved != 0 {
+        let _ = Drawing.raw(dc,full,-1,mut r,0x4824)
+        let _ = Drawing.restore(dc,saved)
+    }
+}
+
+@export("lx_q_proc")
+pub fn quick_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { QuickUi, Windows, Drawing } {
+        if msg == 16 { QuickUi.close(); return 0 }
+        if msg == 20 { return 1 }
+        if msg == 0x318 { quick_paint(hwnd,w); return 0 }
+        if msg == 15 {
+            let paint = [0u64;9]
+            let dc = Drawing.begin(hwnd,mut paint)
+            if dc != 0 { quick_paint(hwnd,dc) }
+            let _ = Drawing.end(hwnd,paint)
+            return 0
+        }
+        if msg == 0x134 || msg == 0x133 {
+            let style = PaintStyle {}
+            Drawing.style(mut style)
+            if msg == 0x134 { return style.background.to_i64() }
+            let _ = Drawing.ink(w,style.ink)
+            let _ = Drawing.background(w,style.panel)
+            return style.bar.to_i64()
+        }
+        if msg == 0x2b { quick_draw_item(l); return 1 }
+        if msg == 0x111 {
+            let event = (w >> 16) & 65535
+            if l == QuickUi.edit() && event == 0x300 { QuickUi.query() }
+            if l == QuickUi.list() && event == 1 { QuickUi.choose(quick_selection(l)) }
+            if l == QuickUi.list() && event == 2 { QuickUi.go(0) }
+            return 0
+        }
+        if msg == 0x113 {
+            if w == 1 || w == 3 {
+                let _ = Windows.stop(hwnd,w)
+                QuickUi.run(if w == 1 { 1 } else { 2 })
+            }
+            if w == 2 { QuickUi.update() }
+            if w == 4 { let _ = Windows.stop(hwnd,4); QuickUi.peek() }
+            return 0
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}

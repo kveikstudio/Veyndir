@@ -2,22 +2,18 @@ namespace veyndir
 
 // Media Foundation timestamps are in 100 ns units. The worker takes
 // one atomic snapshot, consuming a pending seek under the same lock.
-@repr(C)
-struct VideoState {
-    position: i64 = 0
-    seek: i64 = -1
-    playing: i32 = 0
-    quit: i32 = 0
-}
-
 extern service Video {
-    fn state(ctx: u64, mut state: VideoState) = "lx_video_state"
+    fn init(reserved: u64, flags: u32) -> i32 = "CoInitializeEx"
+    fn uninit() = "CoUninitialize"
+    fn load(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn unload(module: u64) -> i32 = "FreeLibrary"
+    fn source(ctx: u64, @ptr path: [u16], platform: u64, rw: u64, mut duration: i64) -> i32 = "lx_video_source"
+    fn shutdown(ctx: u64) = "lx_video_shutdown"
+    fn convert(ctx: u64, mw: i32, mh: i32, mut w: i32, mut h: i32) -> u64 = "lx_video_convert"
+    fn free(addr: u64) = "free"
     fn seek(ctx: u64, target: i64) -> i32 = "lx_video_seek"
     fn read(ctx: u64, mut stamp: i64) -> i32 = "lx_video_read"
     fn drop(ctx: u64) = "lx_video_drop"
-    fn decode(ctx: u64) -> i32 = "lx_video_decode"
-    fn present(ctx: u64, stamp: i64, force: i32) -> i32 = "lx_video_present"
-    fn ended(ctx: u64) -> i32 = "lx_video_ended"
     fn wait(event: u64, milliseconds: u32) -> u32 = "WaitForSingleObject"
     fn clock() -> u64 = "GetTickCount64"
 }
@@ -30,15 +26,25 @@ fn video_delay(stamp: i64, origin: i64, elapsed: u64) -> u32 {
     (due-elapsed).to_u32()
 }
 
-fn video_player(ctx: u64, wake: u64) -> i32 needs { Video } {
+fn video_player(ctx: u64, wake: u64) -> i32 needs { Video, JobSystem, Drawing, std.Unsafe } {
+    let v = std.ffi.Ptr.from_raw<u64>(ctx).read()
+    let payload = std.ffi.MutPtr.from_raw<Movie>(v+32)
+    let hwnd = std.ffi.Ptr.from_raw<u64>(v).read()
     let target = 0i64
     let origin = -1i64
     let clock = 0u64
     let need = 1i32
     let skips = 0i32
-    let state = VideoState {}
     while true {
-        Video.state(ctx,mut state)
+        JobSystem.lock(v+24)
+        let state = payload.read()
+        if state.seek >= 0 {
+            let consumed = state
+            consumed.seek = -1
+            consumed.ended = 0
+            payload.write(consumed)
+        }
+        JobSystem.unlock(v+24)
         if state.quit != 0 { return 1 }
         if state.seek >= 0 {
             target = state.seek
@@ -60,7 +66,17 @@ fn video_player(ctx: u64, wake: u64) -> i32 needs { Video } {
         let result = Video.read(ctx,mut stamp)
         if result == 0 { return 0 }
         if result == 1 {
-            if Video.ended(ctx) == 0 { return 0 }
+            JobSystem.lock(v+24)
+            let final_frame = payload.read()
+            let ready = final_frame.data != 0 || final_frame.seek >= 0
+            if final_frame.seek < 0 {
+                final_frame.playing = 0
+                final_frame.ended = 1
+                payload.write(final_frame)
+                if final_frame.quit == 0 { let _ = Drawing.invalidate(hwnd,0,0) }
+            }
+            JobSystem.unlock(v+24)
+            if !ready { return 0 }
             need = 0
             continue
         }
@@ -74,23 +90,38 @@ fn video_player(ctx: u64, wake: u64) -> i32 needs { Video } {
             skips += 1
             if skips < 240 { Video.drop(ctx); continue }
         }
-        if Video.decode(ctx) == 0 { return 0 }
+        let width = 0i32
+        let height = 0i32
+        let data = Video.convert(ctx,0,0,mut width,mut height)
+        if data == 0 { return 0 }
         if state.playing != 0 && need == 0 && stamp > origin {
             let delay = video_delay(stamp,origin,Video.clock()-clock)
             if delay != 0 { let _ = Video.wait(wake,delay) }
         }
-        if Video.present(ctx,if stamp > 0 { stamp } else { 0 },need) != 0 {
+        JobSystem.lock(v+24)
+        let current = payload.read()
+        let publish = current.quit == 0 && current.seek < 0 && (need != 0 || current.playing != 0)
+        if publish {
+            if current.data != 0 { Video.free(current.data) }
+            current.data = data
+            current.width = width
+            current.height = height
+            current.position = if stamp > 0 { stamp } else { 0 }
+            payload.write(current)
+            let _ = Drawing.invalidate(hwnd,0,0)
             need = 0
             skips = 0
             target = 0
         }
+        JobSystem.unlock(v+24)
+        if !publish { Video.free(data) }
     }
     0
 }
 
 @export("lx_video_play")
 pub fn play_video(ctx: u64, wake: u64) -> i32 {
-    provide { Video } { video_player(ctx,wake) }
+    provide { Video, JobSystem, Drawing, std.Unsafe } { video_player(ctx,wake) }
 }
 
 fn video_target(duration: i64, position: i64, delta: i32, fraction: i32) -> i64 {
@@ -106,6 +137,10 @@ fn video_target(duration: i64, position: i64, delta: i32, fraction: i32) -> i64 
 
 @export("lx_video_control")
 pub fn video_control(duration: i64, position: i64, ended: i32, delta: i32, fraction: i32, mut seek: i64, mut playing: i32) {
+    movie_adjust(duration,position,ended,delta,fraction,mut seek,mut playing)
+}
+
+fn movie_adjust(duration: i64, position: i64, ended: i32, delta: i32, fraction: i32, mut seek: i64, mut playing: i32) {
     if delta != 0 || fraction >= 0 {
         let target = video_target(duration,position,delta,fraction)
         if target >= 0 { seek = target }

@@ -1,9 +1,81 @@
 namespace veyndir
 
-extern service OfficeZip {
-    fn next(ctx: u64, mut index: i32, mut length: i64) -> i32 = "lx_office_next"
-    fn reserve(ctx: u64, index: i32, capacity: u32) -> i32 = "lx_office_alloc"
-    fn chunk(ctx: u64, bytes: u32) -> i32 = "lx_office_chunk"
+extern service OfficeIO {
+    fn load(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn symbol(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    fn unload(module: u64) -> i32 = "FreeLibrary"
+    fn stream(@ptr data: [u8], n: u32) -> u64 = "SHCreateMemStream"
+    fn storage(@ptr path: [u16], mode: u32, format: u32, attr: u32, opt: u64, sec: u64, @ptr iid: [u32], mut sets: u64) -> i32 = "StgOpenStorageEx"
+    fn dup(@ptr value: [u16]) -> u64 = "_wcsdup"
+    fn release(handle: u64) = "lx_of_release"
+    fn props(sets: u64) -> u64 = "lx_of_props"
+    fn property(props: u64, id: u32, mut value: [u16]) = "lx_of_property"
+    fn ui(id: i32, mut value: [u16]) = "lx_of_ui"
+    fn zip(@ptr path: [u16]) -> u64 = "lx_of_zip"
+    fn next(zip: u64, mut name: [u16], mut length: i64) -> i32 = "lx_of_next"
+    fn data(zip: u64, mut bytes: [u8]) -> i64 = "lx_of_data"
+    fn close(zip: u64) = "lx_of_close"
+    fn reader(factory: u64) -> u64 = "lx_of_reader"
+    fn config(r: u64, key: u32, value: i32) -> i32 = "lx_of_set"
+    fn input(r: u64, stream: u64) -> i32 = "lx_of_input"
+    fn read(r: u64) -> i32 = "lx_of_read"
+    fn empty(r: u64) -> i32 = "lx_of_empty"
+    fn attr(r: u64, which: i32) -> i32 = "lx_of_attr"
+    fn get(r: u64, key: i32, mut buf: [u16]) -> u32 = "lx_of_get"
+}
+
+struct OfficePage {
+    number: i32
+    bytes: Vec<u8>
+    used: u64
+    id: Vec<u16> = []
+}
+
+struct OfficeDoc {
+    kind: i32
+    factory: u64
+    pages: Vec<OfficePage> = []
+    ids: Vec<Vec<u16>> = []
+    names: Vec<Vec<u16>> = []
+    sink: OfficeOutput = OfficeOutput {}
+    out: Vec<u16> = []
+    strings: Vec<u16> = []
+    offsets: Vec<u32> = []
+    nodes: u32 = 0
+}
+
+fn of_ui(code: i32) -> Vec<u16> needs { OfficeIO } {
+    let v = [0u16;512]
+    OfficeIO.ui(code,mut v)
+    let out = Vec.new<u16>()
+    for i in 0..path_length(v) { out.push(v[i]) }
+    out
+}
+
+// Reading the summary property set never activates an Office application.
+fn office_legacy(path: [u16]) -> u64 needs { OfficeIO } {
+    let sets = 0u64
+    let iid = [0x13au32,0,0xc0,0x46000000]
+    if OfficeIO.storage(path,32,0,0,0,0,iid,mut sets) < 0 || sets == 0 { return 0 }
+    let props = OfficeIO.props(sets)
+    OfficeIO.release(sets)
+    if props == 0 { return 0 }
+    defer OfficeIO.release(props)
+    let out = [0u16;8192]
+    let used = 0u64
+    for i in 0u32..5 {
+        let temp = [0u16;1024]
+        OfficeIO.property(props,2+i,mut temp)
+        let n = path_length(temp)
+        if n == 0 { continue }
+        let _ = office_append(mut out,mut used,of_ui(315+i.to_i32()))
+        let _ = office_append(mut out,mut used,[32u16,32,32,32])
+        let _ = office_append(mut out,mut used,temp[..n])
+        let _ = office_append(mut out,mut used,[13u16,10])
+    }
+    if used == 0 { return 0 }
+    let _ = office_append(mut out,mut used,of_ui(322))
+    OfficeIO.dup(out)
 }
 
 fn office_capacity(length: i64, left: u32) -> u32 {
@@ -13,47 +85,226 @@ fn office_capacity(length: i64, left: u32) -> u32 {
     length.to_u32()
 }
 
-// Charge the allocation, including unused space after short reads. Metadata
-// may follow all 128 pages. It must still be read to recover page order.
-fn office_members(ctx: u64, kind: i32, mut partial: i32) -> i32 needs { OfficeZip } {
-    let budget = 16777216u32
-    let entries = 0i32
-    let pages = 0i32
-    while entries < 4096 && budget > 0 {
-        let index = 0i32
+// Metadata can follow page 128. Keep reading the directory after that point,
+// but charge each allocation to the budget even if the entry was truncated.
+fn office_load(mut doc: OfficeDoc, path: [u16]) needs { OfficeIO } {
+    let zip = OfficeIO.zip(path)
+    if zip == 0 { return }
+    defer OfficeIO.close(zip)
+    let remaining = 16777216u32
+    let pages = 0u64
+    let seen = [false;4]
+    let name = [0u16;512]
+    for i in 0..4096 {
         let length = 0i64
-        let status = OfficeZip.next(ctx,mut index,mut length)
-        if status <= 0 {
-            if status < 0 { partial = 1 }
+        let status = OfficeIO.next(zip,mut name,mut length)
+        if status == 0 { return }
+        if status < 0 { break }
+        let number = office_part(doc.kind,name[..path_length(name)],0)
+        if number == 0 || length <= 0 { continue }
+        if number < 0 {
+            let slot = (-number).to_u64()
+            if seen[slot] { continue }
+            seen[slot] = true
+        } else {
+            if pages >= 128 { doc.sink.partial = 1; continue }
+            pages += 1
+        }
+        let size = office_capacity(length,remaining)
+        remaining -= size
+        let bytes = Vec.filled<u8>(size.to_u64(),0)
+        let used = 0u64
+        while used < bytes.len() {
+            let got = OfficeIO.data(zip,mut bytes[used..])
+            if got <= 0 || got.to_u64() > bytes.len()-used { break }
+            used += got.to_u64()
+        }
+        if used.to_i64() != length { doc.sink.partial = 1 }
+
+        doc.pages.push(OfficePage { number, bytes, used })
+        if remaining == 0 { break }
+        if doc.kind == 1 { return }
+    }
+    doc.sink.partial = 1
+}
+
+fn of_attr(r: u64, attr: [u8], relation: bool, cap: u64) -> Vec<u16> needs { OfficeIO } {
+    let out = Vec.new<u16>()
+    if OfficeIO.attr(r,0) != 0 { return out }
+    let buf = [0u16;256]
+    while true {
+        let n = OfficeIO.get(r,0,mut buf).to_u64()
+        if n <= buf.len() && xml_name(buf[..n],attr) && (!relation || OfficeIO.get(r,1,mut buf) != 0) {
+            let len = OfficeIO.get(r,2,mut buf).to_u64()
+            let take = if len >= cap { cap-1 } else { len }
+            for i in 0..take { out.push(buf[i]) }
             break
         }
-        entries += 1
-        if index == 0 || length <= 0 { continue }
-        if index > 0 && pages >= 128 { partial = 1; continue }
-        let bytes = office_capacity(length,budget)
-        let allocated = OfficeZip.reserve(ctx,index,bytes)
-        if allocated < 0 { partial = 1; break }
-        if allocated == 0 { continue }
-        budget -= bytes
-        let used = 0u32
-        while used < bytes {
-            let got = OfficeZip.chunk(ctx,bytes-used)
-            if got <= 0 || got.to_u32() > bytes-used { break }
-            used += got.to_u32()
-        }
-        if used.to_i64() != length { partial = 1 }
-        if index > 0 { pages += 1 }
-        if kind == 1 { break }
+        if OfficeIO.attr(r,1) != 0 { break }
     }
-    if budget == 0 || entries == 4096 { partial = 1 }
-    if pages > 0 { 1 } else { 0 }
+    let _ = OfficeIO.attr(r,2)
+    out
 }
 
-@export("lx_office_unpack")
-pub fn office_unpack(ctx: u64, kind: i32, mut partial: i32) -> i32 {
-    provide { OfficeZip } { office_members(ctx,kind,mut partial) }
+fn of_map(mut d: OfficeDoc, r: u64, local: [u16], rels: bool) needs { OfficeIO } {
+    if rels {
+        if !xml_name(local,b"Relationship") { return }
+        let name = of_attr(r,b"Target",false,256)
+        let n = office_part(d.kind,name,1)
+        if n <= 0 || ar_eq_ascii(of_attr(r,b"TargetMode",false,48),b"external") { return }
+        for i in 0..d.pages.len() {
+            if d.pages[i].number == n { d.pages[i].id = of_attr(r,b"Id",false,80) }
+        }
+    } else if d.ids.len() < 128 && ((d.kind == 2 && xml_name(local,b"sheet")) || (d.kind == 3 && xml_name(local,b"sldId"))) {
+        d.ids.push(of_attr(r,b"id",true,80))
+        d.names.push(of_attr(r,b"name",false,90))
+    }
 }
 
+fn of_consume(mut d: OfficeDoc, index: u64) needs { OfficeIO } {
+    let n = d.pages[index].used
+    d.pages[index].used = 0
+    if n == 0 || d.sink.clipped != 0 || d.nodes >= 350000 { return }
+    let stream = OfficeIO.stream(d.pages[index].bytes,n.to_u32())
+    d.pages[index].bytes = []
+    if stream == 0 { return }
+    defer OfficeIO.release(stream)
+    let r = OfficeIO.reader(d.factory)
+    if r == 0 { return }
+    defer OfficeIO.release(r)
+    // Set DtdProcessing_Prohibit and MaxElementDepth before attaching bytes.
+    if OfficeIO.config(r,4,0) < 0 || OfficeIO.config(r,6,96) < 0 || OfficeIO.input(r,stream) < 0 { return }
+    let part = d.pages[index].number
+    let shared = if part == -1 { 1i32 } else { 0i32 }
+    let state = OfficeState {}
+    let formula = [0u16;256]
+    let cell = 0i32
+    let text = Vec.filled<u16>(if shared == 1 { d.strings.len() } else { 65536u64 },0)
+    while d.sink.clipped == 0 {
+        d.nodes += 1
+        if d.nodes > 350000 { d.sink.partial = 1; break }
+        let node = OfficeIO.read(r)
+        if node < 0 { d.sink.partial = 1; break }
+        if node == 0 { break }
+        let op = 0i32
+        let len = 0u64
+        if node == 1 || node == 15 {
+            let local = [0u16;64]
+            let size = OfficeIO.get(r,0,mut local).to_u64()
+            if size > local.len() { continue }
+            if part == -2 || part == -3 {
+                if node == 1 { of_map(mut d,r,local[..size],part == -3) }
+                continue
+            }
+            let opening = if node == 1 { 1i32 } else { 0i32 }
+            let empty = if node == 1 { OfficeIO.empty(r) } else { 0i32 }
+            op = office_tag(mut state,d.kind,shared,local[..size],opening,empty)
+            if op == 0 { continue }
+            if op == 4 {
+                let t = of_attr(r,b"t",false,24)
+                cell = if t.len() == 1 { t[0].to_i32() } else { 0 }
+                let addr = of_attr(r,b"r",false,24)
+                len = addr.len()
+                for j in 0..len { text[j] = addr[j] }
+            }
+        } else if (node == 3 || node == 4 || node == 13) && (state.text != 0 || state.value != 0 || state.formula != 0) {
+            len = OfficeIO.get(r,2,mut text).to_u64()
+            if len == 0 { continue }
+            if len > text.len() { len = text.len(); d.sink.partial = 1 }
+            op = office_text(mut state,d.kind,shared,cell,text[..len],d.sink.count)
+            if op == -6 || op == -7 {
+                let label = of_ui(if op == -6 { 360 } else { 361 })
+                len = label.len()
+                for j in 0..len { text[j] = label[j] }
+            }
+        } else { continue }
+        if office_emit(mut d.sink,op,text[..len],mut d.out[..65536],mut d.strings,mut d.offsets,mut formula) == 0 { break }
+    }
+}
+
+fn of_equal(a: [u16], b: [u16]) -> bool {
+    if a.len() == 0 || a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+fn of_order(mut d: OfficeDoc) needs { OfficeIO } {
+    if d.pages.len() == 0 { return }
+    if d.kind == 1 { of_consume(mut d,0); return }
+    for step in 0u64..3 {
+        let k = if step == 0 { -2i32 } else if step == 1 { -3i32 } else { -1i32 }
+        for j in 0..d.pages.len() {
+            if d.pages[j].number != k { continue }
+            if k == -1 {
+                let bytes = d.pages[j].used.to_u32()
+                d.strings = Vec.filled<u16>(office_limit(bytes,524288).to_u64(),0)
+                d.offsets = Vec.filled<u32>(office_limit(bytes,16384).to_u64(),0)
+            }
+            of_consume(mut d,j)
+        }
+    }
+    let label = of_ui(if d.kind == 2 { 364 } else { 365 })
+    for i in 0u64..128 {
+        if d.sink.clipped != 0 || d.nodes >= 350000 { break }
+        let chosen = d.pages.len()
+        let matched = false
+        for j in 0..d.pages.len() {
+            if d.pages[j].used == 0 { continue }
+            if i < d.ids.len() && of_equal(d.pages[j].id,d.ids[i]) {
+                chosen = j
+                matched = true
+                break
+            }
+            if chosen == d.pages.len() || d.pages[j].number < d.pages[chosen].number { chosen = j }
+        }
+        if chosen == d.pages.len() { break }
+        if i > 0 { office_put(mut d.sink,mut d.out[..65536],[13u16,10]) }
+        office_put(mut d.sink,mut d.out[..65536],label)
+        let digits = [32u16,32,32,32]
+        let n = i+1
+        let first = 4u64
+        while n > 0 {
+            first -= 1
+            digits[first] = 48u16+(n%10).to_u16()
+            n /= 10
+        }
+        office_put(mut d.sink,mut d.out[..65536],digits[first-1..])
+        if matched && !d.names[i].is_empty() {
+            office_put(mut d.sink,mut d.out[..65536],[32u16,32,32,32,183,32,32,32,32])
+            office_put(mut d.sink,mut d.out[..65536],d.names[i])
+        }
+        office_put(mut d.sink,mut d.out[..65536],[13u16,10,13,10])
+        of_consume(mut d,chosen)
+    }
+}
+
+@export("lx_office_preview")
+pub fn office_preview(path: [u16]) -> u64 {
+    if path.len() < 2 || path_length(path) != path.len()-1 { return 0 }
+    let kind = office_format(path[..path.len()-1])
+    if kind == 0 { return 0 }
+    provide { OfficeIO } {
+        if kind == 4 { return office_legacy(path) }
+        let xml = OfficeIO.load([120u16,109,108,108,105,116,101,46,100,108,108,0],0,0x800)
+        if xml == 0 { return 0 }
+        let factory = OfficeIO.symbol(xml,b"CreateXmlReader\0")
+        let result = 0u64
+        if factory != 0 {
+            let d = OfficeDoc { kind, factory }
+            office_load(mut d,path)
+            d.out = Vec.filled<u16>(65616,0)
+            of_order(mut d)
+            if d.sink.used > 0 {
+                if d.sink.clipped != 0 || d.sink.partial != 0 {
+                    let _ = office_append(mut d.out,mut d.sink.used,of_ui(367))
+                }
+                result = OfficeIO.dup(d.out)
+            }
+        }
+        let _ = OfficeIO.unload(xml)
+        result
+    }
+}
 test "office member size checked before narrowing, charged against remaining budget" {
     assert office_capacity(-1,32) == 0
     assert office_capacity(0,32) == 0
@@ -61,4 +312,10 @@ test "office member size checked before narrowing, charged against remaining bud
     assert office_capacity(4294967297,16777216) == 6291456
     assert office_capacity(6291457,16) == 16
     assert office_capacity(1,0) == 0
+}
+
+test "office relationship IDs must be nonempty and case sensitive" {
+    assert of_equal([65u16,49],[65u16,49])
+    assert !of_equal([65u16],[97u16])
+    assert !of_equal([65u16],[65u16,49])
 }

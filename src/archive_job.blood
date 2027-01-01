@@ -1,0 +1,169 @@
+namespace veyndir
+
+// Windows x64, checked against LxArchiveJob in archive.h. Only copy the
+// small control record; path buffers, password and IO buffer stay in place.
+@derive(Copy)
+@repr(C)
+struct ArchiveJobState {
+    names: u64
+    selection: u64
+    count: i32
+    skipped: i32
+    ok: i32
+    ask_key: i32
+    invalid_key: i32
+    external: i32
+}
+
+const archive_state_at: u64 = 196608
+const archive_owner_at: u64 = 197672
+const archive_output_at: u64 = 65536
+
+extern service ArchiveJobs {
+    fn allocate(count: u64, size: u64) -> u64 = "calloc"
+    fn duplicate(path: u64) -> u64 = "_wcsdup"
+    fn copy(target: u64,@ptr path: [u16],limit: i32) -> u64 = "lstrcpynW"
+    fn component(name: u64) -> i32 = "lx_ar_component"
+    fn pack(job: u64) -> i32 = "lx_ar_job_pack"
+    fn unpack(job: u64) -> i32 = "lx_ar_job_unpack"
+    fn erase(job: u64) = "lx_ar_job_erase"
+    fn dispose(job: u64) = "lx_ar_job_discard"
+    fn password(job: u64) -> i32 = "lx_ar_job_password"
+    fn external(path: u64) -> i32 = "lx_ar_job_external"
+    fn done(leaf: u64) = "lx_ar_job_status"
+    fn parent(path: u64) -> i32 = "PathRemoveFileSpecW"
+    fn same(path: u64,other: u64) -> i32 = "lstrcmpiW"
+    fn post(hwnd: u64,msg: u32,w: u64,l: u64) -> i32 = "PostMessageW"
+}
+
+// List view indices remain meaningful only while the UI owns the request.
+// Snapshot each selected filename before starting the background thread.
+fn archive_snapshot(job: u64, list: u64, rows: [u64], expected: i32) -> bool needs { ArchiveJobs, Drawing, std.Unsafe } {
+    let state = std.ffi.MutPtr.from_raw<ArchiveJobState>(job+archive_state_at)
+    let record = state.read()
+    record.names = ArchiveJobs.allocate(expected.to_u64(),8)
+    if record.names == 0 { return false }
+    let previous = 0xffffffffffffffffu64
+    while record.count < expected {
+        let index = Drawing.send(list,0x100c,previous,2)
+        if index < 0 || index.to_u64() >= rows.len() { break }
+        previous = index.to_u64()
+        if rows[previous] == 0 { break }
+        let name = rows[previous]+28
+        if ArchiveJobs.component(name) == 0 { break }
+        let copy = ArchiveJobs.duplicate(name)
+        if copy == 0 { break }
+        std.ffi.MutPtr.from_raw<u64>(record.names+8*record.count.to_u64()).write(copy)
+        record.count += 1
+    }
+    state.write(record)
+    record.count == expected
+}
+
+fn archive_launch(job: u64, owner: u64, entry: u64, mut running: i32) needs { ArchiveJobs, JobSystem, Ui, std.Unsafe } {
+    if running != 0 {
+        ArchiveJobs.dispose(job)
+        Ui.alertUser(595)
+        return
+    }
+    std.ffi.MutPtr.from_raw<u64>(job+archive_owner_at).write(owner)
+    let packing = std.ffi.Ptr.from_raw<ArchiveJobState>(job+archive_state_at).read().count != 0
+    let thread = JobSystem.create(0,0,entry,job,0,0)
+    if thread == 0 {
+        ArchiveJobs.dispose(job)
+        Ui.alertUser(598)
+        return
+    }
+    running = 1
+    let _ = JobSystem.close(thread)
+    Ui.setStatus(if packing { 596 } else { 597 })
+}
+
+@export("lx_archive_start")
+pub fn archive_job_start(job: u64,owner: u64,entry: u64,mut running: i32) {
+    provide { ArchiveJobs, JobSystem, Ui, std.Unsafe } {
+        archive_launch(job,owner,entry,mut running)
+    }
+}
+
+@export("lx_archive_request")
+pub fn archive_job_request(path: [u16], list: u64, rows: [u64], size: u64, owner: u64, entry: u64, mut running: i32) {
+    provide { ArchiveJobs, JobSystem, Drawing, Ui, std.Unsafe } {
+        if path.len() < 2 || path.len() > 32768 || path[path.len()-1] != 0 { return }
+        let count = 0i32
+        if list == 0 {
+            let available = archive_available(path)
+            if available < 0 { Ui.alertUser(489) }
+            if available <= 0 { return }
+        } else {
+            count = Drawing.send(list,0x1032,0,0).to_i32()
+            if count <= 0 { Ui.alertUser(257); return }
+            if count.to_u64() > rows.len() { Ui.alertUser(599); return }
+        }
+        let job = ArchiveJobs.allocate(1,size)
+        if job == 0 { Ui.alertUser(598); return }
+        let _ = ArchiveJobs.copy(job,path,32768)
+        if count > 0 && !archive_snapshot(job,list,rows,count) {
+            ArchiveJobs.dispose(job)
+            Ui.alertUser(599)
+            return
+        }
+        archive_launch(job,owner,entry,mut running)
+    }
+}
+
+// Once posted, the UI thread owns the job again. Do not retain its password
+// during message delivery or during a subsequent retry prompt.
+@export("lx_archive_worker")
+pub fn archive_job_worker(job: u64) -> u32 {
+    provide { ArchiveJobs, std.Unsafe } {
+        let state = std.ffi.MutPtr.from_raw<ArchiveJobState>(job+archive_state_at)
+        let owner = std.ffi.Ptr.from_raw<u64>(job+archive_owner_at).read()
+        let ok = if state.read().count != 0 { ArchiveJobs.pack(job) } else { ArchiveJobs.unpack(job) }
+        ArchiveJobs.erase(job)
+        let updated = state.read()
+        updated.ok = ok
+        state.write(updated)
+        if ArchiveJobs.post(owner,0x8049,0,job) == 0 { ArchiveJobs.dispose(job) }
+    }
+    0
+}
+
+@export("lx_archive_finish")
+pub fn archive_job_finish(job: u64, owner: u64, status: u64, cwd: u64, entry: u64, mut running: i32) {
+    provide { ArchiveJobs, JobSystem, ArchiveUI, Windows, Ui, std.Unsafe } {
+        let state = std.ffi.MutPtr.from_raw<ArchiveJobState>(job+archive_state_at)
+        let result = state.read()
+        let output = job+archive_output_at
+        let made = std.ffi.Ptr.from_raw<u16>(output).read() != 0
+        if result.ask_key != 0 || result.invalid_key != 0 {
+            let _ = ArchiveUI.text(status,[0u16])
+            let retry = result.invalid_key == 0 || ArchiveUI.ask(owner,Windows.string(692),Windows.string(690),0x35) == 4
+            let proceed = retry && ArchiveJobs.password(job) != 0
+            running = 0
+            result.ask_key = 0
+            result.invalid_key = 0
+            state.write(result)
+            if proceed { archive_launch(job,owner,entry,mut running) }
+            else { ArchiveJobs.dispose(job) }
+            return
+        }
+        if result.external != 0 {
+            let _ = ArchiveUI.text(status,[0u16])
+            if made { Ui.alertUser(591) }
+            let _ = ArchiveJobs.external(job)
+        } else {
+            running = 0
+            if result.ok == 0 { Ui.alertUser(if made { 591 } else { 592 }) }
+            else {
+                if result.skipped != 0 { Ui.alertUser(593) }
+                ArchiveJobs.done(ArchiveUI.leaf(output))
+            }
+        }
+        if made && ArchiveJobs.parent(output) != 0 && ArchiveJobs.same(cwd,output) == 0 {
+            let _ = ArchiveJobs.post(owner,0x8001,4,0)
+        }
+        if result.external != 0 { running = 0 }
+        ArchiveJobs.dispose(job)
+    }
+}

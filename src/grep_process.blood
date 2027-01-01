@@ -1,0 +1,159 @@
+namespace veyndir
+
+// Windows x64 SECURITY_ATTRIBUTES, STARTUPINFOEXW and PROCESS_INFORMATION.
+// The child inherits just NUL and the write end of its private output pipe.
+@repr(C)
+struct GrepSecurity {
+    length: u32 = 24
+    pad: u32 = 0
+    descriptor: u64 = 0
+    inherit: i32 = 1
+    tail: u32 = 0
+}
+
+@repr(C)
+struct GrepStartup {
+    size: u32 = 112
+    pad: u32 = 0
+    reserved: u64 = 0
+    desktop: u64 = 0
+    title: u64 = 0
+    xy: u64 = 0
+    dimensions: u64 = 0
+    chars: u64 = 0
+    fill: u32 = 0
+    flags: u32 = 256
+    show: u64 = 0
+    reserved2: u64 = 0
+    input: u64 = 0
+    output: u64 = 0
+    error: u64 = 0
+    attributes: u64 = 0
+}
+
+@repr(C)
+struct GrepProcess {
+    process: u64 = 0
+    thread: u64 = 0
+    pid: u32 = 0
+    tid: u32 = 0
+}
+
+extern service GrepProcessIO {
+    fn pipe(mut rd: u64, mut wr: u64, security: GrepSecurity, size: u32) -> i32 = "CreatePipe"
+    fn flags(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
+    fn nul(@ptr path: [u16], access: u32, share: u32, security: GrepSecurity, creation: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn init(list: u64, count: u32, flags: u32, mut length: u64) -> i32 = "InitializeProcThreadAttributeList"
+    fn handles(list: u64, flags: u32, key: u64, values: u64, bytes: u64, old: u64, count: u64) -> i32 = "UpdateProcThreadAttribute"
+    fn clear(list: u64) = "DeleteProcThreadAttributeList"
+    fn alloc(size: u64) -> u64 = "malloc"
+    fn free(addr: u64) = "free"
+    fn start(@ptr exe: [u16], @ptr mut command: [u16], proc: u64, thread: u64, inherit: i32, flags: u32,
+             env: u64, cwd: u64, startup: GrepStartup, mut result: GrepProcess) -> i32 = "CreateProcessW"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn peek(handle: u64, buffer: u64, capacity: u32, read: u64, mut available: u32, left: u64) -> i32 = "PeekNamedPipe"
+    fn read(handle: u64, @ptr mut buffer: [u8], capacity: u32, mut read: u32, asyncPtr: u64) -> i32 = "ReadFile"
+    fn wait(process: u64, delay: u32) -> u32 = "WaitForSingleObject"
+    fn stop(process: u64, code: u32) -> i32 = "TerminateProcess"
+    fn exitCode(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    fn utf16(page: u32, flags: u32, @ptr input: [u8], n: i32, @ptr mut out: [u16], size: i32) -> i32 = "MultiByteToWideChar"
+}
+
+fn grep_spawn(exe: [u16], mut command: [u16], wr: u64, sink: u64) -> u64 needs { std.Unsafe, GrepProcessIO } {
+    let length = 0u64
+    let _ = GrepProcessIO.init(0,1,0,mut length)
+    if length == 0 || length > 65536 { return 0 }
+    // The attribute list retains the two HANDLEs by address through CreateProcess.
+    let block = GrepProcessIO.alloc(length+16)
+    if block == 0 { return 0 }
+    let list = block+16
+    let process = 0u64
+    if GrepProcessIO.init(list,1,0,mut length) != 0 {
+        let handles = std.ffi.MutPtr.from_raw<u64>(block)
+        handles.write(sink)
+        handles.write_at(1,wr)
+        if GrepProcessIO.handles(list,0,0x20002,block,16,0,0) != 0 {
+            let startup = GrepStartup { input: sink, output: wr, error: sink, attributes: list }
+            let child = GrepProcess {}
+            if GrepProcessIO.start(exe,mut command,0,0,1,0x08084000,0,0,startup,mut child) != 0 {
+                let _ = GrepProcessIO.close(child.thread)
+                process = child.process
+            }
+        }
+        GrepProcessIO.clear(list)
+    }
+    GrepProcessIO.free(block)
+    process
+}
+
+fn grep_emit(ctx: u64, input: [u8]) needs { GrepProcessIO, GrepIO } {
+    if input.len() == 0 || input.len() > 36000 { return }
+    let row = [0u16;36001]
+    let n = GrepProcessIO.utf16(65001,0,input,input.len().to_i32(),mut row,36000)
+    if n > 0 && grep_line(mut row[..n.to_u64()]) != 0 {
+        GrepIO.publish(ctx,row[..n.to_u64()+1])
+    }
+}
+
+// Decode only complete records so a multibyte character may cross a pipe read.
+fn grep_receive(ctx: u64, process: u64, rd: u64) needs { GrepProcessIO, GrepIO } {
+    let line = [0u8;36000]
+    let chunk = [0u8;4096]
+    let used = 0u64
+    while GrepIO.done(ctx) == 0 {
+        let avail = 0u32
+        if GrepProcessIO.peek(rd,0,0,0,mut avail,0) == 0 { break }
+        if avail == 0 {
+            let _ = GrepProcessIO.wait(process,10)
+            continue
+        }
+        let count = 0u32
+        if GrepProcessIO.read(rd,mut chunk,4096,mut count,0) == 0 || count == 0 { break }
+        for i in 0..count.to_u64() {
+            if chunk[i] == 10 {
+                if used <= line.len() { grep_emit(ctx,line[..used]) }
+                else { GrepIO.skip(ctx) }
+                used = 0
+                if GrepIO.done(ctx) != 0 { break }
+            } else if used < line.len() {
+                line[used] = chunk[i]
+                used += 1
+            } else { used = line.len()+1 }
+        }
+    }
+    if GrepIO.done(ctx) != 0 { let _ = GrepProcessIO.stop(process,1) }
+    else if used <= line.len() { grep_emit(ctx,line[..used]) }
+    else { GrepIO.skip(ctx) }
+    let _ = GrepProcessIO.close(rd)
+    while GrepProcessIO.wait(process,40) == 258 {
+        if GrepIO.done(ctx) != 0 { let _ = GrepProcessIO.stop(process,1) }
+    }
+    let code = 2u32
+    if GrepProcessIO.exitCode(process,mut code) == 0 || code > 1 { GrepIO.error(ctx) }
+    let _ = GrepProcessIO.close(process)
+}
+
+fn grep_batch(ctx: u64, exe: [u16], mut command: [u16]) needs { std.Unsafe, GrepProcessIO, GrepIO } {
+    if GrepIO.done(ctx) != 0 { return }
+    let security = GrepSecurity {}
+    let rd = 0u64
+    let wr = 0u64
+    let process = 0u64
+    if GrepProcessIO.pipe(mut rd,mut wr,security,0) != 0 {
+        if GrepProcessIO.flags(rd,1,0) != 0 {
+            let sink = GrepProcessIO.nul([78u16,85,76,0],0xc0000000,3,security,3,0,0)
+            if sink != invalid_find {
+                process = grep_spawn(exe,mut command,wr,sink)
+                let _ = GrepProcessIO.close(sink)
+            }
+        }
+        let _ = GrepProcessIO.close(wr)
+        if process != 0 {
+            grep_receive(ctx,process,rd)
+            return
+        }
+        let _ = GrepProcessIO.close(rd)
+    }
+    GrepIO.error(ctx)
+    GrepIO.stop(ctx)
+}

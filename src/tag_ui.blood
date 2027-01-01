@@ -1,0 +1,180 @@
+namespace veyndir
+
+extern service TagUI {
+    fn menu() -> u64 = "CreatePopupMenu"
+    fn destroy(menu: u64) -> i32 = "DestroyMenu"
+    fn add(menu: u64, flags: u32, id: u64, text: u64) -> i32 = "AppendMenuW"
+    fn dib(dc: u64, @ptr header: [i32], usage: u32, mut bits: u64, mapping: u64, offset: u32) -> u64 = "CreateDIBSection"
+    fn bitmap(menu: u64, cmd: u32, pos: i32, @ptr item: [u64]) -> i32 = "SetMenuItemInfoW"
+    fn save(dc: u64) -> i32 = "SaveDC"
+    fn restore(dc: u64, index: i32) -> i32 = "RestoreDC"
+    fn stock(id: i32) -> u64 = "GetStockObject"
+    fn select(dc: u64, obj: u64) -> u64 = "SelectObject"
+    fn brush(dc: u64, color: u32) -> u32 = "SetDCBrushColor"
+    fn pen(dc: u64, color: u32) -> u32 = "SetDCPenColor"
+    fn ellipse(dc: u64, left: i32, top: i32, right: i32, bottom: i32) -> i32 = "Ellipse"
+    fn rect(list: u64, msg: u32, index: u64, mut bounds: WinRect) -> i64 = "SendMessageW"
+    fn mutex(attr: u64, owned: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn release(handle: u64) -> i32 = "ReleaseMutex"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn message(hwnd: u64, text: u64, caption: u64, flags: u32) -> i32 = "MessageBoxW"
+    fn alert(id: i32) = "lx_ui_alert_user"
+    fn copy(@ptr mut dst: [u16], src: u64, count: i32) -> u64 = "lstrcpynW"
+    fn text(control: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    fn focus(control: u64) -> u64 = "SetFocus"
+    fn invalidate(control: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
+    fn commit(color: i32) -> i32 = "lx_tag_apply"
+    fn refresh() -> i32 = "lx_tag_refresh"
+}
+
+// Windows COLORREF uses BGR order. The DIB below needs opaque ARGB.
+fn tag_rgb(index: u64) -> u32 {
+    let colors = [0u32,0xe3444f,0xef7e25,0xecb311,0x25ac6f,0x2b89e7,0x9a5fdf,0xdd57a4]
+    colors[index]
+}
+
+@export("lx_tag_badge")
+pub fn tag_badge(dc: u64, list: u64, index: i32, color: i32, surface: u32, dpi: i32, tile: WinRect) {
+    if color < 1 || color > 7 { return }
+    provide { TagUI } {
+        let x = tile.right - paint_px(15,dpi)
+        let y = tile.top + paint_px(15,dpi)
+        let radius = paint_px(8,dpi)
+        if index >= 0 {
+            let icon = WinRect { left: 1 }
+            if TagUI.rect(list,0x100e,index.to_u64(),mut icon) == 0 { return }
+            radius = paint_px(6,dpi)
+            x = icon.right-radius
+            y = (icon.top+icon.bottom)/2+radius
+        }
+        let saved = TagUI.save(dc)
+        if saved == 0 { return }
+        let _ = TagUI.select(dc,TagUI.stock(18))
+        let _ = TagUI.select(dc,TagUI.stock(19))
+        let _ = TagUI.pen(dc,surface)
+        let _ = TagUI.brush(dc,theme_bgr(tag_rgb(color.to_u64())))
+        let _ = TagUI.ellipse(dc,x-radius,y-radius,x+radius+1,y+radius+1)
+        let _ = TagUI.restore(dc,saved)
+    }
+}
+
+// Create each swatch once. The DIB is shared between the two submenus.
+fn tag_swatch(menu: u64, cmd: u32, slot: u64, n: i32, mut cache: [u64]) needs { TagUI, std.Unsafe } {
+    if n < 1 || n > 1024 { return }
+    if cache[slot] == 0 {
+        let info = [0i32;11]
+        info[0] = 40
+        info[1] = n
+        info[2] = -n
+        info[3] = 0x200001
+        let bits = 0u64
+        cache[slot] = TagUI.dib(0,info,0,mut bits,0,0)
+        if cache[slot] == 0 || bits == 0 { return }
+        let pixels = std.ffi.MutPtr.from_raw<u32>(bits)
+        let dot = 0xff000000u32 | tag_rgb(slot)
+        for y in 0..n.to_u64() {
+            for x in 0..n.to_u64() {
+                let u = x.to_i32()*2+1-n
+                let v = y.to_i32()*2+1-n
+                pixels.write_at(y*n.to_u64()+x,if u*u+v*v <= n*n { dot } else { 0u32 })
+            }
+        }
+    }
+    let item = [0u64;10]
+    item[0] = (128u64 << 32) | 80
+    item[9] = cache[slot]
+    let _ = TagUI.bitmap(menu,cmd,0,item)
+}
+
+@export("lx_tag_menu")
+pub fn tag_menu(parent: u64, first: u32, searching: i32, valid: i32, current: i32,
+                filtered: i32, count: i32, dim: i32, mut cache: [u64]) {
+    if cache.len() != 8 { return }
+    provide { TagUI, Windows, std.Unsafe } {
+        let menu = TagUI.menu()
+        if menu == 0 { return }
+        let find = TagUI.menu()
+        if find == 0 { let _ = TagUI.destroy(menu); return }
+        let start = first.to_u64()
+        let disabled = if valid == 0 { 1u32 } else { 0u32 }
+        let _ = TagUI.add(find,0,start+8,Windows.string(670))
+        for c in 1..8 {
+            let label = Windows.string(660+c.to_i32())
+            let flags = if current == c.to_i32() { disabled | 8 } else { disabled }
+            let _ = TagUI.add(menu,flags,start+c-1,label)
+            let _ = TagUI.add(find,0,start+8+c,label)
+            tag_swatch(menu,first+c.to_u32()-1,c,dim,mut cache)
+            tag_swatch(find,first+8+c.to_u32(),c,dim,mut cache)
+        }
+        let _ = TagUI.add(menu,disabled,start+7,Windows.string(668))
+        let _ = TagUI.add(menu,0x800,0,0)
+        if TagUI.add(menu,16,find,Windows.string(669)) == 0 { let _ = TagUI.destroy(find) }
+        let _ = TagUI.add(menu,if filtered == 0 { 1 } else { 0 },start+16,Windows.string(671))
+        if searching == 0 && count > 0 { let _ = TagUI.add(menu,0,start+17,Windows.string(672)) }
+        if TagUI.add(parent,if searching != 0 { 17 } else { 16 },menu,Windows.string(660)) == 0 {
+            let _ = TagUI.destroy(menu)
+        }
+    }
+}
+
+fn tag_action_color(code: i32) -> i32 {
+    if code == 228 { return -1 }
+    if code == 218 { return 0 }
+    if code >= 211 && code <= 217 { return code-210 }
+    -2
+}
+
+// An abandoned writer can be replaced safely. Re-read inside the mutex,
+// and release it before redrawing or displaying an error dialog.
+fn tag_write_locked(color: i32) -> i32 needs { TagUI } {
+    // Local\Veyndir.Tags.Write
+    let name = [76u16,111,99,97,108,92,86,101,121,110,100,105,114,46,84,97,103,115,46,87,114,105,116,101,0]
+    let handle = TagUI.mutex(0,0,name)
+    if handle == 0 { return 0 }
+    let status = TagUI.wait(handle,250)
+    let ok = 0i32
+    if status == 0 || status == 128 {
+        ok = TagUI.commit(color)
+        let _ = TagUI.release(handle)
+    }
+    let _ = TagUI.close(handle)
+    ok
+}
+
+@export("lx_tag_action")
+pub fn tag_action(code: i32, searching: i32, selected: i32, win: u64, list: u64, filter: u64) {
+    provide { TagUI, Windows } {
+        if searching != 0 { TagUI.alert(674); return }
+        if code >= 219 && code <= 227 {
+            let query = [0u16;80]
+            if code != 227 {
+                query[0] = 116
+                query[1] = 97
+                query[2] = 103
+                query[3] = 58
+                if code == 219 { query[4] = 42 }
+                else { let _ = TagUI.copy(mut query[4..],Windows.string(660+code-219),76) }
+            }
+            let _ = TagUI.text(filter,query)
+            let _ = TagUI.focus(list)
+            return
+        }
+        let color = tag_action_color(code)
+        if color == -1 {
+            if TagUI.message(win,Windows.string(675),Windows.string(660),0x124) != 6 { return }
+        } else if color < 0 || selected < 0 { return }
+        if tag_write_locked(color) == 0 { TagUI.alert(673) }
+        if TagUI.refresh() == 0 { let _ = TagUI.invalidate(list,0,0) }
+        let _ = TagUI.focus(list)
+    }
+}
+
+test "tag assignment range excludes filter IDs and keeps clear actions distinct" {
+    for i in 1..8 { assert tag_action_color(210+i.to_i32()) == i.to_i32() }
+    assert tag_action_color(218) == 0
+    assert tag_action_color(219) == -2
+    assert tag_action_color(227) == -2
+    assert tag_action_color(228) == -1
+    assert tag_rgb(1) == 0xe3444f
+}

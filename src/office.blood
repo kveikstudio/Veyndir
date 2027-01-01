@@ -14,7 +14,6 @@ fn office_number(path: [u16], prefix: [u8]) -> i32 {
 }
 
 // Positive denotes a numbered page, negative values select metadata streams.
-@export("lx_office_part")
 pub fn office_part(kind: i32, name: [u16], relation: i32) -> i32 {
     if relation != 0 {
         let start = name.len()
@@ -57,7 +56,6 @@ fn xml_name(name: [u16], expected: [u8]) -> bool {
 }
 
 // Return an output operation. No references to parser-owned text escape.
-@export("lx_office_tag")
 pub fn office_tag(mut state: OfficeState, kind: i32, shared: i32, name: [u16], opening: i32, empty: i32) -> i32 {
     let active = if opening != 0 && empty == 0 { 1i32 } else { 0i32 }
     if xml_name(name,b"t") { state.text = active; return 0 }
@@ -90,7 +88,6 @@ pub fn office_tag(mut state: OfficeState, kind: i32, shared: i32, name: [u16], o
 
 // Negative values identify literal, formula, boolean and invalid references.
 // Values 0..8 are reserved for tag operations. Shared strings start at 9.
-@export("lx_office_text")
 pub fn office_text(mut state: OfficeState, kind: i32, shared: i32, cell_type: i32, data: [u16], count: i32) -> i32 {
     if data.len() == 0 { return -1 }
     if shared != 0 {
@@ -112,58 +109,11 @@ pub fn office_text(mut state: OfficeState, kind: i32, shared: i32, cell_type: i3
     if state.text != 0 || state.value != 0 { -3 } else { -1 }
 }
 
-// Match relationship IDs before falling back to numeric part order.
-// Do not consume a page twice, including malformed duplicate relationships.
-extern service OfficeParts {
-    fn number(ctx: u64, index: i32) -> i32 = "lx_office_number"
-    fn sameId(ctx: u64, pos: i32, index: i32) -> i32 = "lx_office_match"
-    fn consume(ctx: u64, index: i32) = "lx_office_consume"
-    fn allocate(ctx: u64, chars: u32, slots: u32) -> i32 = "lx_office_strings"
-    fn render(ctx: u64, pos: i32, index: i32, matched: i32) -> i32 = "lx_office_render"
-}
-
 // XML DTDs are disabled. The uncompressed XML byte count bounds both
 // the number of decoded UTF-16 units (including per-item terminators)
 // and the number of string records. Keep independent hard limits.
 fn office_limit(bytes: u32, max_items: u32) -> u32 {
     if bytes >= max_items { max_items } else { bytes+1 }
-}
-
-@export("lx_office_order")
-pub fn office_order(ctx: u64, kind: i32, count: i32, shared_bytes: u32) {
-    if count <= 0 || count > 128 { return }
-    provide { OfficeParts } {
-        if kind == 1 {
-            OfficeParts.consume(ctx,0)
-            return
-        }
-        OfficeParts.consume(ctx,-2)
-        OfficeParts.consume(ctx,-3)
-        if shared_bytes > 0 {
-            let chars = office_limit(shared_bytes,524288)
-            let slots = office_limit(shared_bytes,16384)
-            if OfficeParts.allocate(ctx,chars,slots) != 0 { OfficeParts.consume(ctx,-1) }
-        }
-        for i in 0..count.to_u64() {
-            let chosen = -1i32
-            let best = 0i32
-            let matched = 0i32
-            for j in 0..count.to_u64() {
-                let part = OfficeParts.number(ctx,j.to_i32())
-                if part == 0 { continue }
-                if OfficeParts.sameId(ctx,i.to_i32(),j.to_i32()) != 0 {
-                    chosen = j.to_i32()
-                    matched = 1
-                    break
-                }
-                if chosen < 0 || part < best {
-                    chosen = j.to_i32()
-                    best = part
-                }
-            }
-            if chosen < 0 || OfficeParts.render(ctx,i.to_i32(),chosen,matched) == 0 { break }
-        }
-    }
 }
 
 test "office member allowlist and inline worksheet values" {

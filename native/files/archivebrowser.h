@@ -7,12 +7,12 @@ extern int lx_archive_row(const WCHAR *,size_t,const WCHAR *,size_t,const WCHAR 
 typedef struct { WCHAR *path; int64_t size; uint16_t locked,length; } ArNode;
 typedef struct { ArNode *item; int length,folder; } ArRow;
 typedef struct {
+    HWND h,lv,where,info,up,extract,all;
     volatile LONG refs,stop,ready;
     WCHAR source[N], prefix[N];
     ArNode *items;
     ArRow *rows;
     int count, shown, incomplete, failed;
-    HWND h,lv,where,info,up,extract,all;
     LxArchiveJob *job;
 } ArBrowser;
 
@@ -69,7 +69,7 @@ static DWORD WINAPI abRead(void *data)
     abDrop(b);
     return 0;
 }
-static void abRows(ArBrowser *b)
+static int abRows(ArBrowser *b)
 {
     int len=(int)wcslen(b->prefix);
     b->shown=0;
@@ -82,146 +82,79 @@ static void abRows(ArBrowser *b)
             if(n) b->rows[b->shown++]=(ArRow){item,n,pass};
         }
     }
+    return b->shown;
 }
-static void abRefresh(ArBrowser *b)
+int lx_ab_rows(ArBrowser *b){return abRows(b);}
+_Static_assert(offsetof(ArBrowser,refs)==56,"ArchiveControls");
+_Static_assert(offsetof(MINMAXINFO,ptMinTrackSize)==24,"minimum track");
+_Static_assert(offsetof(NMITEMACTIVATE,iItem)==24,"activate");
+extern LRESULT CALLBACK lx_win_ar_browser(HWND,UINT,WPARAM,LPARAM);
+extern HWND lx_ab_frame(HWND,const WCHAR*,WNDPROC,const WCHAR*,void*);
+extern void lx_ab_action(ArBrowser*,int);
+extern void lx_modal_begin(HWND,HWND,HWND);
+extern void lx_modal_end(HWND,HWND,HWND);
+static void abAction(ArBrowser *b,int command){lx_ab_action(b,command);}
+const WCHAR *lx_ab_source(ArBrowser *b){return b->source;}
+int lx_ab_external(ArBrowser *b){return arOfferExternal(b->source);}
+int lx_ab_ready(ArBrowser *b)
 {
-    ListView_SetItemCount(b->lv,0);
-    abRows(b);
+    if(!InterlockedCompareExchange(&b->ready,0,0)) return 0;
+    if(!b->failed) return 1;
+    int type=archiveType(b->source);
+    return type==AR_7Z || type==AR_RAR ? -2:-1;
+}
+void lx_ab_summary(ArBrowser *b)
+{
     SetWindowTextW(b->where,*b->prefix?b->prefix:PathFindFileNameW(b->source));
     EnableWindow(b->up,!!*b->prefix);
-    EnableWindow(b->extract,b->shown>0);
     EnableWindow(b->all,b->count>0);
-    ListView_SetItemCount(b->lv,b->shown);
-    if(b->shown) {
-        ListView_SetItemState(b->lv,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
-        ListView_EnsureVisible(b->lv,0,FALSE);
-    }
     WCHAR info[200];
-    fmt(info,UI(476),b->shown,b->incomplete?UI(477):
-        UI(478));
+    fmt(info,UI(476),b->shown,b->incomplete?UI(477):UI(478));
     SetWindowTextW(b->info,info);
-    SetFocus(b->lv);
 }
-static void abAction(ArBrowser *b,int cmd)
+int lx_ab_navigate(ArBrowser *b,int idx,int cmd)
 {
-    if(b->ready && b->failed && cmd==3){
-        if(arOfferExternal(b->source))DestroyWindow(b->h);
-        return;
-    }
-    if(!b->ready || b->failed || !b->rows) return;
+    if(!b->rows)return 0;
     if(cmd==1) {
         size_t n=wcslen(b->prefix);
-        if(!n) return;
+        if(!n)return 0;
         b->prefix[lx_archive_parent(b->prefix,n)]=0;
-        abRefresh(b);
-        return;
+        return 1;
     }
-    int idx=ListView_GetNextItem(b->lv,-1,LVNI_SELECTED);
-    ArRow *r=idx>=0 && idx<b->shown ? &b->rows[idx] : NULL;
-    if(!r && cmd!=3) return;
-    int n=cmd!=3?(int)wcslen(b->prefix)+r->length:0;
+    if(cmd==3)return 2;
+    if(idx<0 || idx>=b->shown)return 0;
+    ArRow *r=&b->rows[idx];
     if(cmd==0 && r->folder) {
-        StringCchCopyNW(b->prefix,N,r->item->path,n);
-        abRefresh(b);
-        return;
+        StringCchCopyNW(b->prefix,N,r->item->path,wcslen(b->prefix)+r->length);
+        return 1;
     }
-    if(MessageBoxW(b->h,cmd==3?UI(480):
-        UI(481),
-        UI(482),MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
+    return 2;
+}
+int lx_ab_extract(ArBrowser *b,int idx)
+{
+    if(idx>=b->shown || b->job)return 0;
     LxArchiveJob *job=calloc(1,sizeof *job);
-    if(!job) return;
+    if(!job)return 0;
     cp(job->source,b->source);
-    if(cmd!=3) {
+    if(idx>=0){
+        ArRow *r=&b->rows[idx];
+        size_t n=wcslen(b->prefix)+r->length;
         job->selection=calloc(n+1,sizeof(WCHAR));
-        if(!job->selection) { free(job); return; }
+        if(!job->selection){free(job);return 0;}
         StringCchCopyNW(job->selection,n+1,r->item->path,n);
     }
     b->job=job;
-    DestroyWindow(b->h);
+    return 1;
 }
-static HWND abControl(HWND h,const WCHAR *cls,const WCHAR *s,DWORD style,int id)
+void lx_ab_cell(ArBrowser *b,int row,int column,WCHAR *dest,int capacity)
 {
-    HWND c=CreateWindowExW(0,cls,s,WS_CHILD|WS_VISIBLE|style,0,0,0,0,h,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);
-    SendMessageW(c,WM_SETFONT,(WPARAM)font,FALSE);
-    return c;
-}
-static LRESULT CALLBACK abProc(HWND h,UINT m,WPARAM w,LPARAM l)
-{
-    if(m==WM_CTLCOLORSTATIC || m==WM_CTLCOLOREDIT){
-        SetTextColor((HDC)w,ink);SetBkColor((HDC)w,surface);return (LRESULT)white;
-    }
-    if(m==WM_ERASEBKGND){RECT r;GetClientRect(h,&r);FillRect((HDC)w,&r,white);return 1;}
-    ArBrowser *b=(ArBrowser*)GetWindowLongPtrW(h,GWLP_USERDATA);
-    if(m==WM_CREATE) {
-        b=((CREATESTRUCTW*)l)->lpCreateParams;
-        SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)b);
-        b->h=h;
-        b->up=abControl(h,L"BUTTON",UI(483),WS_TABSTOP|WS_DISABLED,1);
-        b->where=abControl(h,L"STATIC",PathFindFileNameW(b->source),SS_PATHELLIPSIS|SS_NOPREFIX|SS_CENTERIMAGE,0);
-        b->info=abControl(h,L"STATIC",UI(484),SS_CENTERIMAGE|SS_ENDELLIPSIS,0);
-        b->extract=abControl(h,L"BUTTON",UI(485),WS_TABSTOP|WS_DISABLED,2);
-        b->all=abControl(h,L"BUTTON",UI(486),WS_TABSTOP|WS_DISABLED,3);
-        b->lv=abControl(h,WC_LISTVIEWW,L"",LVS_REPORT|LVS_OWNERDATA|LVS_SINGLESEL|LVS_SHOWSELALWAYS|WS_TABSTOP,4);
-        if(!b->lv) return -1;
-        themeWindow(h);
-    ListView_SetExtendedListViewStyle(b->lv,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
-        const WCHAR *titles[]={UI(205),UI(206),UI(289)};
-        for(int i=0;i<3;i++) {
-            LVCOLUMNW col={.mask=LVCF_TEXT|LVCF_WIDTH,.cx=px(126),.pszText=(WCHAR*)titles[i]};
-            ListView_InsertColumn(b->lv,i,&col);
-        }
-        return 0;
-    }
-    if(!b) return DefWindowProcW(h,m,w,l);
-    switch(m) {
-    case WM_GETMINMAXINFO:
-        ((MINMAXINFO*)l)->ptMinTrackSize=(POINT){px(600),px(300)};return 0;
-    case WM_SIZE: {
-        int x=LOWORD(l),y=HIWORD(l);
-        MoveWindow(b->up,px(12),px(10),px(99),px(30),TRUE);
-        MoveWindow(b->where,px(124),px(10),x-px(136),px(30),TRUE);
-        MoveWindow(b->lv,px(12),px(50),x-px(24),y-px(103),TRUE);
-        ListView_SetColumnWidth(b->lv,0,max(px(120),x-px(300)));
-        MoveWindow(b->info,px(12),y-px(43),x-px(352),px(32),TRUE);
-        MoveWindow(b->extract,x-px(330),y-px(43),px(167),px(32),TRUE);
-        MoveWindow(b->all,x-px(155),y-px(43),px(143),px(32),TRUE);
-        return 0;
-    }
-    case WM_TIMER:
-        if(b->ready) {
-            KillTimer(h,1);
-            if(b->failed) {
-                SetWindowTextW(b->info,UI(487));
-                int type=archiveType(b->source);
-                if(type==AR_7Z || type==AR_RAR){
-                    EnableWindow(b->all,TRUE); SetWindowTextW(b->all,L"7-Zip…");
-                }
-            }
-            else abRefresh(b);
-        }
-        return 0;
-    case WM_COMMAND:
-        if(LOWORD(w)>=1 && LOWORD(w)<=3 && HIWORD(w)==BN_CLICKED) abAction(b,LOWORD(w));
-        return 0;
-    case WM_NOTIFY: {
-        NMHDR *nm=(NMHDR*)l;
-        if(nm->hwndFrom!=b->lv) break;
-        if(nm->code==NM_DBLCLK && ((NMITEMACTIVATE*)l)->iItem>=0) abAction(b,0);
-        if(nm->code==LVN_GETDISPINFOW) {
-            LVITEMW *it=&((NMLVDISPINFOW*)l)->item;
-            if(it->iItem<0 || it->iItem>=b->shown || !(it->mask&LVIF_TEXT)) return 0;
-            ArRow *r=&b->rows[it->iItem];
-            WCHAR text[260]=L"";
-            if(!it->iSubItem)
-                StringCchCopyNW(text,260,r->item->path+wcslen(b->prefix),r->length-r->folder);
-            else if(it->iSubItem==1) cp(text,r->folder?UI(19):r->item->locked?UI(488):UI(177));
-            else if(!r->folder && r->item->size>=0) pretty(r->item->size,text);
-            StringCchCopyW(it->pszText,it->cchTextMax,text);
-        }
-        return 0;
-    }
-    }
-    return DefWindowProcW(h,m,w,l);
+    if(row<0 || row>=b->shown)return;
+    ArRow *r=&b->rows[row];
+    WCHAR text[260]=L"";
+    if(!column)StringCchCopyNW(text,260,r->item->path+wcslen(b->prefix),r->length-r->folder);
+    else if(column==1)cp(text,r->folder?UI(19):r->item->locked?UI(488):UI(177));
+    else if(!r->folder && r->item->size>=0)pretty(r->item->size,text);
+    StringCchCopyW(dest,capacity,text);
 }
 static void archiveBrowse(const WCHAR *path)
 {
@@ -234,31 +167,20 @@ static void archiveBrowse(const WCHAR *path)
     if(!b) return;
     b->refs=1;
     cp(b->source,path);
-    WNDCLASSW cls={.lpfnWndProc=abProc,.hInstance=GetModuleHandleW(NULL),.hCursor=LoadCursorW(NULL,IDC_ARROW),
-        .hbrBackground=white,.lpszClassName=L"VeyndirArchiveFolders"};
-    RegisterClassW(&cls);
-    RECT r;
-    GetWindowRect(win,&r);
-    int width=px(840),height=px(544);
     WCHAR title[350];
     fmt(title,L"%s   ·   Veyndir",PathFindFileNameW(path));
-    HWND h=CreateWindowExW(WS_EX_CONTROLPARENT,cls.lpszClassName,title,WS_OVERLAPPEDWINDOW,
-        (r.left+r.right-width)/2,(r.top+r.bottom-height)/2,width,height,win,NULL,cls.hInstance,b);
+    HWND h=lx_ab_frame(win,L"VeyndirArchiveFolders",lx_win_ar_browser,title,b);
     if(!h) { abDrop(b); return; }
     InterlockedIncrement(&b->refs);
     HANDLE thread=CreateThread(NULL,0,abRead,b,0,NULL);
     if(!thread) { abDrop(b); DestroyWindow(h); abDrop(b); issue(UI(492)); return; }
     CloseHandle(thread);
     busy++;
-    EnableWindow(win,FALSE);
-    ShowWindow(h,SW_SHOW);
+    lx_modal_begin(win,h,NULL);
     SetTimer(h,1,45,NULL);
     lx_dialog(D_BROWSER,h,b->lv,b);
     InterlockedExchange(&b->stop,1);
-    if(IsWindow(h)) DestroyWindow(h);
-    EnableWindow(win,TRUE);
-    SetActiveWindow(win);
-    SetFocus(list);
+    lx_modal_end(win,h,list);
     busy--;
     if(b->job) arStart(b->job);
     abDrop(b);

@@ -2,7 +2,6 @@ namespace veyndir
 
 // bgrep emits absolute local paths, a decimal line number, then text.
 // Keep embedded colons in the text. Do not treat the drive colon as a field.
-@export("lx_grep_line")
 pub fn grep_line(mut row: [u16]) -> i32 {
     if row.len() < 5 || row[1] != 58 { return 0 }
     let a = 2u64
@@ -24,7 +23,6 @@ pub fn grep_line(mut row: [u16]) -> i32 {
 
 // Write the body of one quoted argument. Double only runs immediately
 // before a quote or the closing delimiter, then escape embedded quotes.
-@export("lx_grep_quote")
 pub fn grep_quote(text: [u16], mut out: [u16]) -> i32 {
     if text.len() > 255 || out.len() < text.len()*2 { return -1 }
     let n = 0u64
@@ -43,32 +41,82 @@ pub fn grep_quote(text: [u16], mut out: [u16]) -> i32 {
     n.to_i32()
 }
 
-// Windows owns FIND_DATA and the process handles. Each open call yields
-// an opaque cursor closed on every exit path, including cancellation.
 extern service GrepIO {
     fn error(ctx: u64) = "lx_grep_error"
     fn skip(ctx: u64) = "lx_grep_skip"
     fn done(ctx: u64) -> i32 = "lx_grep_done"
-    fn batch(ctx: u64) = "lx_grep_batch"
-    fn position(ctx: u64) -> i32 = "lx_grep_position"
-    fn add(ctx: u64, @ptr path: [u16], length: i32) = "lx_grep_add"
+    fn stop(ctx: u64) = "lx_search_stop"
+    fn file(ctx: u64) = "lx_grep_file"
+    fn publish(ctx: u64, row: [u16]) = "lx_grep_publish"
 }
 
-fn grep_file(ctx: u64, path: [u16], length: i32) needs { GrepIO } {
-    if GrepIO.position(ctx)+length+4 >= 32768 { GrepIO.batch(ctx) }
+fn grep_prefix(text: [u16], mut prefix: [u16]) -> u64 {
+    let flags = b"bgrep.exe --no-config -F -i -n -H --color never --no-heading -j 1 -m 100 --max-columns 320 --max-columns-preview -e "
+    if text.len() == 0 || text.len() > 255 || prefix.len() < flags.len()+text.len()*2+6 { return 0 }
+    for i in 0..flags.len() { prefix[i] = flags[i].to_u16() }
+    let pos = flags.len()
+    prefix[pos] = 34
+    pos += 1
+    let size = grep_quote(text,mut prefix[pos..])
+    if size < 0 { return 0 }
+    pos += size.to_u64()
+    prefix[pos] = 34
+    prefix[pos+1] = 32
+    prefix[pos+2] = 45
+    prefix[pos+3] = 45
+    prefix[pos+4] = 0
+    pos+4
+}
+
+// Keep one mutable CreateProcess buffer. Restore only the fixed prefix
+// between batches. Files always follow the end-of-options marker.
+fn grep_flush(ctx: u64, exe: [u16], prefix: [u16], mut cmd: [u16], mut pos: u64) needs { std.Unsafe, GrepProcessIO, GrepIO } {
+    if pos <= prefix.len() { return }
+    for i in 0..prefix.len() { cmd[i] = prefix[i] }
+    cmd[pos] = 0
+    grep_batch(ctx,exe,mut cmd)
+    pos = prefix.len()
+}
+
+fn grep_file(ctx: u64, path: [u16], exe: [u16], prefix: [u16], mut cmd: [u16], mut budget: CandidateBudget) needs { std.Unsafe, GrepProcessIO, GrepIO } {
+    let pos = budget.position
+    if pos+path.len()+4 >= cmd.len() {
+        grep_flush(ctx,exe,prefix,mut cmd,mut pos)
+        budget.position = pos
+    }
     if GrepIO.done(ctx) != 0 { return }
-    if GrepIO.position(ctx)+length+4 >= 32768 { GrepIO.skip(ctx); return }
-    GrepIO.add(ctx,path,length)
+    if pos+path.len()+4 >= cmd.len() { GrepIO.skip(ctx); return }
+    cmd[pos] = 32
+    cmd[pos+1] = 34
+    for i in 0..path.len() { cmd[pos+2+i] = path[i] }
+    cmd[pos+2+path.len()] = 34
+    budget.position = pos+path.len()+3
+    GrepIO.file(ctx)
 }
 
 @export("lx_grep_search")
-pub fn grep_search(ctx: u64, mut path: [u16]) {
-    provide { GrepIO, DuplicateFiles, Directory, DirectoryPage } {
-        let budget = CandidateBudget {}
-        let n = path_length(path)
-        scan_local(ctx,mut path,n,0,false,mut budget)
-        GrepIO.batch(ctx)
+pub fn grep_search(ctx: u64, mut path: [u16], exe: [u16], text: [u16]) {
+    provide { std.Unsafe, GrepProcessIO, GrepIO, DuplicateFiles, Directory, DirectoryPage } {
+        let prefix = [0u16;640]
+        let n = grep_prefix(text,mut prefix)
+        if n == 0 || exe.len() < 2 || exe[exe.len()-1] != 0 { GrepIO.error(ctx); return }
+        let cmd = [0u16;32768]
+        let budget = CandidateBudget { position: n }
+        let length = path_length(path)
+        scan_local(ctx,mut path,length,0,false,mut budget,exe,prefix[..n],mut cmd)
+        let pos = budget.position
+        grep_flush(ctx,exe,prefix[..n],mut cmd,mut pos)
     }
+}
+
+test "grep preserves option boundary for maximum length quoted literal" {
+    let text = [34u16;255]
+    let prefix = [0u16;640]
+    let n = grep_prefix(text,mut prefix)
+    assert n > 510 && n < prefix.len()
+    assert prefix[n-4] == 34 && prefix[n-3] == 32 && prefix[n-2] == 45 && prefix[n-1] == 45 && prefix[n] == 0
+    text[0] = 0
+    assert grep_prefix(text,mut prefix) == 0
 }
 
 test "grep literal quoting, drive colon and matched text containing a colon" {

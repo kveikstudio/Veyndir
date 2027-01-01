@@ -1,0 +1,88 @@
+namespace veyndir
+
+// The worker and the UI share a single pending request and a single result.
+// All pointer transfers take the lock. IO and row disposal never hold it.
+@derive(Copy)
+@repr(C)
+struct PaneMail {
+    waiting: u64 = 0
+    result: u64 = 0
+    running: i32 = 0
+    pad: i32 = 0
+}
+
+extern service PaneWorker {
+    fn scan(item: u64) = "lx_pane_scan_native"
+    fn release(item: u64) = "lx_pane_dispose"
+}
+
+@export("lx_pane_worker")
+pub fn pane_worker(lock: u64) -> u32 {
+    provide { std.Unsafe, JobSystem, PaneWorker, PaneRows } {
+        JobSystem.metadata()
+        let ptr = std.ffi.MutPtr.from_raw<PaneMail>(lock+8)
+        while true {
+            JobSystem.lock(lock)
+            let slot = ptr.read()
+            let data = slot.waiting
+            slot.waiting = 0
+            if data == 0 { slot.running = 0 }
+            ptr.write(slot)
+            JobSystem.unlock(lock)
+            if data == 0 { break }
+            let serial = std.ffi.Ptr.from_raw<i32>(data+20).read()
+            PaneWorker.scan(data)
+            JobSystem.lock(lock)
+            let publish = PaneRows.active(serial) != 0
+            if publish {
+                let ready = ptr.read()
+                ready.result = data
+                ptr.write(ready)
+            }
+            JobSystem.unlock(lock)
+            if !publish { PaneWorker.release(data) }
+        }
+        0
+    }
+}
+
+@export("lx_pane_submit")
+pub fn pane_submit(lock: u64, proc: u64, data: u64) -> i32 {
+    provide { std.Unsafe, JobSystem } {
+        let ptr = std.ffi.MutPtr.from_raw<PaneMail>(lock+8)
+        JobSystem.lock(lock)
+        let slot = ptr.read()
+        if slot.running == 0 {
+            let thread = JobSystem.create(0,0,proc,lock,0,0)
+            if thread != 0 {
+                let _ = JobSystem.close(thread)
+                slot.running = 1
+            }
+        }
+        if slot.running != 0 { slot.waiting = data }
+        ptr.write(slot)
+        JobSystem.unlock(lock)
+        slot.running
+    }
+}
+
+@export("lx_pane_receive")
+pub fn pane_receive(lock: u64, cancel: i32) -> u64 {
+    provide { std.Unsafe, JobSystem, PaneWorker } {
+        let ptr = std.ffi.MutPtr.from_raw<PaneMail>(lock+8)
+        JobSystem.lock(lock)
+        let slot = ptr.read()
+        let old = slot.result
+        let pending = slot.waiting
+        slot.result = 0
+        if cancel != 0 { slot.waiting = 0 }
+        ptr.write(slot)
+        JobSystem.unlock(lock)
+        if cancel != 0 {
+            if old != 0 { PaneWorker.release(old) }
+            if pending != 0 { PaneWorker.release(pending) }
+            return 0
+        }
+        old
+    }
+}

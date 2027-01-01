@@ -1,0 +1,104 @@
+namespace veyndir
+
+extern service GalleryControl {
+    fn create(width: i32, height: i32, flags: u32, initial: i32, grow: i32) -> u64 = "ImageList_Create"
+    fn count(handle: u64, count: u32) -> i32 = "ImageList_SetImageCount"
+    fn destroy(handle: u64) -> i32 = "ImageList_Destroy"
+    fn focus(handle: u64) -> u64 = "SetFocus"
+    fn redraw(handle: u64, rect: u64, clip: u64, flags: u32) -> i32 = "RedrawWindow"
+    fn metric(which: i32) -> i32 = "GetSystemMetrics"
+    fn hit(list: u64, msg: u32, word: u64, @ptr mut hit: [i32]) -> i64 = "SendMessageW"
+}
+
+fn gallery_in_view(list: u64, row: i32) -> bool needs { Drawing } {
+    if row < 0 { return false }
+    let area = WinRect {}
+    let bounds = WinRect {}
+    if Drawing.client(list,mut area) == 0 || Drawing.tabRect(list,0x100e,row.to_u64(),mut bounds) == 0 { return false }
+    bounds.left < area.right && bounds.top < area.bottom && bounds.right > area.left && bounds.bottom > area.top
+}
+
+fn gallery_spacing(list: u64, dpi: i32, zoom: i32) needs { Drawing, GalleryControl } {
+    let area = WinRect {}
+    if Drawing.client(list,mut area) == 0 { return }
+    let dx = 0i32
+    let dy = 0i32
+    gallery_cell_size(area.right-GalleryControl.metric(2),dpi,zoom,mut dx,mut dy)
+    let spacing = (dx.to_u64() & 65535) | ((dy.to_u64() & 65535) << 16)
+    let _ = Drawing.send(list,0x1035,0,spacing)
+}
+
+@export("lx_gallery_spacing")
+pub fn resize_gallery(list: u64, dpi: i32, zoom: i32) {
+    provide { Drawing, GalleryControl } { gallery_spacing(list,dpi,zoom) }
+}
+
+// A transparent native image slot supplies hit testing. The pixel cache
+// never changes with zoom. Preserve the selected or first visible tile.
+@export("lx_gallery_geometry")
+pub fn gallery_geometry(list: u64, dpi: i32, zoom: i32, old: u64, selected: i32, mode: i32) -> u64 {
+    provide { Drawing, GalleryControl, Windows } {
+        let anchor = selected
+        if mode == 0 && !gallery_in_view(list,anchor) {
+            let hit = [0i32;6]
+            hit[0] = gallery_px(24,dpi)
+            hit[1] = hit[0]
+            anchor = GalleryControl.hit(list,0x1012,0,mut hit).to_i32()
+        }
+        let _ = Drawing.send(list,11,0,0)
+        let images = old
+        if mode < 0 {
+            let _ = Drawing.send(list,0x108e,1,0)
+            let _ = Drawing.send(list,0x1003,0,0)
+            images = 0
+        } else {
+            if mode > 0 {
+                let _ = Windows.set(list,-16,Windows.get(list,-16) | 0x100)
+                let _ = Drawing.send(list,0x108e,0,0)
+            }
+            let w = gallery_px(zoom_px(176,zoom),dpi)
+            let h = gallery_px(zoom_px(124,zoom),dpi)
+            let next = GalleryControl.create(w,h,32,1,1)
+            if next != 0 {
+                if GalleryControl.count(next,1) != 0 {
+                    let _ = Drawing.send(list,0x1003,0,next)
+                    images = next
+                    gallery_spacing(list,dpi,zoom)
+                    let _ = Drawing.send(list,0x1016,0,0)
+                } else { let _ = GalleryControl.destroy(next) }
+            }
+        }
+        if old != 0 && old != images { let _ = GalleryControl.destroy(old) }
+        if mode != 0 { let _ = Drawing.send(list,11,1,0) }
+        if anchor >= 0 { let _ = Drawing.send(list,0x1013,anchor.to_u64(),0) }
+        if mode == 0 {
+            let _ = Drawing.send(list,11,1,0)
+            let _ = Drawing.invalidate(list,0,1)
+        } else {
+            let _ = GalleryControl.focus(list)
+            let _ = GalleryControl.redraw(list,0,0,0x85)
+        }
+        images
+    }
+}
+
+@export("lx_gallery_blend")
+pub fn gallery_blend(mut pixels: [u8]) {
+    // WIC returns premultiplied BGRA. Blend onto a white background.
+    for i in 0..(pixels.len()/4) {
+        let offset = i*4
+        let extra = 255u16-pixels[offset+3].to_u16()
+        if extra != 0 {
+            for j in 0..3 {
+                let value = pixels[offset+j].to_u16()+extra
+                pixels[offset+j] = if value > 255 { 255 } else { value.to_u8() }
+            }
+        }
+    }
+}
+
+test "thumbnail blend handles transparent and opaque pixels" {
+    let pixels = [0u8,0,0,0,1,2,3,255,1,2,3,32]
+    gallery_blend(mut pixels)
+    assert pixels[0] == 255 && pixels[2] == 255 && pixels[4] == 1 && pixels[10] == 226
+}

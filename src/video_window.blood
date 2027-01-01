@@ -1,0 +1,189 @@
+namespace veyndir
+
+// Shared state follows the native x64 SRWLOCK. All access to decoded
+// pixels takes place while the lock protects the worker's allocation.
+@derive(Copy)
+@repr(C)
+struct Movie {
+    quit: i32 = 0
+    playing: i32 = 0
+    ended: i32 = 0
+    error: i32 = 0
+    width: i32 = 0
+    height: i32 = 0
+    duration: i64 = 0
+    position: i64 = 0
+    seek: i64 = -1
+    data: u64 = 0
+}
+
+extern service MovieUI {
+    fn shared(lock: u64) = "AcquireSRWLockShared"
+    fn release(lock: u64) = "ReleaseSRWLockShared"
+    fn event(a: u64, manual: i32, initial: i32, name: u64) -> u64 = "CreateEventW"
+    fn signal(h: u64) -> i32 = "SetEvent"
+    fn retired(ctx: u64) = "lx_video_retired"
+    fn text(dc: u64, seconds: i32, kind: i32, area: WinRect) = "lx_video_time"
+    fn ellipse(dc: u64, x: i32, y: i32, r: i32, b: i32) -> i32 = "Ellipse"
+    fn triangle(dc: u64, @ptr points: [i32], n: i32) -> i32 = "Polygon"
+    fn mul(a: i32, b: i32, c: i32) -> i32 = "MulDiv"
+    fn origin(dc: u64, x: i32, y: i32, old: u64) -> i32 = "SetBrushOrgEx"
+    fn mode(dc: u64, kind: i32) -> i32 = "SetStretchBltMode"
+    fn stretch(dc: u64, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32,
+               data: u64, @ptr info: [i32], use: u32, op: u32) -> i32 = "StretchDIBits"
+}
+
+fn movie_fill(dc: u64, brush: u64, l: i32, t: i32, r: i32, b: i32) needs { Drawing } {
+    let _ = Drawing.fill(dc,WinRect { left:l, top:t, right:r, bottom:b },brush)
+}
+
+fn movie_paint(hwnd: u64, ctx: u64, dc: u64) needs { std.Unsafe, MovieUI, Windows, Drawing } {
+    let r = WinRect {}
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    if Drawing.client(hwnd,mut r) == 0 { return }
+    let dpi = style.dpi
+    let w = r.right
+    let y = r.bottom-paint_px(46,dpi)
+    let mid = y+paint_px(23,dpi)
+    let saved = Drawing.save(dc)
+    if saved == 0 { return }
+    let bg = Drawing.stock(18)
+    let _ = Drawing.brush(dc,0x1d1915)
+    let _ = Drawing.mode(dc,1)
+    let _ = Drawing.ink(dc,0xdedac9)
+    let _ = Drawing.select(dc,style.face)
+    MovieUI.shared(ctx+24)
+    let s = std.ffi.Ptr.from_raw<Movie>(ctx+32).read()
+    if s.data != 0 && y > 0 && w > 0 && s.width > 0 && s.height > 0 {
+        let dw = w
+        let dh = MovieUI.mul(dw,s.height,s.width)
+        if dh > y { dh = y; dw = MovieUI.mul(dh,s.width,s.height) }
+        let dx = (w-dw)/2
+        let dy = (y-dh)/2
+        movie_fill(dc,bg,0,0,w,dy)
+        movie_fill(dc,bg,0,dy+dh,w,y)
+        movie_fill(dc,bg,0,dy,dx,dy+dh)
+        movie_fill(dc,bg,dx+dw,dy,w,dy+dh)
+        let info = [40i32,s.width,-s.height,2097153,0,0,0,0,0,0,0]
+        let _ = MovieUI.mode(dc,if s.playing != 0 { 3 } else { 4 })
+        let _ = MovieUI.origin(dc,0,0,0)
+        let _ = MovieUI.stretch(dc,dx,dy,dw,dh,0,0,s.width,s.height,s.data,info,0,0xcc0020)
+    } else {
+        let _ = Drawing.fill(dc,r,bg)
+        let _ = Drawing.raw(dc,Windows.string(if s.error != 0 { 41 } else { 530 }),-1,mut r,37)
+    }
+    MovieUI.release(ctx+24)
+    let left = paint_px(139,dpi)
+    let right = w-paint_px(157,dpi)
+    let bar = paint_px(2,dpi)
+    movie_fill(dc,bg,0,y,w,r.bottom)
+    let _ = Drawing.brush(dc,0x625a4b)
+    movie_fill(dc,bg,left,mid-bar,right,mid+bar)
+    let end = left
+    if s.duration > 0 && right > left {
+        let position = if s.position < s.duration { s.position } else { s.duration }
+        end += ((right-left).to_i64()*position/s.duration).to_i32()
+    }
+    let _ = Drawing.brush(dc,0xbfdc75)
+    movie_fill(dc,bg,left,mid-bar,end,mid+bar)
+    let _ = Drawing.select(dc,Drawing.stock(8))
+    let _ = Drawing.select(dc,bg)
+    let radius = paint_px(5,dpi)
+    let _ = MovieUI.ellipse(dc,end-radius,mid-radius,end+radius,mid+radius)
+    if s.playing != 0 {
+        let a = paint_px(7,dpi)
+        movie_fill(dc,bg,paint_px(21,dpi),mid-a,paint_px(26,dpi),mid+a)
+        movie_fill(dc,bg,paint_px(30,dpi),mid-a,paint_px(35,dpi),mid+a)
+    } else {
+        let x = paint_px(22,dpi)
+        let a = paint_px(8,dpi)
+        let _ = MovieUI.triangle(dc,[x,mid-a,paint_px(36,dpi),mid,x,mid+a],3)
+    }
+    MovieUI.text(dc,(s.position/10000000).to_i32(),0,WinRect { left:paint_px(52,dpi), top:y, right:left-paint_px(8,dpi), bottom:r.bottom })
+    MovieUI.text(dc,(s.duration/10000000).to_i32(),1,WinRect { left:right+paint_px(9,dpi), top:y, right:w-paint_px(18,dpi), bottom:r.bottom })
+    let _ = Drawing.restore(dc,saved)
+}
+
+fn movie_change(ctx: u64, delta: i32, fraction: i32) needs { std.Unsafe, JobSystem, MovieUI, Drawing } {
+    JobSystem.lock(ctx+24)
+    let p = std.ffi.MutPtr.from_raw<Movie>(ctx+32)
+    let s = p.read()
+    if s.error == 0 {
+        let seek = s.seek
+        let playing = s.playing
+        movie_adjust(s.duration,s.position,s.ended,delta,fraction,mut seek,mut playing)
+        s.seek = seek
+        s.playing = playing
+        p.write(s)
+        let _ = MovieUI.signal(std.ffi.Ptr.from_raw<u64>(ctx+16).read())
+    }
+    JobSystem.unlock(ctx+24)
+    let _ = Drawing.invalidate(std.ffi.Ptr.from_raw<u64>(ctx).read(),0,0)
+}
+
+@export("lx_video_key")
+pub fn movie_key(ctx: u64, vk: i32) -> i32 {
+    if ctx == 0 || (vk != 80 && vk != 75 && vk != 74 && vk != 76) { return 0 }
+    provide { std.Unsafe, JobSystem, MovieUI, Drawing } {
+        movie_change(ctx,if vk == 74 { -5 } else if vk == 76 { 5 } else { 0 },-1)
+    }
+    1
+}
+
+@export("lx_video_proc")
+pub fn movie_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, Windows, Drawing, MovieUI, JobSystem } {
+        let ctx = window_context(hwnd,msg,l)
+        if ctx == 0 { return Windows.defaultProc(hwnd,msg,w,l) }
+        if msg == 20 { return 1 }
+        if msg == 0x318 { movie_paint(hwnd,ctx,w); return 0 }
+        if msg == 15 {
+            let paint = [0u64;9]
+            let dc = Drawing.begin(hwnd,mut paint)
+            if dc != 0 { movie_paint(hwnd,ctx,dc) }
+            let _ = Drawing.end(hwnd,paint)
+            return 0
+        }
+        if msg == 0x201 {
+            let style = PaintStyle {}
+            Drawing.style(mut style)
+            let r = WinRect {}
+            let _ = Drawing.client(hwnd,mut r)
+            let left = paint_px(139,style.dpi)
+            let right = r.right-paint_px(157,style.dpi)
+            let x = (l & 65535).to_i32()
+            let y = ((l >> 16) & 65535).to_i32()
+            let part = if y >= r.bottom-paint_px(46,style.dpi) && x >= left && x < right { MovieUI.mul(x-left,1000,right-left) } else { -1 }
+            movie_change(ctx,0,part)
+            return 0
+        }
+        if msg == 2 {
+            JobSystem.lock(ctx+24)
+            std.ffi.MutPtr.from_raw<i32>(ctx+32).write(1)
+            let _ = MovieUI.signal(std.ffi.Ptr.from_raw<u64>(ctx+16).read())
+            JobSystem.unlock(ctx+24)
+            let _ = Windows.set(hwnd,-21,0)
+            MovieUI.retired(ctx)
+            return 0
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}
+
+@export("lx_video_window")
+pub fn movie_window(parent: u64, ctx: u64, cls: u64, proc: u64) -> u64 {
+    provide { std.Unsafe, Windows, Drawing, Popup, MovieUI } {
+        let wake = MovieUI.event(0,0,0,0)
+        if wake == 0 { return 0 }
+        std.ffi.MutPtr.from_raw<u64>(ctx+16).write(wake)
+        let style = PaintStyle {}
+        Drawing.style(mut style)
+        let module = Windows.module(0)
+        let wc = WindowClass { proc, instance:module, name:cls, cursor:Popup.cursor(0,32649) }
+        let _ = Popup.register(wc)
+        let r = WinRect {}
+        let _ = Drawing.client(parent,mut r)
+        Popup.create(0,cls,Windows.string(534),0x40000000,1,paint_px(54,style.dpi),r.right-2,r.bottom-paint_px(96,style.dpi),parent,0,module,ctx)
+    }
+}

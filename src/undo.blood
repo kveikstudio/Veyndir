@@ -24,6 +24,7 @@ pub fn undo_push(mut slots: [u64], mut count: u64, batch: u64) -> u64 {
 
 // BY_HANDLE_FILE_INFORMATION contains thirteen DWORDs. Keep both halves
 // of every identity, size and time field. Last access is intentionally ignored.
+@derive(Copy)
 @repr(C)
 pub struct UndoStamp {
     attrs: u32 = 0
@@ -52,21 +53,10 @@ pub fn undo_unchanged(kind: i32, a: UndoStamp, b: UndoStamp) -> i32 {
 }
 
 extern service UndoShell {
-    fn plan(job: u64) -> i32 = "lx_undo_plan"
-    fn open(job: u64) -> i32 = "lx_undo_open"
-    fn collision(job: u64, i: u32) -> i32 = "lx_undo_collision"
-    fn queue(job: u64, i: u32) -> i32 = "lx_undo_queue"
-    fn perform(job: u64) -> i32 = "lx_undo_perform"
-    fn collect(job: u64, i: u32) -> i32 = "lx_undo_collect"
-    fn next(step: u64) -> u64 = "lx_undo_next"
-    fn folder(step: u64) -> i32 = "lx_undo_folder"
     fn confirm(step: u64, count: u32, folders: u32) -> i32 = "lx_undo_confirm"
-    fn kind(step: u64) -> i32 = "lx_undo_kind"
     fn unchanged(step: u64) -> i32 = "lx_undo_check"
-    fn restore(step: u64) -> i32 = "lx_undo_restore"
     fn inverse(step: u64) -> i32 = "lx_undo_inverse"
     fn recycle(step: u64) -> i32 = "lx_undo_recycle"
-    fn consume(step: u64) -> u64 = "lx_undo_consume"
     fn discard() -> i32 = "lx_undo_discard"
 }
 
@@ -76,56 +66,257 @@ fn undo_result(count: u32, done: u32, skipped: u32, missing: bool, success: bool
     0
 }
 
-// Decide the entire queue before committing. A cancelled operation can
-// still have successful results. Collect every sink before reporting it.
-fn undo_transfer(job: u64, kind: i32, count: u32) -> i32 needs { UndoShell } {
-    if count == 0 || (kind != undo_copy && kind != undo_move && kind != undo_bin) { return 0 }
-    let choice = if kind == undo_bin { 1 } else { UndoShell.plan(job) }
+// The only native adapters here are COM vtable calls and the conflict dialog.
+// Hold no references to a file operation after its last sink has been visited.
+extern service UndoNative {
+    fn clipboard_format(@ptr name: [u16]) -> u32 = "RegisterClipboardFormatW"
+    fn clipboard_data(format: u32) -> u64 = "GetClipboardData"
+    fn block_size(block: u64) -> u64 = "GlobalSize"
+    fn lock(block: u64) -> u64 = "GlobalLock"
+    fn unlock(block: u64) -> i32 = "GlobalUnlock"
+    fn warning(owner: u64, message: u64, title: u64, flags: u32) -> i32 = "MessageBoxW"
+    fn calloc(n: u64, bytes: u64) -> u64 = "calloc"
+    fn duplicate(path: u64) -> u64 = "_wcsdup"
+    fn free(ptr: u64) = "free"
+    fn co_free(ptr: u64) = "CoTaskMemFree"
+    fn compare(a: u64, b: u64) -> i32 = "lstrcmpW"
+    fn length(path: u64) -> u64 = "wcslen"
+    fn attributes(path: u64) -> u32 = "GetFileAttributesW"
+    fn error() -> u32 = "GetLastError"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn open(path: u64, access: u32, sharing: u32, security: u64, mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn stamp(handle: u64, mut info: UndoStamp) -> i32 = "GetFileInformationByHandle"
+    fn retain(item: u64) = "lx_undo_retain"
+    fn release(item: u64) = "lx_undo_release"
+    fn plan(ctx: u64, source: u64, count: u32, moving: i32) -> i32 = "lx_undo_plan"
+    fn collision(ctx: u64, i: u32) -> i32 = "lx_undo_collision"
+    fn ready(ctx: u64, i: u32, mut name: u64) -> i32 = "lx_undo_ready"
+    fn operation(recycling: i32) -> u64 = "lx_undo_op"
+    fn item(path: u64) -> u64 = "lx_undo_item"
+    fn sink() -> u64 = "lx_undo_sink"
+    fn queue(op: u64, kind: i32, item: u64, dest: u64, name: u64, sink: u64) -> i32 = "lx_undo_queue"
+    fn perform(op: u64) -> i32 = "lx_undo_perform"
+    fn result(sink: u64) -> u64 = "lx_undo_result"
+    fn name(item: u64) -> u64 = "lx_undo_name"
+    fn push(step: u64) = "lx_undo_commit"
+}
+
+// Windows x64 UndoStep. The native adapter asserts the offsets of the
+// pointer fields and the stamp. The record owns both names and one COM ref.
+fn undo_field(step: u64, offset: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(step+offset).read()
+}
+
+fn undo_consume(step: u64) -> u64 needs { std.Unsafe, UndoNative } {
+    let next = undo_field(step,0)
+    UndoNative.free(undo_field(step,16))
+    UndoNative.free(undo_field(step,24))
+    let bin = undo_field(step,32)
+    if bin != 0 { UndoNative.release(bin) }
+    UndoNative.free(step)
+    next
+}
+
+@export("lx_undo_free")
+pub fn undo_free(head: u64) {
+    provide { std.Unsafe, UndoNative } {
+        let step = head
+        while step != 0 { step = undo_consume(step) }
+    }
+}
+
+fn undo_snapshot(path: u64, step: u64) -> bool needs { std.Unsafe, UndoNative } {
+    // Metadata only. Inspect the reparse point itself.
+    let f = UndoNative.open(path,128,7,0,3,0x02200000,0)
+    if f == invalid_find { return false }
+    let stamp = UndoStamp {}
+    let ok = UndoNative.stamp(f,mut stamp) != 0 && (stamp.file_high != 0 || stamp.file_low != 0)
+    let _ = UndoNative.close(f)
+    if ok { std.ffi.MutPtr.from_raw<UndoStamp>(step+40).write(stamp) }
+    ok
+}
+
+fn undo_record(kind: i32, original: u64, current: u64, bin: u64) -> u64 needs { std.Unsafe, UndoNative } {
+    let step = UndoNative.calloc(1,96)
+    if step == 0 { return 0 }
+    std.ffi.MutPtr.from_raw<i32>(step+8).write(kind)
+    if original != 0 {
+        let name = UndoNative.duplicate(original)
+        if name == 0 { UndoNative.free(step); return 0 }
+        std.ffi.MutPtr.from_raw<u64>(step+16).write(name)
+    }
+    if current != 0 {
+        let name = UndoNative.duplicate(current)
+        std.ffi.MutPtr.from_raw<u64>(step+24).write(name)
+        if name == 0 || !undo_snapshot(current,step) {
+            let _ = undo_consume(step)
+            return 0
+        }
+    }
+    if bin != 0 {
+        UndoNative.retain(bin)
+        std.ffi.MutPtr.from_raw<u64>(step+32).write(bin)
+    }
+    step
+}
+
+@export("lx_undo_record")
+pub fn undo_make_record(kind: i32, original: u64, current: u64, bin: u64) -> u64 {
+    provide { std.Unsafe, UndoNative } { undo_record(kind,original,current,bin) }
+}
+
+// A shell collision can change the name. Never infer the actual target
+// from the request and never record a file as a copy of itself.
+fn undo_capture(kind: i32, source: u64, result: u64) -> u64 needs { std.Unsafe, UndoNative } {
+    if kind == undo_bin { return undo_record(kind,source,0,result) }
+    let target = UndoNative.name(result)
+    if target == 0 { return 0 }
+    let record = if UndoNative.compare(source,target) == 0 { 0u64 }
+                 else { undo_record(kind,source,target,0) }
+    UndoNative.co_free(target)
+    record
+}
+
+struct UndoTransfer {
+    plan: u64
+    paths: u64
+    destination: u64
+    flags: u64
+    sinks: u64
+    op: u64
+    dest: u64
+    kind: i32
+    count: u32
+    track: bool
+    missing: i32 = 0
+}
+
+fn undo_queue(t: UndoTransfer, i: u32) -> bool needs { std.Unsafe, UndoNative } {
+    let name = 0u64
+    if t.kind != undo_bin && UndoNative.ready(t.plan,i,mut name) == 0 { return false }
+    let source = std.ffi.Ptr.from_raw<u64>(t.paths).read_at(i.to_u64())
+    if source == 0 { return false }
+    let sink = UndoNative.sink()
+    if sink == 0 { return false }
+    std.ffi.MutPtr.from_raw<u64>(t.sinks).write_at(i.to_u64(),sink)
+    let item = UndoNative.item(source)
+    if item == 0 { return false }
+    let ok = UndoNative.queue(t.op,t.kind,item,t.dest,name,sink)
+    UndoNative.release(item)
+    ok != 0
+}
+
+fn undo_transfer(mut t: UndoTransfer) -> i32 needs { std.Unsafe, UndoNative } {
+    let moving = if t.kind == undo_move { 1 } else { 0 }
+    let choice = if t.kind == undo_bin { 1 } else { UndoNative.plan(t.plan,t.paths,t.count,moving) }
     if choice < 1 { return choice }
-    if UndoShell.open(job) == 0 { return 0 }
+    t.op = UndoNative.operation(if t.kind == undo_bin { 1 } else { 0 })
+    if t.op == 0 { return 0 }
+    if t.kind != undo_bin {
+        t.dest = UndoNative.item(t.destination)
+        if t.dest == 0 { return 0 }
+    }
     let skipped = 0u32
-    for i in 0..count {
-        if choice == 2 && UndoShell.collision(job, i) != 0 {
+    for i in 0..t.count {
+        if choice == 2 && UndoNative.collision(t.plan,i) != 0 {
             skipped += 1
             continue
         }
-        if UndoShell.queue(job, i) == 0 { return 0 }
+        if !undo_queue(t,i) { return 0 }
     }
-    let success = skipped == count || UndoShell.perform(job) != 0
+    let success = skipped == t.count || UndoNative.perform(t.op) != 0
     let done = 0u32
-    let missing = false
-    for i in 0..count {
-        let result = UndoShell.collect(job, i)
-        if result != 0 { done += 1 }
-        if result < 0 { missing = true }
+    let head = 0u64
+    // Even a cancelled shell operation can have completed individual files.
+    for i in 0..t.count.to_u64() {
+        let sink = std.ffi.Ptr.from_raw<u64>(t.sinks).read_at(i)
+        if sink == 0 { continue }
+        let result = UndoNative.result(sink)
+        if result == 0 { continue }
+        if t.flags != 0 { std.ffi.MutPtr.from_raw<u8>(t.flags).write_at(i,1) }
+        done += 1
+        if !t.track { continue }
+        let record = undo_capture(t.kind,std.ffi.Ptr.from_raw<u64>(t.paths).read_at(i),result)
+        if record == 0 { t.missing += 1; continue }
+        std.ffi.MutPtr.from_raw<u64>(record).write(head)
+        head = record
     }
-    undo_result(count, done, skipped, missing, success)
+    if head != 0 { UndoNative.push(head) }
+    undo_result(t.count,done,skipped,t.missing != 0,success)
 }
 
 @export("lx_undo_transfer")
-pub fn undo_transfer_start(job: u64, kind: i32, count: u32) -> i32 {
-    provide { UndoShell } { undo_transfer(job, kind, count) }
+pub fn undo_transfer_start(plan: u64, paths: u64, dest: u64, flags: u64, kind: i32, count: u32, track: i32, mut missing: i32) -> i32 {
+    if count == 0 || paths == 0 || (kind != undo_copy && kind != undo_move && kind != undo_bin) { return 0 }
+    provide { std.Unsafe, UndoNative } {
+        let sinks = UndoNative.calloc(count.to_u64(),8)
+        if sinks == 0 { return 0 }
+        let t = UndoTransfer { plan, paths, destination: dest, flags, sinks, op: 0, dest: 0, kind, count, track: track != 0 }
+        let status = undo_transfer(mut t)
+        missing = t.missing
+        if t.op != 0 { UndoNative.release(t.op) }
+        if t.dest != 0 { UndoNative.release(t.dest) }
+        for i in 0..count.to_u64() {
+            let sink = std.ffi.Ptr.from_raw<u64>(sinks).read_at(i)
+            if sink != 0 { UndoNative.release(sink) }
+        }
+        UndoNative.free(sinks)
+        status
+    }
 }
 
-fn undo_one(step: u64) -> bool needs { UndoShell } {
-    let kind = UndoShell.kind(step)
-    if kind == undo_bin { return UndoShell.restore(step) != 0 }
+// Never merge or overwrite on restore. The shell still uses rename-on-
+// collision if another process creates a new file after this check.
+fn undo_restore(step: u64) -> bool needs { std.Unsafe, UndoNative } {
+    let original = undo_field(step,16)
+    if original == 0 || UndoNative.attributes(original) != 0xffffffff || UndoNative.error() != 2 { return false }
+    let parent = UndoNative.duplicate(original)
+    if parent == 0 { return false }
+    let path = std.ffi.MutPtr.from_raw<u16>(parent)
+    let n = UndoNative.length(parent)
+    let leaf = n
+    while leaf != 0 && path.read_at(leaf-1) != 92 { leaf -= 1 }
+    if leaf == 0 || leaf == n { UndoNative.free(parent); return false }
+    let cut = if leaf == 3 && path.read_at(1) == 58 { leaf } else { leaf-1 }
+    path.write_at(cut,0)
+    let dest = UndoNative.item(parent)
+    UndoNative.free(parent)
+    if dest == 0 { return false }
+    let bin = undo_field(step,32)
+    let src = if bin != 0 { bin } else { UndoNative.item(undo_field(step,24)) }
+    let op = UndoNative.operation(0)
+    let sink = UndoNative.sink()
+    let ok = false
+    if src != 0 && op != 0 && sink != 0 && UndoNative.queue(op,undo_move,src,dest,original+leaf*2,sink) != 0 {
+        let _ = UndoNative.perform(op)
+        ok = UndoNative.result(sink) != 0
+    }
+    if op != 0 { UndoNative.release(op) }
+    if src != 0 && bin == 0 { UndoNative.release(src) }
+    UndoNative.release(dest)
+    if sink != 0 { UndoNative.release(sink) }
+    ok
+}
+
+fn undo_one(step: u64) -> bool needs { UndoShell, UndoNative, std.Unsafe } {
+    let kind = std.ffi.Ptr.from_raw<i32>(step+8).read()
+    if kind == undo_bin { return undo_restore(step) }
     if kind == undo_copy { return UndoShell.unchanged(step) != 0 && UndoShell.recycle(step) != 0 }
     if kind != undo_move && kind != undo_rename && kind != undo_mkdir { return false }
     let result = UndoShell.inverse(step)
     if result == 1 { return true }
     // Only a move across volumes can fall back to a shell restore.
-    result == -1 && kind == undo_move && UndoShell.restore(step) != 0
+    result == -1 && kind == undo_move && undo_restore(step)
 }
 
-fn undo_apply(batch: u64, mut refresh: i32) -> u64 needs { UndoShell } {
+fn undo_apply(batch: u64, mut refresh: i32) -> u64 needs { UndoShell, UndoNative, std.Unsafe } {
     let step = batch
     let count = 0u32
     let folders = 0u32
     while step != 0 {
         count += 1
-        if UndoShell.folder(step) != 0 { folders += 1 }
-        step = UndoShell.next(step)
+        if (std.ffi.Ptr.from_raw<u32>(step+40).read() & 16) != 0 { folders += 1 }
+        step = undo_field(step,0)
     }
     if batch == 0 || UndoShell.confirm(batch, count, folders) == 0 { return batch }
     refresh = 1
@@ -135,17 +326,17 @@ fn undo_apply(batch: u64, mut refresh: i32) -> u64 needs { UndoShell } {
             // Preserve the unprocessed suffix for retry unless the user
             // explicitly discards its history. Never delete those files.
             if UndoShell.discard() == 0 { return step }
-            while step != 0 { step = UndoShell.consume(step) }
+            while step != 0 { step = undo_consume(step) }
             return 0
         }
-        step = UndoShell.consume(step)
+        step = undo_consume(step)
     }
     0
 }
 
 @export("lx_undo_apply")
 pub fn undo_apply_start(batch: u64, mut refresh: i32) -> u64 {
-    provide { UndoShell } { undo_apply(batch, mut refresh) }
+    provide { UndoShell, UndoNative, std.Unsafe } { undo_apply(batch, mut refresh) }
 }
 
 test "undo history evicts the oldest whole batch only" {
@@ -184,4 +375,54 @@ test "undo batch distinguishes skipped cancelled and partially tracked operation
     assert undo_result(2, 2, 0, true, true) == 2
     assert undo_result(2, 0, 2, false, true) == 2
     assert undo_result(2, 0, 0, false, false) == 0
+}
+
+// Shell preferred drop effect. The clipboard remains open in Selection.
+// Accept a DWORD only if the movable block is present and large enough.
+@export("lx_undo_effect")
+pub fn undo_drop_effect() -> u32 {
+    provide { UndoNative, std.Unsafe } {
+        // CFSTR_PREFERREDDROPEFFECT ("Preferred DropEffect").
+        let format = UndoNative.clipboard_format([80u16,114,101,102,101,114,114,101,100,32,68,114,111,112,69,102,102,101,99,116,0])
+        if format == 0 { return 0 }
+        let block = UndoNative.clipboard_data(format)
+        if block == 0 || UndoNative.block_size(block) < 4 { return 0 }
+        let data = UndoNative.lock(block)
+        if data == 0 { return 0 }
+        let effect = std.ffi.Ptr.from_raw<u32>(data).read()
+        let _ = UndoNative.unlock(block)
+        effect
+    }
+}
+
+// One borrowed UTF-16 block, including its terminating NUL. Validate
+// available space before touching the previous line's terminator.
+@export("lx_undo_clip_put")
+pub fn undo_clip_put(mut block: [u16], pos: u64, text: [u16]) -> i32 {
+    if pos >= block.len() { return 0 }
+    let separator = if pos == 0 { 0u64 } else { 2u64 }
+    if separator >= block.len()-pos || text.len() >= block.len()-pos-separator { return 0 }
+    if pos != 0 { block[pos] = 13; block[pos+1] = 10 }
+    for i in 0..text.len() { block[pos+separator+i] = text[i] }
+    block[pos+separator+text.len()] = 0
+    1
+}
+
+@export("lx_undo_prompt")
+pub fn undo_prompt(owner: u64, message: u64, title: u64, destructive: i32, warning: i32) -> i32 {
+    // Yes/No, default to No for destructive actions or discarded history.
+    let icon = if warning != 0 { 48u32 } else { 32u32 }
+    let button = if destructive != 0 { 256u32 } else { 0u32 }
+    provide { UndoNative } {
+        if UndoNative.warning(owner,message,title,4 | icon | button) == 6 { 1 } else { 0 }
+    }
+}
+
+test "undo path clipboard leaves the previous line intact if capacity is exhausted" {
+    let block = [0u16;5]
+    assert undo_clip_put(mut block,0,[65u16]) == 1
+    assert undo_clip_put(mut block,1,[66u16,67]) == 0
+    assert block[1] == 0
+    assert undo_clip_put(mut block,1,[66u16]) == 1
+    assert block[1] == 13 && block[2] == 10 && block[3] == 66 && block[4] == 0
 }

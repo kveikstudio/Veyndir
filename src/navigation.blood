@@ -1,0 +1,64 @@
+namespace veyndir
+
+extern service Navigation {
+    fn failed() = "lx_nav_failed"
+    fn reset() -> u64 = "lx_nav_reset"
+    fn install(@ptr path: [u16], options: i32) = "lx_nav_install"
+    fn page(handle: u64, @ptr data: [u16], local: i32, force: i32) = "lx_nav_page"
+    fn reuse(force: i32) = "lx_nav_reuse"
+    fn sidebar(@ptr path: [u16], watch: u64) = "lx_nav_sidebar"
+    fn schedule() = "lx_nav_schedule"
+    fn select(@ptr highlight: [u16]) -> i32 = "lx_nav_select"
+    fn unregistered() = "lx_nav_unregistered"
+    fn equal(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
+    fn setText(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    fn cancel(watch: u64) -> i32 = "FindCloseChangeNotification"
+    fn revoke(hwnd: u64) -> i32 = "RevokeDragDrop"
+}
+
+// Open before replacing the current view. An empty directory still has
+// a valid listing even though FindFirstFileExW returned INVALID_HANDLE_VALUE.
+fn load_directory(path: [u16], options: i32) -> i32 needs { Ui, Navigation, Directory, DirectoryPage, MainUI, Events } {
+    let n = path_length(path)
+    if n == 0 || n >= path.len() { return 0 }
+    let data = [0u16;296]
+    let handle = start_listing(path[..n],mut data,0)
+    if handle == 0 { Navigation.failed(); return 0 }
+    let old = [0u16;32768]
+    let _ = Ui.seed(3,mut old)
+    let same = Navigation.equal(old,path) == 0
+    let highlight = [0u16;260]
+    let length = path_length(old)
+    if !same && length > 0 && length < 260 {
+        let start = length
+        while start > 0 && old[start-1] != 92 { start -= 1 }
+        for i in start..length { highlight[i-start] = old[i] }
+        if Ui.parent(mut old) == 0 || Navigation.equal(path,old) != 0 { highlight[0] = 0 }
+    }
+    let hwnd = Navigation.reset()
+    let s = MainState {}
+    MainUI.state(mut s)
+    if s.watch != 0 && s.watch != invalid_find { let _ = Navigation.cancel(s.watch) }
+    let _ = Events.send(s.list,0x102f,0,0)
+    Navigation.install(path,options)
+    if !same || s.search != 0 { let _ = Navigation.setText(s.filter,[0u16]) }
+    let _ = Events.send(s.filter,0xcf,0,0)
+    let local = n >= 2 && path[1] == 58 && Directory.drive([path[0],58u16,92u16,0u16]) == 3
+    Navigation.page(handle,data,if local { 1 } else { 0 },options & 4)
+    MainUI.state(mut s)
+    let delayed = s.loading != 0 || (s.first != 0 && s.pending != 0 && DirectoryPage.timer(hwnd,5,16,0) != 0)
+    if !delayed { Navigation.reuse(options & 4) }
+    Navigation.sidebar(path,if local { Directory.watch(path,0,3) } else { 0 })
+    MainUI.rebuild()
+    let _ = Events.focus(s.list)
+    if !delayed { Navigation.schedule() }
+    let registered = Navigation.select(highlight) != 0
+    if !same || !registered {
+        if registered {
+            let _ = Navigation.revoke(s.list)
+            Navigation.unregistered()
+        }
+        let _ = DirectoryPage.timer(hwnd,3,200,0)
+    }
+    1
+}

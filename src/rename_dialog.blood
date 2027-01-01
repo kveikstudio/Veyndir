@@ -1,0 +1,136 @@
+namespace veyndir
+
+// The native plan owns the file identities, strings and undo nodes. Windows
+// owns the child controls, so no HWNDs need to be retained in that plan.
+extern service BatchRename {
+    fn adjust(mut area: WinRect, style: u32, menu: i32) -> i32 = "AdjustWindowRect"
+    fn child(hwnd: u64, id: i32) -> u64 = "GetDlgItem"
+    fn text(hwnd: u64, @ptr mut buf: [u16], capacity: i32) -> i32 = "GetWindowTextW"
+    fn write(hwnd: u64, @ptr buf: [u16]) -> i32 = "SetWindowTextW"
+    fn enabled(hwnd: u64) -> i32 = "IsWindowEnabled"
+    fn timer(hwnd: u64, id: u64, delay: u32, callback: u64) -> u64 = "SetTimer"
+    fn preview(plan: u64, @ptr pattern: [u16], @ptr find: [u16], @ptr replacement: [u16],
+               @ptr mut label: [u16]) -> i32 = "lx_rename_preview"
+    fn finish(plan: u64, result: i32) = "lx_rename_finish"
+    fn notify(plan: u64, detail: u64) -> i32 = "lx_rename_notify"
+}
+
+fn rename_preview(h: u64, plan: u64) -> bool needs { Drawing, BatchRename, Popup } {
+    let pattern = [0u16; 256]
+    let find = [0u16; 256]
+    let replacement = [0u16; 256]
+    let label = [0u16; 128]
+    let _ = BatchRename.text(BatchRename.child(h,12),mut pattern,256)
+    let _ = BatchRename.text(BatchRename.child(h,10),mut find,256)
+    let _ = BatchRename.text(BatchRename.child(h,11),mut replacement,256)
+    let ready = BatchRename.preview(plan,pattern,find,replacement,mut label)
+    let _ = BatchRename.write(BatchRename.child(h,14),label)
+    let _ = Popup.enable(BatchRename.child(h,1),ready)
+    let _ = Drawing.invalidate(BatchRename.child(h,13),0,1)
+    ready != 0
+}
+
+@export("lx_rename_proc")
+pub fn rename_proc(h: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { Windows, Drawing, BatchRename, Popup } {
+        if msg == 0x138 || msg == 0x133 { return window_static(w) }
+        if msg == 20 {
+            let r = WinRect {}
+            let paint = PaintStyle {}
+            Drawing.style(mut paint)
+            let _ = Drawing.client(h,mut r)
+            let _ = Drawing.fill(w,r,paint.background)
+            return 1
+        }
+        let plan = Windows.get(h,-21)
+        if plan != 0 {
+            if msg == 16 { BatchRename.finish(plan,-1); return 0 }
+            if msg == 0x113 && w == 1 {
+                let _ = Windows.stop(h,1)
+                let _ = rename_preview(h,plan)
+                return 0
+            }
+            if msg == 0x111 {
+                let apply = BatchRename.child(h,1)
+                if ((w >> 16) & 65535) == 0x300 {
+                    let _ = Popup.enable(apply,0)
+                    if BatchRename.timer(h,1,100,0) == 0 { let _ = rename_preview(h,plan) }
+                } else if (w & 65535) == 2 {
+                    BatchRename.finish(plan,-1)
+                } else if (w & 65535) == 1 && BatchRename.enabled(apply) != 0 && rename_preview(h,plan) {
+                    BatchRename.finish(plan,1)
+                }
+                return 0
+            }
+            if msg == 0x4e && l != 0 && BatchRename.notify(plan,l) != 0 { return 0 }
+        }
+        Windows.defaultProc(h,msg,w,l)
+    }
+}
+
+fn rename_editor(h: u64, id: u64, x: i32, width: i32, paint: PaintStyle) -> u64 needs { Windows, Drawing } {
+    let dpi = paint.dpi
+    let edit = window_control(h,[69u16,68,73,84,0],0,0x810080,
+        paint_px(x,dpi),paint_px(38,dpi),paint_px(width,dpi),paint_px(26,dpi),id,paint.face,0)
+    if edit != 0 { let _ = Drawing.send(edit,0xc5,255,0) }
+    edit
+}
+
+fn rename_controls(h: u64, n: i32, paint: PaintStyle) -> u64 needs { Windows, Drawing, BatchRename } {
+    let dpi = paint.dpi
+    let face = paint.face
+    let _ = window_label(h,Windows.string(166),0,paint_px(18,dpi),paint_px(14,dpi),paint_px(174,dpi),paint_px(21,dpi),face)
+    let _ = window_label(h,Windows.string(452),0,paint_px(203,dpi),paint_px(14,dpi),paint_px(173,dpi),paint_px(21,dpi),face)
+    let _ = window_label(h,Windows.string(453),0,paint_px(388,dpi),paint_px(14,dpi),paint_px(300,dpi),paint_px(21,dpi),face)
+    let find = rename_editor(h,10,18,172,paint)
+    let replacement = rename_editor(h,11,203,172,paint)
+    let pattern = rename_editor(h,12,388,320,paint)
+    if find == 0 || replacement == 0 || pattern == 0 { return 0 }
+    let _ = BatchRename.write(pattern,[123u16,110,97,109,101,125,0])
+    let _ = window_label(h,Windows.string(454),0,paint_px(18,dpi),paint_px(75,dpi),paint_px(690,dpi),paint_px(27,dpi),face)
+    let grid = window_list(h,0x809000,paint_px(18,dpi),paint_px(105,dpi),paint_px(690,dpi),paint_px(275,dpi),13,face,0)
+    if grid == 0 { return 0 }
+    Windows.theme(h)
+    let _ = Drawing.send(grid,0x1036,0,0x14020)
+    window_column(grid,0,455,paint_px(278,dpi))
+    window_column(grid,1,45,paint_px(278,dpi))
+    window_column(grid,2,456,paint_px(104,dpi))
+    let _ = Drawing.send(grid,0x102f,n.to_u64(),0)
+    let summary = window_control(h,[83u16,84,65,84,73,67,0],0,0,paint_px(18,dpi),paint_px(402,dpi),
+        paint_px(360,dpi),paint_px(25,dpi),14,face,0)
+    let cancel = window_button(h,Windows.string(396),0,paint_px(448,dpi),paint_px(395,dpi),paint_px(118,dpi),paint_px(34,dpi),2,face)
+    let apply = window_button(h,Windows.string(146),1,paint_px(577,dpi),paint_px(395,dpi),paint_px(131,dpi),paint_px(34,dpi),1,face)
+    if summary == 0 || cancel == 0 || apply == 0 { return 0 }
+    find
+}
+
+@export("lx_rename_dialog")
+pub fn rename_dialog(owner: u64, name: u64, callback: u64, plan: u64, done: u64, n: i32) -> i32 {
+    provide { Windows, Drawing, Popup, BatchRename } {
+        let paint = PaintStyle {}
+        Drawing.style(mut paint)
+        let module = Windows.module(0)
+        let desc = WindowClass { proc: callback, instance: module, cursor: Popup.cursor(0,32512),
+                                 brush: paint.background, name }
+        let _ = Popup.register(desc)
+        let style = 0x80c80000u32
+        let box = WinRect { right: paint_px(726,paint.dpi), bottom: paint_px(446,paint.dpi) }
+        let parent = WinRect {}
+        if BatchRename.adjust(mut box,style,0) == 0 || Popup.bounds(owner,mut parent) == 0 { return 0 }
+        let width = box.right-box.left
+        let height = box.bottom-box.top
+        let h = Popup.create(1,name,Windows.string(451),style,(parent.left+parent.right-width)/2,
+                             (parent.top+parent.bottom-height)/2,width,height,owner,0,module,0)
+        if h == 0 { return 0 }
+        let find = rename_controls(h,n,paint)
+        if find == 0 { let _ = Windows.destroy(h); return 0 }
+        let _ = Windows.set(h,-21,plan)
+        if Windows.get(h,-21) != plan { let _ = Windows.destroy(h); return 0 }
+        let _ = rename_preview(h,plan)
+        modal_begin(owner,h,find)
+        let _ = Drawing.send(find,0xb1,0,0xffffffff)
+        dialog_loop(dialog_standard,h,0,done)
+        modal_end(owner,h,0)
+        1
+    }
+}

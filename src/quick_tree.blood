@@ -5,9 +5,8 @@ namespace veyndir
 extern service QuickSource {
     fn seed(ctx: u64, source: i32, index: i32) = "lx_quick_seed"
     fn active(ctx: u64) -> i32 = "lx_quick_active"
-    fn root(ctx: u64, source: i32, @ptr mut path: [u16]) -> i32 = "lx_quick_root"
     fn accept(ctx: u64, @ptr path: [u16]) -> i32 = "lx_quick_accept"
-    fn covered(ctx: u64, @ptr path: [u16]) -> i32 = "lx_quick_covered"
+    fn same(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
     fn current(seq: i32) -> i32 = "lx_peek_current"
 }
 
@@ -34,7 +33,7 @@ fn quick_branch(attr: u32) -> i32 {
     2
 }
 
-fn quick_walk(ctx: u64, mut path: [u16], used: u64, depth: i32) needs { QuickSource, Directory } {
+fn quick_walk(ctx: u64, base: [u16], home: [u16], mut path: [u16], used: u64, depth: i32) needs { QuickSource, Directory } {
     if depth > 220 || used < 1 || used > 32768-270 || QuickSource.active(ctx) == 0 { return }
     let data = [0u16;296]
     if append_leaf(mut path,used,[42u16]) == 0 { return }
@@ -47,8 +46,8 @@ fn quick_walk(ctx: u64, mut path: [u16], used: u64, depth: i32) needs { QuickSou
                 if n != 0 {
                     let end = append_leaf(mut path,used,data[find_name..find_name+n])
                     if end == 0 || QuickSource.accept(ctx,path) == 0 { break }
-                    if branch == 2 && QuickSource.covered(ctx,path) == 0 {
-                        quick_walk(ctx,mut path,end,depth+1)
+                    if branch == 2 && QuickSource.same(base,path) != 0 && QuickSource.same(home,path) != 0 {
+                        quick_walk(ctx,base,home,mut path,end,depth+1)
                     }
                 }
             }
@@ -59,18 +58,38 @@ fn quick_walk(ctx: u64, mut path: [u16], used: u64, depth: i32) needs { QuickSou
     path[used] = 0
 }
 
+fn quick_root(source: i32, base: [u16], home: [u16], mut path: [u16]) -> u64 needs { QuickSource, Directory } {
+    if source == 0 {
+        if base.len() <= 4 || base[1] != 58 || Directory.drive([base[0],58,92,0]) != 3 { return 0 }
+        for i in 0..base.len() { path[i] = base[i] }
+        return base.len()-1
+    }
+    if source == 1 {
+        if home.len() < 2 || QuickSource.same(home,base) == 0 { return 0 }
+        for i in 0..home.len() { path[i] = home[i] }
+        return home.len()-1
+    }
+    path[0] = (65+source-2).to_u16()
+    path[1] = 58
+    path[2] = 92
+    path[3] = 0
+    if Directory.drive(path) == 3 { 3 } else { 0 }
+}
+
 @export("lx_quick_tree")
-pub fn quick_tree(ctx: u64, drives: u32) {
+pub fn quick_tree(ctx: u64, drives: u32, base: [u16], home: [u16]) {
+    if base.is_empty() || home.is_empty() || base.len() > 32768 || home.len() > 260 ||
+        base[base.len()-1] != 0 || home[home.len()-1] != 0 { return }
     provide { QuickSource, Directory } {
         let path = [0u16;32768]
         // Current folder, home directory, then fixed drives in letter order.
         for source in 0..28 {
             if QuickSource.active(ctx) == 0 { break }
             if source >= 2 && (drives & (1u32 << (source-2).to_u32())) == 0 { continue }
-            let length = QuickSource.root(ctx,source.to_i32(),mut path)
+            let length = quick_root(source.to_i32(),base,home,mut path)
             if length <= 0 { continue }
             if source >= 2 && QuickSource.accept(ctx,path) == 0 { break }
-            quick_walk(ctx,mut path,length.to_u64(),0)
+            quick_walk(ctx,base,home,mut path,length,0)
         }
     }
 }

@@ -1,0 +1,134 @@
+namespace veyndir
+
+// A decoded RGB32 sample may be bottom up and padded on both axes.
+@repr(C)
+struct VideoSurface {
+    width: i32 = 0
+    height: i32 = 0
+    pitch: i32 = 0
+    left: i32 = 0
+    top: i32 = 0
+    right: i32 = 0
+    bottom: i32 = 0
+}
+
+@export("lx_video_geometry")
+pub fn video_geometry(size: u64, pitch: i32, x: i32, y: i32, w: i32, h: i32, mut s: VideoSurface) -> i32 {
+    let width = (size>>32).to_i32()
+    let height = (size & 0xffffffff).to_i32()
+    if width <= 0 || height <= 0 || width > 8192 || height > 8192 || width*height > 16777216 { return 0 }
+    let stride = if pitch == 0 { -width*4 } else { pitch }
+    if stride < -131072 || stride > 131072 || (stride > -width*4 && stride < width*4) { return 0 }
+    s = VideoSurface { width, height, pitch: stride, right: width, bottom: height }
+    if x >= 0 && y >= 0 && w > 0 && h > 0 && x <= width-w && y <= height-h {
+        s.left = x
+        s.top = y
+        s.right = x+w
+        s.bottom = y+h
+    }
+    1
+}
+
+extern service VideoPixels {
+    fn allocate(n: u64) -> u64 = "malloc"
+    fn copy(to: u64, source: u64, n: u64) -> u64 = "memcpy"
+}
+
+fn video_row(base: u64, s: VideoSurface, y: i32) -> u64 {
+    let row = if s.pitch < 0 { (s.height-1-y-s.top)*(-s.pitch) } else { (s.top+y)*s.pitch }
+    base+(row+s.left*4).to_u64()
+}
+
+// Return one malloc-owned frame. The COM lock is held for this entire call.
+@export("lx_video_pixels")
+pub fn video_pixels(source: u64, n: u32, s: VideoSurface, mw: i32, mh: i32, mut out_w: i32, mut out_h: i32) -> u64 {
+    if source == 0 || s.width <= 0 || s.height <= 0 || s.width > 8192 || s.height > 8192 ||
+       s.left < 0 || s.top < 0 || s.right > s.width || s.bottom > s.height ||
+       s.right <= s.left || s.bottom <= s.top || s.pitch < -131072 || s.pitch > 131072 { return 0 }
+    let pitch = if s.pitch < 0 { -s.pitch } else { s.pitch }
+    if pitch < s.width*4 || (pitch*(s.height-1)+s.width*4).to_u32() > n { return 0 }
+    let w = s.right-s.left
+    let h = s.bottom-s.top
+    let scale = (w+1439)/1440
+    if (h+1079)/1080 > scale { scale = (h+1079)/1080 }
+    let dw = w/scale
+    let dh = h/scale
+    if dw < 1 { dw = 1 }
+    if dh < 1 { dh = 1 }
+    if mw != 0 {
+        let fit = RasterPlan {}
+        if mw < 1 || mh < 1 || mw > 1024 || mh > 1024 || raster_plan(w,h,mw,mh,1,1,mut fit) == 0 { return 0 }
+        dw = fit.width
+        dh = fit.height
+    }
+    provide { std.Unsafe, VideoPixels } {
+        let dst = VideoPixels.allocate((dw*dh*4).to_u64())
+        if dst == 0 { return 0 }
+        for row in 0..dh.to_u64() {
+            let y = row.to_i32()
+            let to = dst+(y*dw*4).to_u64()
+            if mw == 0 {
+                let from = video_row(source,s,y*scale)
+                if scale == 1 { let _ = VideoPixels.copy(to,from,(dw*4).to_u64()) }
+                else {
+                    for x in 0..dw.to_u64() {
+                        let color = std.ffi.Ptr.from_raw<u32>(from+x*scale.to_u64()*4).read()
+                        std.ffi.MutPtr.from_raw<u32>(to+x*4).write(color)
+                    }
+                }
+                continue
+            }
+            let a = video_row(source,s,(4*y+1)*h/(4*dh))
+            let b = video_row(source,s,(4*y+3)*h/(4*dh))
+            for col in 0..dw.to_u64() {
+                let x = col.to_i32()
+                let i = (((4*x+1)*w/(4*dw))*4).to_u64()
+                let j = (((4*x+3)*w/(4*dw))*4).to_u64()
+                for c in 0..3 {
+                    let sum = std.ffi.Ptr.from_raw<u8>(a+i+c).read().to_u32() + std.ffi.Ptr.from_raw<u8>(a+j+c).read().to_u32() +
+                              std.ffi.Ptr.from_raw<u8>(b+i+c).read().to_u32() + std.ffi.Ptr.from_raw<u8>(b+j+c).read().to_u32()
+                    std.ffi.MutPtr.from_raw<u8>(to+col*4+c).write(((sum+2)/4).to_u8())
+                }
+                std.ffi.MutPtr.from_raw<u8>(to+col*4+3).write(255)
+            }
+        }
+        out_w = dw
+        out_h = dh
+        dst
+    }
+}
+
+@export("lx_video_local")
+pub fn video_local(path: [u16], thumb: i32) -> u64 {
+    let n = path.len()
+    if n < 4 || n >= 32768 || path[1] != 58 || path[2] != 92 { return 0 }
+    provide { Directory, FileBytes } {
+        let drive = Directory.drive([path[0],58,92,0])
+        if drive == 4 || (thumb != 0 && drive != 3) { return 0 }
+        let copy = Vec.filled<u16>(n+1,0)
+        for i in 0..n {
+            if path[i] == 0 { return 0 }
+            if thumb != 0 && i > 2 && (path[i] == 92 || path[i] == 47) && (Directory.attributes(copy) & 0x441400) != 0 { return 0 }
+            copy[i] = path[i]
+        }
+        let attr = Directory.attributes(copy)
+        if (attr & 0x441010) != 0 { return 0 }
+        if thumb == 0 { return 1 }
+        if (attr & 1024) != 0 { return 0 }
+        let file = FileBytes.open(copy,0x80000000,1,0,3,0x00300000,0)
+        if file == invalid_find { return 0 }
+        let info = [0u32;13]
+        if FileBytes.inspect(file,mut info) != 0 && (info[0]&0x441400) == 0 { return file }
+        let _ = FileBytes.release(file)
+        0
+    }
+}
+
+test "video crop excludes padded scan lines and checks pitch" {
+    let s = VideoSurface {}
+    assert video_geometry((320u64<<32)+192,1280,0,0,320,180,mut s) == 1
+    assert s.bottom == 180 && video_row(100,s,1) == 1380
+    assert video_geometry((320u64<<32)+192,0,0,0,320,180,mut s) == 1
+    assert video_row(100,s,0) == 244580
+    assert video_geometry((320u64<<32)+192,12,0,0,320,180,mut s) == 0
+}

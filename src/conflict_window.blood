@@ -1,0 +1,201 @@
+namespace veyndir
+
+// The owner lends a ConflictPlan for the duration of this modal window.
+// native/files/conflict.h checks every shared offset against the x64 ABI.
+extern service ConflictWindow {
+    fn enabled(hwnd: u64) -> i32 = "IsWindowEnabled"
+    fn focus(dc: u64, rect: WinRect) -> i32 = "DrawFocusRect"
+    fn destination() -> u64 = "lx_cf_dest"
+    fn value(entry: u64, column: i32, out: u64, capacity: i32) = "lx_cf_value"
+    fn text(hwnd: u64, @ptr s: [u16]) -> i32 = "SetWindowTextW"
+    fn state(table: u64, msg: u32, index: u64, @ptr fields: [u64]) -> i64 = "SendMessageW"
+}
+
+fn cf_handle(address: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(address).read()
+}
+
+fn cf_count(ctx: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u32>(ctx+72).read().to_u64()
+}
+
+fn cf_entry(ctx: u64, row: i64) -> u64 needs { std.Unsafe } {
+    if row < 0 || row.to_u64() >= cf_count(ctx) { return 0 }
+    std.ffi.Ptr.from_raw<u64>(cf_handle(ctx+8)).read_at(row.to_u64())
+}
+
+fn cf_selected(ctx: u64) needs { std.Unsafe, Windows, ConflictWindow, TransferNames, Drawing } {
+    let table = cf_handle(ctx+96)
+    let entry = cf_entry(ctx,Drawing.send(table,0x100c,18446744073709551615u64,2))
+    if entry == 0 { return }
+    let _ = Windows.title(cf_handle(ctx+104),cf_handle(entry))
+    let peer = cf_handle(entry+112)
+    let other = cf_handle(ctx+112)
+    if peer != 0 {
+        let _ = Windows.title(other,peer)
+    } else {
+        let path = [0u16;32768]
+        let leaf = [0u16;256]
+        if cf_copy(ConflictWindow.destination(),mut path) &&
+           cf_copy(cf_handle(entry+8),mut leaf) {
+            let at = path_length(path)
+            if append_leaf(mut path,at,leaf[..path_length(leaf)]) != 0 {
+                let _ = ConflictWindow.text(other,path)
+            }
+        }
+    }
+    let _ = Windows.title(cf_handle(ctx+120),Windows.string(if peer != 0 { 383 } else { 384 }))
+}
+
+fn cf_cell(ctx: u64, item: ListText) needs { std.Unsafe, ConflictWindow, Windows } {
+    if (item.mask & 1) == 0 || item.capacity <= 0 || item.text == 0 { return }
+    let entry = cf_entry(ctx,item.row.to_i64())
+    if entry == 0 { return }
+    if item.column == 1 || item.column == 2 {
+        ConflictWindow.value(entry,item.column,item.text,item.capacity)
+    } else if item.column == 0 || item.column == 3 {
+        let src = cf_handle(entry + (if item.column == 0 { 8u64 } else { 16u64 }))
+        let _ = Windows.copy(item.text,src,item.capacity)
+    }
+}
+
+fn cf_button(detail: u64) needs { std.Unsafe, Drawing, Ui, ConflictWindow } {
+    let primary = std.ffi.Ptr.from_raw<u32>(detail+4).read() == 610
+    let state = std.ffi.Ptr.from_raw<u32>(detail+16).read()
+    let dc = cf_handle(detail+32)
+    let coords = std.ffi.Ptr.from_raw<i32>(detail+40)
+    let r = WinRect { left: coords.read(), top: coords.read_at(1), right: coords.read_at(2), bottom: coords.read_at(3) }
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let saved = Drawing.save(dc)
+    if saved == 0 { return }
+    let _ = Drawing.fill(dc,r,style.background)
+    let _ = Drawing.select(dc,Drawing.stock(8))
+    let _ = Drawing.select(dc,Drawing.stock(18))
+    let color = if primary { style.accent } else if (state & 1) != 0 { style.highlight } else { style.panel }
+    let _ = Drawing.brush(dc,color)
+    let radius = paint_px(12,style.dpi)
+    let _ = Drawing.round(dc,0,0,r.right,r.bottom,radius,radius)
+    let _ = Drawing.select(dc,style.heavy)
+    let _ = Drawing.ink(dc,if primary { style.surface } else { style.ink })
+    let _ = Drawing.mode(dc,1)
+    let label = [0u16;56]
+    let _ = Ui.readEdit(cf_handle(detail+24),mut label,56)
+    let _ = Drawing.text(dc,label,-1,mut r,0x825)
+    if (state & 16) != 0 {
+        let inner = WinRect { left: r.left+3, top: r.top+3, right: r.right-3, bottom: r.bottom-3 }
+        let _ = ConflictWindow.focus(dc,inner)
+    }
+    let _ = Drawing.restore(dc,saved)
+}
+
+fn cf_choice(id: u64) -> i32 {
+    if id == 610 { 1 } else if id == 611 { 2 } else if id == 612 || id == 2 { -1 } else { 0 }
+}
+
+@export("lx_win_conflict")
+pub fn conflict_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, Windows, Drawing, Ui, TransferNames, ConflictWindow } {
+        let ctx = window_context(hwnd,msg,l)
+        if ctx != 0 {
+            if msg == 0x138 { return window_static(w) }
+            if msg == 0x2b && l != 0 { cf_button(l); return 1 }
+            if msg == 0x4e && l != 0 {
+                let header = std.ffi.Ptr.from_raw<NotifyHeader>(l).read()
+                if header.source == cf_handle(ctx+96) {
+                    if header.code == 0xffffff9b { cf_selected(ctx); return 0 }
+                    if header.code == 0xffffff4f {
+                        cf_cell(ctx,std.ffi.Ptr.from_raw<ListText>(l+24).read())
+                        return 0
+                    }
+                }
+            }
+            if msg == 0x111 || msg == 0x10 {
+                let choice = if msg == 0x10 { -1i32 } else { cf_choice(w & 65535) }
+                if choice != 0 {
+                    std.ffi.MutPtr.from_raw<i32>(ctx+80).write(choice)
+                    return 0
+                }
+            }
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}
+
+fn cf_controls(ctx: u64, h: u64, head: u64) -> u64 needs { std.Unsafe, Windows, Drawing, ConflictWindow, TransferNames } {
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let dpi = style.dpi
+    let rect = WinRect {}
+    if Drawing.client(h,mut rect) == 0 { return 0 }
+    let left = paint_px(20,dpi)
+    let right = rect.right-left
+    let width = right-left
+    let b = rect.bottom
+    let offset = paint_px(108,dpi)
+    let row = paint_px(22,dpi)
+    let _ = window_label(h,head,0x80,left,paint_px(17,dpi),width,row,style.heavy)
+    let _ = window_label(h,Windows.string(200),0x80,left,paint_px(46,dpi),paint_px(98,dpi),row,style.heavy)
+    let _ = window_label(h,ConflictWindow.destination(),0x8080,left+offset,paint_px(46,dpi),width-offset,row,style.face)
+    let minimum = paint_px(50,dpi)
+    let height = b-paint_px(244,dpi)
+    let table = window_list(h,0x900c,left,paint_px(78,dpi),width,if height < minimum { minimum } else { height },613,style.face,0)
+    if table == 0 { return 0 }
+    std.ffi.MutPtr.from_raw<u64>(ctx+96).write(table)
+    let _ = Drawing.send(table,0x1036,0,0x10420)
+    Windows.theme(h)
+    let first = (width-paint_px(479,dpi))/2
+    let min_width = paint_px(150,dpi)
+    let side = if first < min_width { min_width } else { first }
+    window_column(table,0,205,side)
+    window_column(table,1,392,paint_px(225,dpi))
+    window_column(table,2,393,paint_px(225,dpi))
+    window_column(table,3,394,side)
+    let edit = [69u16,68,73,84,0]
+    for i in 0..2 {
+        let y = b-paint_px(if i == 0 { 151 } else { 124 },dpi)
+        let caption = window_label(h,Windows.string(if i == 0 { 392 } else { 384 }),0x80,left,y,paint_px(105,dpi),row,style.heavy)
+        if i == 1 { std.ffi.MutPtr.from_raw<u64>(ctx+120).write(caption) }
+        let field = window_control(h,edit,0,0x10880,left+offset,y,width-offset,row,0,style.face,0)
+        std.ffi.MutPtr.from_raw<u64>(ctx+104+i*8).write(field)
+    }
+    let _ = window_label(h,Windows.string(395),0x80,left,b-paint_px(86,dpi),width,row,style.face)
+    let y = b-paint_px(52,dpi)
+    let bh = paint_px(34,dpi)
+    let _ = window_button(h,Windows.string(396),11,left,y,paint_px(120,dpi),bh,612,style.heavy)
+    let _ = window_button(h,Windows.string(397),11,right-paint_px(351,dpi),y,paint_px(184,dpi),bh,611,style.heavy)
+    let _ = window_button(h,Windows.string(398),11,right-paint_px(157,dpi),y,paint_px(157,dpi),bh,610,style.heavy)
+    let _ = Drawing.send(table,0x102f,cf_count(ctx),0)
+    // LVITEMW.state and stateMask are DWORDs at byte offsets 12 and 16.
+    let fields = [0u64;11]
+    fields[1] = 3u64 << 32
+    fields[2] = 3
+    let _ = ConflictWindow.state(table,0x102b,0,fields)
+    cf_selected(ctx)
+    table
+}
+
+@export("lx_cf_show")
+pub fn conflict_show(ctx: u64, owner: u64, h: u64, head: u64) -> i32 {
+    provide { std.Unsafe, Windows, Drawing, ConflictWindow, TransferNames, Popup, Dialog } {
+        std.ffi.MutPtr.from_raw<u64>(ctx+88).write(h)
+        let table = cf_controls(ctx,h,head)
+        if table == 0 { let _ = Windows.destroy(h); return -1 }
+        let enable = ConflictWindow.enabled(owner) != 0
+        if enable { let _ = Popup.enable(owner,0) }
+        let _ = Popup.show(h,5)
+        let _ = Dialog.select(table)
+        dialog_loop(dialog_conflict,h,0,ctx+80)
+        if enable { let _ = Popup.enable(owner,1) }
+        if Dialog.alive(h) != 0 { let _ = Windows.destroy(h) }
+        if owner != 0 { let _ = Popup.activate(owner) }
+        let result = std.ffi.Ptr.from_raw<i32>(ctx+80).read()
+        if result == 0 { -1 } else { result }
+    }
+}
+
+test "transfer dialog ignores unrelated messages and closes safely" {
+    assert cf_choice(610) == 1 && cf_choice(611) == 2
+    assert cf_choice(2) == -1 && cf_choice(612) == -1
+    assert cf_choice(1) == 0 && cf_choice(613) == 0
+}

@@ -30,62 +30,15 @@ static BYTE *thumbCached(const WCHAR *path, int maxW, int maxH, int *w, int *h)
     if (FAILED(hr) || !shared)
         return NULL;
 
-    // The bitmap belongs to the shell. Copy only the fitted pixels into
-    // our tile; never select the shared handle into a DC or delete it.
-    BYTE *pixels = NULL, *source = NULL;
+    extern BYTE *lx_thumb_bitmap(HBITMAP,int,int,int,int *,int *);
+    BYTE *pixels = NULL;
     HBITMAP bitmap = NULL;
-    BITMAP bm;
     WTS_ALPHATYPE format = WTSAT_UNKNOWN;
-    if (FAILED(ISharedBitmap_GetSharedBitmap(shared, &bitmap)) ||
-        GetObjectW(bitmap, sizeof(bm), &bm) != sizeof(bm))
-        goto done;
-    int sw = bm.bmWidth, sh = bm.bmHeight;
-    if (sw < 1 || sh < 1 || sw > max(maxW, maxH) || sh > max(maxW, maxH))
-        goto done;
-    // GetObject can report a positive height even for a top-down DIB.
-    // Ask GDI for an explicit scan direction and uniform 32-bit pixels.
-    BITMAPINFO info = {0};
-    info.bmiHeader.biSize = sizeof(info.bmiHeader);
-    info.bmiHeader.biWidth = sw;
-    info.bmiHeader.biHeight = -sh;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    source = malloc(sw * sh * 4);
-    if (!source)
-        goto done;
-    HDC dc = CreateCompatibleDC(NULL);
-    if (!dc)
-        goto done;
-    int lines = GetDIBits(dc, bitmap, 0, sh, source, &info, DIB_RGB_COLORS);
-    DeleteDC(dc);
-    if (lines != sh)
-        goto done;
-    RasterPlan plan;
-    if (!lx_raster_plan(sw, sh, maxW, maxH, 1, 1, &plan))
-        goto done;
-    int dw = plan.width, dh = plan.height;
-    pixels = malloc(dw * dh * 4);
-    if (!pixels)
-        goto done;
-    ISharedBitmap_GetFormat(shared, &format);
-    for (int y = 0; y < dh; ++y)
+    if (SUCCEEDED(ISharedBitmap_GetSharedBitmap(shared, &bitmap)))
     {
-        int sy = (2 * y + 1) * sh / (2 * dh);
-        const BYTE *row = source + sy * sw * 4;
-        for (int x = 0; x < dw; ++x)
-        {
-            const BYTE *src = row + 4 * ((2 * x + 1) * sw / (2 * dw));
-            BYTE *dst = pixels + 4 * (y * dw + x);
-            int bg = format == WTSAT_ARGB ? 255 - src[3] : 0; // WTSAT_ARGB, premultiplied
-            for (int c = 0; c < 3; ++c)
-                dst[c] = (BYTE)min(255, src[c] + bg);
-            dst[3] = 255;
-        }
+        ISharedBitmap_GetFormat(shared, &format);
+        pixels = lx_thumb_bitmap(bitmap,format == WTSAT_ARGB,maxW,maxH,w,h);
     }
-    *w = dw;
-    *h = dh;
-done:
-    free(source);
     ISharedBitmap_Release(shared);
     return pixels;
 }

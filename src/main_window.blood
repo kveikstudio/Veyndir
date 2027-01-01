@@ -1,0 +1,231 @@
+namespace veyndir
+
+// UI thread snapshot. Query again after potentially reentrant refreshes.
+@repr(C)
+struct MainState {
+    list: u64 = 0
+    tabs: u64 = 0
+    address: u64 = 0
+    filter: u64 = 0
+    side: u64 = 0
+    status: u64 = 0
+    pick: u64 = 0
+    bar: u64 = 0
+    watch: u64 = 0
+    rows: u64 = 0
+    visible: i32 = 0
+    desktop: i32 = 0
+    search: i32 = 0
+    quiet: i32 = 0
+    theme: i32 = 0
+    bench: i32 = 0
+    busy: i32 = 0
+    dirty: i32 = 0
+    pending: i32 = 0
+    loading: i32 = 0
+    first: i32 = 0
+    resort: i32 = 0
+}
+
+extern service MainUI {
+    fn state(mut state: MainState) = "lx_main_state"
+    fn dispatch(hwnd: u64, message: u32, word: u64, detail: u64) -> i32 = "PostMessageW"
+    fn foreground() -> u64 = "GetForegroundWindow"
+    fn activate(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn unregister(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    fn refresh() = "lx_main_refresh"
+    fn bounds() = "lx_main_bounds"
+    fn resize() = "lx_main_resize"
+    fn quit() -> i32 = "lx_main_quit"
+    fn base(hwnd: u64, dc: u64) = "lx_main_base"
+    fn draw(info: u64) = "lx_main_draw"
+    fn transfer() = "lx_main_transfer"
+    fn path() = "lx_main_path"
+    fn sync() = "lx_main_sync"
+    fn rebuild() = "lx_main_rebuild"
+    fn custom(note: u64) -> i64 = "lx_main_custom"
+    fn cell(note: u64) = "lx_main_cell"
+    fn rename(note: u64) = "lx_main_rename"
+    fn contains(text: u64, query: u64) -> u64 = "StrStrIW"
+    fn ready(job: u64) = "lx_main_ready"
+    fn peek(job: u64) -> i64 = "lx_main_peek"
+    fn tile(job: u64) -> i64 = "lx_main_tile"
+    fn archive(job: u64) = "lx_main_archive"
+    fn welcome() = "lx_main_welcome"
+    fn places() = "lx_main_places"
+    fn more() = "lx_main_more"
+    fn sizes() = "lx_main_sizes"
+    fn registerFolder() = "lx_main_register"
+    fn diagnostics() = "lx_main_diagnostics"
+    fn summary() = "lx_main_summary"
+    fn clean() = "lx_main_clean"
+    fn changed() = "lx_main_changed"
+}
+
+fn main_post(hwnd: u64, command: i32) needs { MainUI } {
+    let _ = MainUI.dispatch(hwnd,0x8001,command.to_u64(),0)
+}
+
+fn main_command(hwnd: u64, w: u64, source: u64, s: MainState) needs { MainUI, Popup } {
+    let id = (w & 65535).to_u32()
+    let event = (w >> 16) & 65535
+    if s.pick != 0 && source == s.pick && event == 0 { MainUI.transfer(); return }
+    if id >= 100 && id < 118 && event == 0 { main_post(hwnd,toolbar_command(id-100,s.search)) }
+    if id == 120 { MainUI.path(); return }
+    if source == s.address && event == 256 { let _ = Popup.show(s.bar,0) }
+    if source == s.address && event == 512 { MainUI.sync() }
+    if source == s.filter && event == 768 && s.quiet == 0 { MainUI.rebuild() }
+    if source == s.side && event == 1 { main_post(hwnd,7) }
+}
+
+// NMLVFINDITEMW with an LVFI_STRING request. Search the view without
+// allocating per-keystroke buffers. Row.name begins at offset 28.
+fn main_find(note: u64, s: MainState) -> i64 needs { std.Unsafe, MainUI } {
+    let flags = std.ffi.Ptr.from_raw<u32>(note+32).read()
+    let text = std.ffi.Ptr.from_raw<u64>(note+40).read()
+    if (flags & 2) == 0 || text == 0 || s.visible <= 0 { return -1 }
+    let start = std.ffi.Ptr.from_raw<i32>(note+24).read()
+    let index = if start < 0 { 0u64 } else { start.to_u64() }
+    let rows = std.ffi.Ptr.from_raw<u64>(s.rows)
+    let n = s.visible.to_u64()
+    for i in 0..n {
+        let at = (index+i)%n
+        let name = rows.read_at(at)+28
+        if MainUI.contains(name,text) == name { return at.to_i64() }
+    }
+    -1
+}
+
+fn main_notify(hwnd: u64, note: u64, s: MainState) -> i64 needs { std.Unsafe, MainUI, DirectoryPage, Drawing } {
+    let header = std.ffi.Ptr.from_raw<NotifyHeader>(note).read()
+    let code = header.code
+    if header.source == s.tabs && code == 0xfffffdd9 {
+        main_post(hwnd,1000+Drawing.send(s.tabs,0x130b,0,0).to_i32())
+    }
+    if header.source != s.list { return 0 }
+    if code == 0xfffffff4 { return MainUI.custom(note) }
+    if code == 0xffffff4f { MainUI.cell(note); return 0 }
+    if code == 0xffffff93 { main_post(hwnd,45); return 0 }
+    if code == 0xffffff4d { return main_find(note,s) }
+    if code == 0xffffff51 { return if s.search != 0 { 1 } else { 0 } }
+    if code == 0xffffff50 {
+        if s.search == 0 { MainUI.rename(note) }
+        return 0
+    }
+    if code == 0xffffff94 {
+        main_post(hwnd,40+std.ffi.Ptr.from_raw<i32>(note+28).read())
+    }
+    if code == 0xfffffffd || code == 0xfffffffb {
+        let hit = std.ffi.Ptr.from_raw<i32>(note+24).read() >= 0
+        if code == 0xfffffffb { main_post(hwnd,if hit { 31 } else { 57 }) }
+        else if hit { main_post(hwnd,5) }
+    }
+    if (code == 0xffffff9b || code == 0xffffff8d) && s.quiet == 0 {
+        let _ = DirectoryPage.timer(hwnd,2,50,0)
+    }
+    0
+}
+
+fn main_timer(hwnd: u64, id: u64) needs { MainUI, Windows, Drawing, Dialog, SizeWatch } {
+    if id == 88 || id == 7 || id == 5 || id == 3 { let _ = Windows.stop(hwnd,id) }
+    if id == 88 { MainUI.welcome(); return }
+    if id == 7 { MainUI.places(); return }
+    if id == 6 { MainUI.more(); return }
+    if id == 3 { MainUI.registerFolder(); return }
+    let s = MainState {}
+    MainUI.state(mut s)
+    if id == 5 {
+        if s.first != 0 && s.pending > 0 && s.loading == 0 { MainUI.sizes() }
+        return
+    }
+    if id == 4 && s.bench != 0 { MainUI.diagnostics(); return }
+    if s.busy != 0 || s.search != 0 { return }
+    if id == 2 {
+        let _ = Windows.stop(hwnd,2)
+        MainUI.summary()
+        return
+    }
+    if s.dirty != 0 && Drawing.send(s.list,0x1018,0,0) == 0 {
+        MainUI.clean()
+        if s.pending == 0 && s.resort != 0 && Drawing.send(s.list,0x100c,0xffffffffffffffff,2) < 0 {
+            MainUI.rebuild()
+        } else {
+            let _ = Drawing.invalidate(s.list,0,0)
+            MainUI.summary()
+        }
+        MainUI.state(mut s)
+    }
+    if Drawing.send(s.list,0x1018,0,0) != 0 { return }
+    if s.watch != 0 && s.watch != invalid_find && Dialog.focus() != s.address &&
+       Dialog.focus() != s.filter && SizeWatch.wait(s.watch,0) == 0 {
+        let _ = SizeWatch.rearm(s.watch)
+        main_post(hwnd,4)
+    } else if id == 1 && s.loading == 0 && s.pending == 0 { MainUI.changed() }
+}
+
+@export("lx_win_main")
+pub fn main_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, MainUI, Windows, Drawing, Popup, DirectoryPage, Dialog, SizeWatch } {
+        if msg == 0x8002 { MainUI.ready(l); return 0 }
+        if msg == 0x8056 { return MainUI.peek(l) }
+        if msg == 0x802a { return MainUI.tile(l) }
+        if msg == 0x8049 { MainUI.archive(l); return 0 }
+        if msg == 0x113 { main_timer(hwnd,w); return 0 }
+        if msg == 20 { MainUI.base(hwnd,w); return 1 }
+        if msg == 43 { MainUI.draw(l); return 1 }
+        if msg == 36 || msg == 0x133 || msg == 0x134 || msg == 0x138 {
+            let style = PaintStyle {}
+            Drawing.style(mut style)
+            if msg == 36 {
+                let size = std.ffi.MutPtr.from_raw<i32>(l+24)
+                size.write(paint_px(990,style.dpi))
+                size.write_at(1,paint_px(350,style.dpi))
+                return 0
+            }
+            if msg == 0x138 {
+                let _ = Drawing.ink(w,style.muted)
+                let _ = Drawing.mode(w,1)
+                return style.background.to_i64()
+            }
+            if msg == 0x133 {
+                let _ = Drawing.ink(w,style.ink)
+                let _ = Drawing.background(w,style.panel)
+            }
+            return style.bar.to_i64()
+        }
+        if msg == 0x4e || msg == 0x111 || msg == 5 || msg == 16 || msg == 0x312 ||
+           msg == 0x320 || msg == 0x7e || msg == 26 {
+            let s = MainState {}
+            MainUI.state(mut s)
+            if msg == 0x4e && l != 0 { return main_notify(hwnd,l,s) }
+            if msg == 0x111 { main_command(hwnd,w,l,s); return 0 }
+            if msg == 5 {
+                if s.status != 0 && w != 1 { MainUI.resize() }
+                return 0
+            }
+            if msg == 0x312 {
+                if s.desktop != 0 && w == 9 {
+                    if MainUI.foreground() == hwnd { let _ = Popup.show(hwnd,6) }
+                    else {
+                        let _ = Popup.show(hwnd,9)
+                        let _ = MainUI.activate(hwnd)
+                    }
+                }
+                return 0
+            }
+            if msg == 16 {
+                if MainUI.quit() != 0 {
+                    if s.desktop != 0 { let _ = MainUI.unregister(hwnd,9) }
+                    let _ = Drawing.revoke(s.side)
+                    Dialog.quit(0)
+                }
+                return 0
+            }
+            if msg != 0x4e {
+                if s.theme != 0 && s.list != 0 { MainUI.refresh() }
+                if s.desktop != 0 { MainUI.bounds() }
+            }
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}

@@ -1,0 +1,94 @@
+namespace veyndir
+
+// Language IDs are the low ten bits of a Windows LANGID. Catalog indices
+// are fixed by scripts/locales.ps1. Menu choice zero means automatic.
+fn system_language(id: u32) -> i32 {
+    let primary = id & 1023
+    if primary == 7 { return 0 }
+    if primary == 10 { return 2 }
+    if primary == 12 { return 3 }
+    if primary == 16 { return 4 }
+    if primary == 22 { return 5 }
+    if primary == 4 { return 6 }
+    if primary == 17 { return 7 }
+    1
+}
+
+extern service Locale {
+    fn system() -> u16 = "GetUserDefaultUILanguage"
+    fn compare(@ptr a: [u16], b: u64) -> i32 = "lstrcmpiW"
+    fn save(hive: u64, root: u64, value: u64, kind: u32, code: u64, bytes: u32) -> i32 = "RegSetKeyValueW"
+    fn read(hive: u64, root: u64, value: u64, flags: u32, kind: u64, @ptr mut data: [u16], mut size: u32) -> i32 = "RegGetValueW"
+    fn popup() -> u64 = "CreatePopupMenu"
+    fn append(menu: u64, flags: u32, id: u64, text: u64) -> i32 = "AppendMenuW"
+    fn length(code: u64) -> u64 = "wcslen"
+    fn message(hwnd: u64, text: u64, title: u64, style: u32) -> i32 = "MessageBoxW"
+}
+
+const locale_user: u64 = 0xffffffff80000001
+
+@export("lx_language_init")
+pub fn language_init(root: u64, value: u64, codes: [u64], mut choice: i32) -> i32 {
+    provide { Locale } {
+        choice = 0
+        let code = [0u16;16]
+        let bytes = 32u32
+        if Locale.read(locale_user,root,value,2,0,mut code,mut bytes) == 0 {
+            for i in 0..codes.len() {
+                if Locale.compare(code,codes[i]) == 0 {
+                    choice = i.to_i32()+1
+                    return i.to_i32()
+                }
+            }
+        }
+        system_language(Locale.system().to_u32())
+    }
+}
+
+@export("lx_language_menu")
+pub fn language_menu(settings: u64, title: u64, names: [u64], choice: i32) {
+    provide { Locale } {
+        let menu = Locale.popup()
+        if menu == 0 { return }
+        for i in 0..names.len() {
+            let flags = if i.to_i32() == choice { 8u32 } else { 0u32 }
+            let _ = Locale.append(menu,flags,90+i,names[i])
+        }
+        let _ = Locale.append(settings,16,menu,title)
+    }
+}
+
+@export("lx_language_save")
+pub fn language_save(hwnd: u64, choice: i32, mut current: i32, codes: [u64], root: u64,
+                     value: u64, automatic: u64, title: u64, saved: u64, failure: u64) {
+    if choice == current || choice < 0 || choice.to_u64() > codes.len() { return }
+    let code = if choice == 0 { automatic } else { codes[choice.to_u64()-1] }
+    provide { Locale } {
+        let bytes = (Locale.length(code).to_u32()+1)*2
+        if Locale.save(locale_user,root,value,1,code,bytes) == 0 {
+            current = choice
+            let _ = Locale.message(hwnd,saved,title,64)
+        } else {
+            let _ = Locale.message(hwnd,failure,title,16)
+        }
+    }
+}
+
+@export("lx_language_suffix")
+pub fn language_suffix(lang: i32) -> i32 {
+    if lang == 0 { 0 } else if lang == 4 || lang >= 6 { 1 } else { 2 }
+}
+
+test "UI language variants use the matching primary catalog and English fallback" {
+    assert system_language(0x0807) == 0
+    assert system_language(0x080a) == 2
+    assert system_language(0x0c0c) == 3
+    assert system_language(0x0410) == 4
+    assert system_language(0x0416) == 5
+    assert system_language(0x0804) == 6
+    assert system_language(0x0411) == 7
+    assert system_language(0x0413) == 1
+    assert language_suffix(0) == 0
+    assert language_suffix(5) == 2
+    assert language_suffix(6) == 1
+}

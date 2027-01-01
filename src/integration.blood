@@ -1,0 +1,268 @@
+namespace veyndir
+
+// Windows x64, per-session message window and desktop. The native adapters keep
+// the shell link, tray icon, common file dialog and keyboard callback lifetimes.
+extern service Integration {
+    fn cls() -> u64 = "lx_agent_class"
+    fn desk() -> u64 = "lx_agent_desk_class"
+    fn proc() -> u64 = "lx_agent_proc"
+    fn saved() -> i32 = "lx_agent_login"
+    fn remember(bit: i32, on: i32) -> i32 = "lx_agent_remember"
+    fn launch(args: u64) -> i32 = "lx_agent_launch"
+    fn args(@ptr args: [u16]) -> i32 = "lx_agent_launch"
+    fn warn(id: i32) = "lx_agent_issue"
+    fn tray(action: u32) -> i32 = "lx_agent_tray"
+    fn start(hwnd: u64, message: u32) = "lx_agent_init"
+    fn options() -> i32 = "lx_agent_options"
+    fn update(bits: i32) = "lx_agent_update"
+    fn watch(on: i32) = "lx_agent_watch"
+    fn focus() = "lx_agent_focus"
+    fn checkDialog() = "lx_agent_check"
+    fn choose() = "lx_agent_choose"
+    fn desktop() = "lx_agent_set_desktop"
+    fn picker(dlg: u64, edit: u64, pid: u32) -> i32 = "lx_agent_picker"
+    fn shortcut(on: i32) -> i32 = "lx_agent_shortcut"
+
+    fn hotkey(hwnd: u64, id: i32, mods: u32, key: u32) -> i32 = "RegisterHotKey"
+    fn unbind(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    fn put(hwnd: u64, @ptr key: [u16], value: u64) -> i32 = "SetPropW"
+    fn get(hwnd: u64, @ptr key: [u16]) -> u64 = "GetPropW"
+    fn remove(hwnd: u64, @ptr key: [u16]) -> u64 = "RemovePropW"
+    fn find(cls: u64, title: u64) -> u64 = "FindWindowW"
+    fn post(hwnd: u64, msg: u32, w: u64, l: u64) -> i32 = "PostMessageW"
+    fn send(hwnd: u64, msg: u32, w: u64, l: u64, flags: u32, wait: u32, mut result: u64) -> i64 = "SendMessageTimeoutW"
+    fn point(@ptr mut point: [i32]) -> i32 = "GetCursorPos"
+    fn front(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn menu() -> u64 = "CreatePopupMenu"
+    fn add(menu: u64, flags: u32, id: u64, text: u64) -> i32 = "AppendMenuW"
+    fn track(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> i32 = "TrackPopupMenu"
+    fn freeMenu(menu: u64) -> i32 = "DestroyMenu"
+    fn mutex(attr: u64, owned: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn error() -> u32 = "GetLastError"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn register(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW"
+    fn box(hwnd: u64, msg: u64, title: u64, flags: u32) -> i32 = "MessageBoxW"
+    fn notify(hwnd: u64, msg: u64, @ptr title: [u16], flags: u32) -> i32 = "MessageBoxW"
+    fn work(action: u32, param: u32, mut area: WinRect, flags: u32) -> i32 = "SystemParametersInfoW"
+    fn positionWindow(hwnd: u64, behind: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn command() -> u64 = "GetCommandLineW"
+    fn argv(cmd: u64, mut count: i32) -> u64 = "CommandLineToArgvW"
+    fn release(ptr: u64) -> u64 = "LocalFree"
+    fn contains(text: u64, @ptr needle: [u16]) -> u64 = "wcsstr"
+    fn same(text: u64, @ptr literal: [u16]) -> i32 = "wcscmp"
+    fn prefix(text: u64, @ptr literal: [u16], n: u64) -> i32 = "wcsncmp"
+    fn number(text: u64, end: u64, base: i32) -> u64 = "_wcstoui64"
+    fn pid(text: u64, end: u64, base: i32) -> u32 = "wcstoul"
+}
+
+@export("lx_agent_set")
+pub fn agent_set_ffi(hwnd: u64, options: i32, bit: i32, on: i32) -> i32 {
+    provide { Integration } { agent_set(hwnd,options,bit,on) }
+}
+
+fn agent_set(hwnd: u64, options: i32, bit: i32, on: i32) -> i32 needs { Integration } {
+    if bit != 1 && bit != 2 { return 0 }
+    if ((options & bit) != 0) == (on != 0) { return 1 }
+    if bit == 1 {
+        if Integration.shortcut(on) == 0 { return 0 }
+    } else if on != 0 {
+        if Integration.hotkey(hwnd,2,0x4003,86) == 0 { return 0 }
+    } else { let _ = Integration.unbind(hwnd,2) }
+    let next = options ^ bit
+    Integration.update(next)
+    if bit == 2 { Integration.watch(on) }
+    let _ = Integration.put(hwnd,[86u16,101,121,110,100,105,114,79,112,116,105,111,110,115,0],next.to_u64())
+    let _ = Integration.tray(1)
+    if next == 0 { let _ = Integration.post(hwnd,16,0,0) }
+    1
+}
+
+fn agent_menu(hwnd: u64, options: i32) needs { Integration, Windows } {
+    let menu = Integration.menu()
+    if menu == 0 { return }
+    let _ = Integration.add(menu,0,4,Windows.string(72))
+    if (options&1) != 0 { let _ = Integration.add(menu,0,1,Windows.string(73)) }
+    if (options&2) != 0 { let _ = Integration.add(menu,0,2,Windows.string(74)) }
+    let _ = Integration.add(menu,0,3,Windows.string(75))
+    let point = [0i32;2]
+    let _ = Integration.point(mut point)
+    let _ = Integration.front(hwnd)
+    let id = Integration.track(menu,0x102,point[0],point[1],0,hwnd,0)
+    let _ = Integration.freeMenu(menu)
+    if id == 4 { let _ = Integration.launch(0) }
+    else if id == 3 && Integration.remember(3,0) != 0 { let _ = Windows.destroy(hwnd) }
+    else if (id == 1 || id == 2) && Integration.remember(id,0) != 0 {
+        let _ = agent_set(hwnd,Integration.options(),id,0)
+    }
+}
+
+@export("lx_agent_event")
+pub fn agent_event(hwnd: u64, msg: u32, w: u64, l: u64, restart: u32, options: i32) -> i64 {
+    provide { Integration, Windows, Dialog } {
+        if restart != 0 && msg == restart {
+            if Integration.tray(0) == 0 { let _ = Windows.destroy(hwnd) }
+        } else if msg == 0x80b1 {
+            if (options&2) != 0 { Integration.focus() }
+        } else if msg == 0x113 {
+            if w == 177 { Integration.checkDialog() }
+        } else if msg == 0x80af {
+            return agent_set(hwnd,options,w.to_i32(),if l == 0 { 0 } else { 1 }).to_i64()
+        } else if msg == 0x312 {
+            if w == 2 && (options&2) != 0 { Integration.choose() }
+        } else if msg == 0x80b0 {
+            if (options&1) != 0 { let _ = Integration.launch(0) }
+        } else if msg == 0x80ae {
+            if l == 0x202 || l == 0x205 { agent_menu(hwnd,options) }
+        } else if msg == 2 {
+            Integration.watch(0)
+            let _ = Integration.shortcut(0)
+            if (options&2) != 0 { let _ = Integration.unbind(hwnd,2) }
+            let _ = Integration.tray(2)
+            let _ = Integration.remove(hwnd,[86u16,101,121,110,100,105,114,79,112,116,105,111,110,115,0])
+            Dialog.quit(0)
+        } else { return Windows.defaultProc(hwnd,msg,w,l) }
+        0
+    }
+}
+
+@export("lx_agent_enabled")
+pub fn agent_enabled_ffi(bit: i32) -> i32 {
+    provide { Integration } { agent_enabled(bit) }
+}
+
+fn agent_enabled(bit: i32) -> i32 needs { Integration } {
+    let h = Integration.find(Integration.cls(),0)
+    if h != 0 && (Integration.get(h,[86u16,101,121,110,100,105,114,79,112,116,105,111,110,115,0]) & bit.to_u64()) != 0 { 1 } else { 0 }
+}
+
+@export("lx_agent_run")
+pub fn agent_run_ffi(bits: i32) {
+    provide { Integration, Events, Windows, Popup } { agent_run(bits) }
+}
+
+fn agent_run(bits: i32) needs { Integration, Events, Windows, Popup } {
+    let lock = Integration.mutex(0,0,[76u16,111,99,97,108,92,86,101,121,110,100,105,114,46,83,101,115,115,105,111,110,46,48,54,0])
+    if lock == 0 || Integration.error() == 183 {
+        let _ = Integration.notify(0,Windows.string(77),[86u16,101,121,110,100,105,114,0],64)
+        if lock != 0 { let _ = Integration.close(lock) }
+        return
+    }
+    let module = Windows.module(0)
+    let cls = WindowClass { proc: Integration.proc(), instance: module, name: Integration.cls() }
+    let _ = Popup.register(cls)
+    let restart = Integration.register([84u16,97,115,107,98,97,114,67,114,101,97,116,101,100,0])
+    let h = Popup.create(0,Integration.cls(),Windows.string(79),0x80000000,0,0,0,0,0,0,module,0)
+    Integration.start(h,restart)
+    let tray = h != 0 && Integration.tray(0) != 0
+    if tray {
+        if (bits&1) != 0 { let _ = agent_set(h,Integration.options(),1,1) }
+        if (bits&2) != 0 { let _ = agent_set(h,Integration.options(),2,1) }
+    }
+    if !tray || Integration.options() == 0 {
+        if h != 0 { let _ = Windows.destroy(h) }
+        let _ = Integration.notify(0,Windows.string(80),[86u16,101,121,110,100,105,114,0],48)
+    } else {
+        if Integration.options() != bits { Integration.warn(81) }
+        let msg = WindowMessage {}
+        while Events.next(mut msg,0,0,0) > 0 { let _ = Events.dispatch(mut msg) }
+    }
+    let _ = Integration.close(lock)
+}
+
+@export("lx_agent_toggle")
+pub fn agent_toggle(hwnd: u64, bit: i32) {
+    provide { Integration, Windows } {
+        let live = agent_enabled(bit) != 0
+        let saved = Integration.saved()
+        let on = if live || (saved >= 0 && (saved&bit) != 0) { 0i32 } else { 1i32 }
+        if on != 0 && Integration.box(hwnd,Windows.string(if bit == 1 { 82 } else { 761 }),Windows.string(84),0x124) != 6 { return }
+        if Integration.remember(bit,on) == 0 || (on == 0 && !live) { return }
+        let host = Integration.find(Integration.cls(),0)
+        if host != 0 {
+            let ok = 0u64
+            if Integration.send(host,0x80af,bit.to_u64(),on.to_u64(),2,1500,mut ok) == 0 || ok == 0 {
+                let _ = Integration.remember(bit,1-on)
+                Integration.warn(85)
+            }
+        } else if on != 0 {
+            let started = if bit == 1 { Integration.args([45u16,45,101,110,97,98,108,101,45,101,0]) } else { Integration.args([45u16,45,101,110,97,98,108,101,45,100,105,97,108,111,103,0]) }
+            if started == 0 { let _ = Integration.remember(bit,0); Integration.warn(88) }
+        }
+    }
+}
+
+@export("lx_agent_bounds")
+pub fn agent_bounds(hwnd: u64) {
+    provide { Integration } {
+        let r = WinRect {}
+        if Integration.work(48,0,mut r,0) != 0 {
+            let _ = Integration.positionWindow(hwnd,1,r.left,r.top,r.right-r.left,r.bottom-r.top,0x30)
+        }
+    }
+}
+
+@export("lx_agent_desktop")
+pub fn agent_desktop(hwnd: u64) {
+    provide { Integration, Windows } {
+        let h = Integration.find(Integration.desk(),0)
+        let saved = Integration.saved()
+        if h != 0 || (saved >= 0 && (saved&4) != 0) {
+            if Integration.remember(4,0) != 0 && h != 0 { let _ = Integration.post(h,16,0,0) }
+            return
+        }
+        if Integration.notify(hwnd,Windows.string(89),[86u16,101,121,110,100,105,114,0],0x24) == 6 &&
+           Integration.remember(4,1) != 0 && Integration.args([45u16,45,100,101,115,107,116,111,112,0]) == 0 {
+            let _ = Integration.remember(4,0)
+            Integration.warn(91)
+        }
+    }
+}
+
+// CommandLineToArgvW owns all these UTF-16 strings until LocalFree.
+// --pick takes two HWNDs and a PID. --restore-N accepts a single digit
+// with Win+E, dialog and desktop encoded in bits 1, 2 and 4 respectively.
+// --enable-{e,dialog} requires a saved choice, --session-* is transient.
+fn agent_dispatch(argv: u64, count: i32) -> i32 needs { Integration, Popup, std.Unsafe, Events, Windows } {
+    if argv == 0 || (count != 2 && count != 5) { return 0 }
+    let arg = std.ffi.Ptr.from_raw<u64>(argv+8).read()
+    if count == 5 {
+        if Integration.same(arg,[45u16,45,112,105,99,107,0]) != 0 { return 0 }
+        let dlg = Integration.number(std.ffi.Ptr.from_raw<u64>(argv+16).read(),0,10)
+        let edit = Integration.number(std.ffi.Ptr.from_raw<u64>(argv+24).read(),0,10)
+        let pid = Integration.pid(std.ffi.Ptr.from_raw<u64>(argv+32).read(),0,10)
+        if Integration.picker(dlg,edit,pid) == 0 { Integration.warn(97); return 1 }
+        return 0
+    }
+    if Integration.prefix(arg,[45u16,45,114,101,115,116,111,114,101,45,0],10) == 0 {
+        let code = std.ffi.Ptr.from_raw<u16>(arg+20).read()
+        if code < 49 || code > 55 || std.ffi.Ptr.from_raw<u16>(arg+22).read() != 0 { return 0 }
+        let bits = code.to_i32()-48
+        if (bits&4) != 0 && Integration.find(Integration.desk(),0) == 0 { let _ = Integration.args([45u16,45,100,101,115,107,116,111,112,0]) }
+        if (bits&3) != 0 && Integration.find(Integration.cls(),0) == 0 { agent_run(bits&3) }
+    } else if Integration.same(arg,[45u16,45,101,110,97,98,108,101,45,101,0]) == 0 || Integration.same(arg,[45u16,45,101,110,97,98,108,101,45,100,105,97,108,111,103,0]) == 0 {
+        let bit = if Integration.same(arg,[45u16,45,101,110,97,98,108,101,45,101,0]) == 0 { 1i32 } else { 2i32 }
+        let saved = Integration.saved()
+        if saved > 0 && (saved&bit) != 0 { agent_run(bit) }
+    } else if Integration.same(arg,[45u16,45,115,101,115,115,105,111,110,45,119,105,110,45,101,0]) == 0 { agent_run(1) }
+    else if Integration.same(arg,[45u16,45,115,101,115,115,105,111,110,45,100,105,97,108,111,103,0]) == 0 { agent_run(2) }
+    else if Integration.same(arg,[45u16,45,100,101,115,107,116,111,112,0]) == 0 {
+        let h = Integration.find(Integration.desk(),0)
+        if h == 0 { Integration.desktop(); return 0 }
+        let _ = Popup.show(h,9)
+        let _ = Integration.front(h)
+    } else { return 0 }
+    1
+}
+
+@export("lx_agent_mode")
+pub fn agent_mode() -> i32 {
+    provide { Integration, Popup, std.Unsafe, Events, Windows } {
+        let command = Integration.command()
+        if Integration.contains(command,[45u16,45,0]) == 0 { return 0 }
+        let count = 0i32
+        let args = Integration.argv(command,mut count)
+        let result = agent_dispatch(args,count)
+        let _ = Integration.release(args)
+        result
+    }
+}

@@ -1,0 +1,125 @@
+namespace veyndir
+
+// The caller initializes the Windows Search worker's COM apartment. All COM
+// lifetimes remain on that worker; C supplies only typed vtable calls.
+extern service FolderIndex {
+    fn create(@ptr cls: [u32], outer: u64, mode: u32, @ptr iid: [u32], mut factory: u64) -> i32 = "CoCreateInstance"
+    fn source(factory: u64, @ptr config: [u16], mut value: u64) -> i32 = "lx_index_source"
+    fn initialize(source: u64) -> i32 = "lx_index_init"
+    fn uninitialize(source: u64) = "lx_index_uninit"
+    fn release(object: u64) = "lx_index_release"
+    fn session(source: u64, mut creator: u64) -> i32 = "lx_index_session"
+    fn builder(creator: u64, mut value: u64) -> i32 = "lx_index_builder"
+    fn statement(builder: u64, mut value: u64) -> i32 = "lx_index_statement"
+    fn text(stmt: u64, @ptr sql: [u16]) -> i32 = "lx_index_text"
+    fn execute(stmt: u64, mut rows: u64) -> i32 = "lx_index_execute"
+    fn accessor(rows: u64, mut value: u64) -> i32 = "lx_index_accessor"
+    fn bind(acc: u64, chars: u64, mut handle: u64) -> i32 = "lx_index_bind"
+    fn unbind(acc: u64, handle: u64) = "lx_index_unbind"
+    fn next(rows: u64, limit: i64, mut count: u64, mut batch: u64) -> i32 = "lx_index_next"
+    fn read(rows: u64, batch: u64, i: u64, handle: u64, @ptr mut row: [u16]) -> i32 = "lx_index_read"
+    fn releaseRows(rows: u64, count: u64, batch: u64) = "lx_index_release_rows"
+    fn freeBatch(batch: u64) = "CoTaskMemFree"
+    fn decode(@ptr url: [u16], @ptr mut path: [u16], mut length: u32, flags: u32) -> i32 = "PathCreateFromUrlW"
+    fn accept(target: u64, @ptr path: [u16]) -> i32 = "lx_index_accept"
+}
+
+// Localized display names can differ from on-disk paths. Request the URL,
+// keeping the same bounded LIKE filter as the quick-path matcher.
+fn folder_sql(operand: [u16]) -> Vec<u16> {
+    let sql = std.utf16.utf8_to_utf16("SELECT System.ItemUrl FROM SYSTEMINDEX WHERE System.ItemType = 'Directory' AND System.ItemUrl LIKE '%")
+    for i in 0..path_length(operand) { sql.push(operand[i]) }
+    sql.push(37)
+    sql.push(39)
+    sql.push(0)
+    sql
+}
+
+fn folder_url(url: [u16]) -> bool {
+    url.len() >= 5 && (url[0] | 32) == 102 && (url[1] | 32) == 105 &&
+        (url[2] | 32) == 108 && (url[3] | 32) == 101 && url[4] == 58
+}
+
+fn folder_rows(rows: u64, handle: u64, target: u64) -> i32 needs { FolderIndex } {
+    let row = Vec.filled<u16>(32770,0)
+    let path = Vec.filled<u16>(32768,0)
+    let total = 0i32
+    while true {
+        let count = 0u64
+        let batch = 0u64
+        let hr = FolderIndex.next(rows,32,mut count,mut batch)
+        defer FolderIndex.freeBatch(batch)
+        if hr < 0 { return -1 }
+        if count == 0 { break }
+        defer FolderIndex.releaseRows(rows,count,batch)
+        for i in 0..count {
+            if FolderIndex.read(rows,batch,i,handle,mut row) < 0 { continue }
+            // DBSTATUS_S_OK only. Skip missing or truncated values.
+            if row[0] != 0 || row[1] != 0 || !folder_url(row[2..]) { continue }
+            let length = path.len().to_u32()
+            if FolderIndex.decode(row[2..],mut path,mut length,0) < 0 { continue }
+            if length < 3 || path[1] != 58 || path[2] != 92 { continue }
+            total += 1
+            if FolderIndex.accept(target,path) == 0 { return total }
+        }
+    }
+    total
+}
+
+fn folder_query(sql: [u16], target: u64) -> i32 needs { FolderIndex } {
+    // CLSID_MSDAINITIALIZE and IID_IDataInitialize (little-endian DWORDs).
+    let cls = [0x2206cdb0u32,0x11d119c1,0xc000e089,0x29a8d74f]
+    let iid = [0x2206ccb1u32,0x11d119c1,0xc000e089,0x29a8d74f]
+    let factory = 0u64
+    if FolderIndex.create(cls,0,1,iid,mut factory) < 0 { return -1 }
+    defer FolderIndex.release(factory)
+    let config = std.utf16.utf8_to_utf16("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';")
+    config.push(0)
+    let source = 0u64
+    if FolderIndex.source(factory,config,mut source) < 0 { return -1 }
+    defer FolderIndex.release(source)
+    if FolderIndex.initialize(source) < 0 { return -1 }
+    defer FolderIndex.uninitialize(source)
+    let creator = 0u64
+    if FolderIndex.session(source,mut creator) < 0 { return -1 }
+    defer FolderIndex.release(creator)
+    let builder = 0u64
+    if FolderIndex.builder(creator,mut builder) < 0 { return -1 }
+    defer FolderIndex.release(builder)
+    let stmt = 0u64
+    if FolderIndex.statement(builder,mut stmt) < 0 { return -1 }
+    defer FolderIndex.release(stmt)
+    if FolderIndex.text(stmt,sql) < 0 { return -1 }
+    let rows = 0u64
+    if FolderIndex.execute(stmt,mut rows) < 0 { return -1 }
+    defer FolderIndex.release(rows)
+    let acc = 0u64
+    if FolderIndex.accessor(rows,mut acc) < 0 { return -1 }
+    defer FolderIndex.release(acc)
+    let handle = 0u64
+    let hr = FolderIndex.bind(acc,32770,mut handle)
+    if handle == 0 { return -1 }
+    defer FolderIndex.unbind(acc,handle)
+    if hr < 0 { return -1 }
+    folder_rows(rows,handle,target)
+}
+
+@export("lx_folder_index")
+pub fn folder_index(query: [u16], target: u64) -> i32 {
+    if query.is_empty() || target == 0 { return 0 }
+    let operand = [0u16;512]
+    if quick_filter(query,mut operand) == 0 { return 0 }
+    let sql = folder_sql(operand)
+    provide { FolderIndex } { folder_query(sql,target) }
+}
+
+test "Folder index uses local file URLs and a terminated query" {
+    assert folder_url([70u16,105,76,101,58])
+    assert !folder_url([104u16,116,116,112,58])
+    assert !folder_url([102u16,105,108,101])
+    let sql = folder_sql([97u16,98])
+    assert sql.len() > 5
+    let n = sql.len()
+    assert sql[n-6] == 37 && sql[n-5] == 97 && sql[n-4] == 98
+    assert sql[n-3] == 37 && sql[n-2] == 39 && sql[n-1] == 0
+}

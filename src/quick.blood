@@ -3,6 +3,9 @@ namespace veyndir
 // Search works on borrowed UTF-16 code units, including unpaired surrogates.
 // Keep the original Windows substring and ordinal case rules.
 extern service QuickWin {
+    fn substring(@ptr name: [u16], @ptr term: [u16]) -> u64 = "StrStrIW"
+    fn length(pointer: u64) -> u64 = "wcslen"
+    fn upper(code: u16) -> u16 = "towupper"
     fn equal(a: u16, b: u16) -> i32 = "lx_quick_equal"
 }
 
@@ -171,4 +174,37 @@ test "Quick path escapes index patterns without allocating per folder" {
     assert out[0] == 97 && out[1] == 37 && out[2] == 37 && out[3] == 98 && out[4] == 0
     assert quick_filter([97u16, 98, 99, 100], mut out) == 0
     assert out[0] == 0
+}
+
+// The two borrowed spans include their Windows terminator. Preserve shell
+// substring semantics, then rank literal and approximate matches together.
+// Only accepted items need a deduplication bucket or filesystem metadata.
+@export("lx_q_match")
+pub fn quick_match(path: [u16], term: [u16], source: i32, abbreviate: i32, mut bucket: u32) -> i32 {
+    if path.len() < 2 || path.len() > 32768 || term.is_empty() || term.len() > 512 { return -1 }
+    let n = path.len()-1
+    let m = term.len()-1
+    if path[n] != 0 || term[m] != 0 { return -1 }
+    provide { QuickWin, Directory } {
+        let offset = -2i32
+        let name_len = 0u64
+        if m > 0 && QuickWin.substring(path,term) != 0 {
+            let at = n
+            while at > 0 && path[at-1] != 92 { at -= 1 }
+            if at == n { at = 0 }
+            name_len = n-at
+            let hit = QuickWin.substring(path[at..path.len()],term)
+            offset = if hit == 0 { -1 } else { (name_len-QuickWin.length(hit)).to_i32() }
+        }
+        let rank = quick_rank(path[..n],term[..m],offset,name_len,source,abbreviate)
+        if rank < 0 { return -1 }
+        if source == 0 || source == 1 {
+            let attr = Directory.attributes(path)
+            if attr == 0xffffffff || (attr & 16) == 0 { return -1 }
+        }
+        let hash = 0u32
+        for i in 0..n { hash = (hash*31+QuickWin.upper(path[i]).to_u32()) & 8191 }
+        bucket = hash
+        rank
+    }
 }

@@ -1,0 +1,232 @@
+namespace veyndir
+
+// UsagePanel starts with eleven UsageBox records. Native code owns its
+// lifetime until the nested dialog pump returns. Never retain row pointers.
+@derive(Copy)
+@repr(C)
+struct UsageState {
+    serial: i32
+    n: i32
+    boxes: i32
+    current: i32
+    action: i32
+    incomplete: i32
+    seen: i32
+    left: i32
+    loading: i32
+    padding: i32
+    total: u64
+}
+
+extern service UsageWindow {
+    fn refresh(ctx: u64, timer: i32) -> i32 = "lx_usage_refresh"
+    fn caption(ctx: u64, index: i32, percent: u32, @ptr mut size: [u16], @ptr mut text: [u16]) -> u64 = "lx_usage_caption"
+    fn highlight() -> u32 = "lx_usage_highlight"
+    fn frame(dc: u64, rect: WinRect, brush: u64) -> i32 = "FrameRect"
+    fn extent(dc: u64, name: u64, n: i32, @ptr mut out: [i32]) -> i32 = "GetTextExtentPoint32W"
+    fn measure(dc: u64, @ptr name: [u16], n: i32, @ptr mut out: [i32]) -> i32 = "GetTextExtentPoint32W"
+    fn post(hwnd: u64, msg: u32, w: u64, l: u64) -> i32 = "PostMessageW"
+    fn redraw(hwnd: u64, area: u64, clip: u64, flags: u32) -> i32 = "RedrawWindow"
+    fn timer(hwnd: u64, id: u64, ms: u32, callback: u64) -> u64 = "SetTimer"
+    fn length(name: u64) -> u64 = "wcslen"
+}
+
+fn usage_rect(left: i32, top: i32, right: i32, bottom: i32) -> WinRect {
+    WinRect { left, top, right, bottom }
+}
+fn usage_label(dc: u64, rect: WinRect, face: u64, text: u64, color: u32, align: u32) needs { Drawing } {
+    let saved = paint_font(dc,face,color)
+    if saved == 0 { return }
+    let area = rect.clone()
+    let _ = Drawing.raw(dc,text,-1,mut area,paint_line | align)
+    let _ = Drawing.restore(dc,saved)
+}
+fn usage_fill(dc: u64, r: WinRect, color: u32) needs { Drawing } {
+    let _ = Drawing.brush(dc,color)
+    let _ = Drawing.fill(dc,r,Drawing.stock(18))
+}
+
+fn usage_tile(dc: u64, v: UsageBox, name: u64, size: [u16], text: [u16], style: PaintStyle,
+              color: u32, active: bool) needs { Drawing, UsageWindow } {
+    let d = style.dpi
+    let x = v.left+paint_px(1,d)
+    let y = v.top+paint_px(1,d)
+    let w = v.right-v.left-2*paint_px(1,d)
+    let h = v.bottom-v.top-2*paint_px(1,d)
+    if w <= 0 || h <= 0 { return }
+    usage_fill(dc,usage_rect(x,y,x+w,y+h),color)
+    if active {
+        let inset = paint_px(3,d)
+        x += inset
+        y += inset
+        w -= inset*2
+        h -= inset*2
+        let _ = Drawing.brush(dc,style.surface)
+        let _ = UsageWindow.frame(dc,usage_rect(x,y,x+w,y+h),Drawing.stock(18))
+    }
+    x += paint_px(8,d)
+    y += paint_px(6,d)
+    w -= 2*paint_px(8,d)
+    h -= 2*paint_px(6,d)
+    if w <= paint_px(44,d) || h < paint_px(18,d) { return }
+    let extent = [0i32;2]
+    let _ = Drawing.select(dc,style.heavy)
+    let _ = UsageWindow.extent(dc,name,UsageWindow.length(name).to_i32(),mut extent)
+    if extent[0] <= w || w >= paint_px(90,d) {
+        usage_label(dc,usage_rect(x,y,x+w,y+paint_px(20,d)),style.heavy,name,0xffffff,0)
+    }
+    if h < paint_px(43,d) { return }
+    let _ = Drawing.select(dc,style.face)
+    let area = usage_rect(x,y+paint_px(22,d),x+w,y+paint_px(43,d))
+    let _ = UsageWindow.measure(dc,text,path_length(text).to_i32(),mut extent)
+    if extent[0] <= w { paint_text(dc,area,style.face,text,0xffffff,0); return }
+    let _ = UsageWindow.measure(dc,size,path_length(size).to_i32(),mut extent)
+    if extent[0] <= w { paint_text(dc,area,style.face,size,0xffffff,0) }
+}
+
+fn usage_paint(hwnd: u64, dc: u64, ctx: u64) needs { std.Unsafe, Windows, UsageWindow, Drawing } {
+    let p = std.ffi.Ptr.from_raw<UsageState>(ctx+528).read()
+    if p.boxes < 0 || p.boxes > 11 { return }
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let d = style.dpi
+    let rc = WinRect {}
+    if Drawing.client(hwnd,mut rc) == 0 { return }
+    let w = rc.right
+    let y = rc.bottom
+    let g = paint_px(20,d)
+    let split = w*54/100
+    let top = paint_px(92,d)
+    let bottom = y-paint_px(81,d)
+    let saved = Drawing.save(dc)
+    if saved == 0 { return }
+    usage_fill(dc,rc,style.surface)
+    let size = [0u16;64]
+    let text = [0u16;512]
+    let path = UsageWindow.caption(ctx,-1,0,mut size,mut text)
+    let upper = paint_px(12,d)
+    let lower = paint_px(45,d)
+    paint_text(dc,usage_rect(g,upper,split,lower),style.heavy,text,style.ink,0)
+    usage_label(dc,usage_rect(split,upper,w-g,lower),style.face,Windows.string(3),style.muted,2)
+    usage_label(dc,usage_rect(g,lower,w-g,top-upper),style.face,path,style.muted,0x4000)
+    if p.n == 0 {
+        let id = if p.loading != 0 || p.left != 0 { 4i32 } else { 5i32 }
+        usage_label(dc,usage_rect(g,top,split-upper,bottom),style.face,Windows.string(id),style.muted,1)
+    }
+    let palette = [0x616800u32,0x8b5c18,0x8e4b5f,0x334b92,0x4b6632,0x847424,0x985e4f,0x6f4881,0x27608b,0x6c6a48,0x746960]
+    let boxes = std.ffi.MutPtr.from_raw<UsageBox>(ctx)
+    let items = [UsageBox {};11]
+    let n = p.boxes.to_u64()
+    for i in 0..n { items[i] = boxes.read_at(i) }
+    if n != 0 && p.total > 0 { usage_split(mut items,0,n,p.total,g,top,split-upper,bottom) }
+    let step = (bottom-top)/11
+    for i in 0..n {
+        let index = i.to_i32()
+        let v = items[i]
+        let active = index == p.current
+        let color = palette[if v.id < 0 { 10u64 } else { i }]
+        let percent = ((v.value.to_f64()*1000.0/p.total.to_f64())+0.5).to_u32()
+        let name = UsageWindow.caption(ctx,index,percent,mut size,mut text)
+        usage_tile(dc,v,name,size,text,style,color,active)
+        v.x1 = split
+        v.x2 = w-g
+        v.y1 = top+index*step
+        v.y2 = v.y1+step
+        boxes.write_at(i,v)
+        if active { usage_fill(dc,usage_rect(split,v.y1,w-g,v.y2),UsageWindow.highlight()) }
+        let mid = (v.y1+v.y2)/2
+        usage_fill(dc,usage_rect(split+paint_px(8,d),mid-paint_px(5,d),split+paint_px(18,d),mid+paint_px(5,d)),color)
+        let seam = w-g-paint_px(162,d)
+        usage_label(dc,usage_rect(split+paint_px(25,d),v.y1,seam,v.y2),if active { style.heavy } else { style.face },name,style.ink,0)
+        paint_text(dc,usage_rect(seam,v.y1,w-g-paint_px(6,d),v.y2),style.face,text,style.muted,2)
+    }
+    let _ = UsageWindow.caption(ctx,-2,0,mut size,mut text)
+    let foot = y-paint_px(41,d)
+    paint_text(dc,usage_rect(g,bottom+paint_px(7,d),w-g,foot),style.face,text,style.muted,0)
+    usage_label(dc,usage_rect(g,foot,w-g,y-paint_px(10,d)),style.face,Windows.string(11),style.ink,0)
+    let _ = Drawing.restore(dc,saved)
+}
+
+fn usage_hit(v: UsageBox, x: i32, y: i32) -> bool {
+    (x >= v.left && x < v.right && y >= v.top && y < v.bottom) ||
+    (x >= v.x1 && x < v.x2 && y >= v.y1 && y < v.y2)
+}
+
+fn usage_input(hwnd: u64, msg: u32, w: u64, l: u64, ctx: u64) needs { std.Unsafe, Windows, Drawing } {
+    let ptr = std.ffi.MutPtr.from_raw<UsageState>(ctx+528)
+    let p = ptr.read()
+    let close = false
+    if msg == 256 {
+        if w == 27 || w == 8 || (w == 13 && p.n > 0) {
+            p.action = if w == 8 { 2 } else if w == 13 { 1 } else { 0 }
+            close = true
+        } else if p.n > 0 && (w == 38 || w == 40) {
+            p.current = (p.current+p.n+(if w == 40 { 1 } else { -1 }))%p.n
+        } else { return }
+    } else {
+        let x = (l & 65535).to_i32()
+        let y = ((l >> 16) & 65535).to_i32()
+        let boxes = std.ffi.Ptr.from_raw<UsageBox>(ctx)
+        let hit = -1i32
+        for i in 0..p.n.to_u64() {
+            if usage_hit(boxes.read_at(i),x,y) { hit = i.to_i32(); break }
+        }
+        if hit < 0 { return }
+        if msg == 0x203 && p.current == hit { p.action = 1; close = true }
+        p.current = hit
+    }
+    ptr.write(p)
+    if close { let _ = Windows.destroy(hwnd) }
+    else { let _ = Drawing.invalidate(hwnd,0,0) }
+}
+
+@export("lx_win_usage")
+pub fn usage_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, Windows, UsageWindow, Drawing } {
+        let ctx = window_context(hwnd,msg,l)
+        if ctx != 0 && msg != 130 && msg != 2 && msg != 16 {
+            let change = UsageWindow.refresh(ctx,if msg == 0x113 { 1 } else { 0 })
+            if change < 0 {
+                let _ = UsageWindow.post(hwnd,16,0,0)
+                return Windows.defaultProc(hwnd,msg,w,l)
+            }
+            if msg == 0x113 {
+                if change > 0 { let _ = UsageWindow.redraw(hwnd,0,0,0x101) }
+                return 0
+            }
+            if msg == 20 { return 1 }
+            if msg == 0x318 { usage_paint(hwnd,w,ctx); return 0 }
+            if msg == 15 {
+                let paint = [0u64;9]
+                let dc = Drawing.begin(hwnd,mut paint)
+                if dc != 0 { usage_paint(hwnd,dc,ctx) }
+                let _ = Drawing.end(hwnd,paint)
+                return 0
+            }
+            if msg == 256 || msg == 0x201 || msg == 0x203 {
+                usage_input(hwnd,msg,w,l,ctx)
+                return 0
+            }
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}
+
+@export("lx_usage_modal")
+pub fn usage_modal(owner: u64, hwnd: u64, focus: u64) {
+    provide { Windows, Popup, UsageWindow, Dialog } {
+        let _ = Popup.enable(owner,0)
+        let _ = UsageWindow.timer(hwnd,1,300,0)
+        Windows.theme(hwnd)
+        if Dialog.visible(owner) != 0 { let _ = Popup.show(hwnd,5) }
+        let _ = Dialog.select(hwnd)
+    }
+    dialog_loop(dialog_raw,hwnd,0,0)
+    modal_end(owner,hwnd,focus)
+}
+
+test "usage hit testing excludes shared right and bottom edges" {
+    let v = UsageBox { right: 12, bottom: 20, x1: 40, y1: 10, x2: 90, y2: 30 }
+    assert usage_hit(v,0,0) && !usage_hit(v,12,10)
+    assert usage_hit(v,40,10) && !usage_hit(v,60,30)
+}

@@ -1,0 +1,40 @@
+namespace veyndir
+
+// Keep the checked file locked against write/delete while WinRT opens
+// the same path. Reject cloud recall, reparse points and remote volumes.
+@export("lx_pdf_thumb")
+pub fn pdf_thumb(ctx: u64, path: [u16], mw: i32, mh: i32, mut w: i32, mut h: i32) -> u64 {
+    w = 0
+    h = 0
+    if mw < 1 || mh < 1 || path.len() < 4 || path[2] != 92 || path[path.len()-1] != 0 { return 0 }
+    provide { Pdf, FileBytes, Directory, std.Unsafe } {
+        if Pdf.drive_number(path) < 0 || Directory.drive([path[0],58u16,92,0]) != 3 { return 0 }
+        let fd = FileBytes.open(path,0x80000000,1,0,3,0x00300000,0)
+        if fd == invalid_find { return 0 }
+        let info = [0u32;13]
+        let width = if mw > 512 { 512u32 } else { mw.to_u32() }
+        let height = if mh > 512 { 512u32 } else { mh.to_u32() }
+        let pages = 0u32
+        let data = 0u64
+        if FileBytes.inspect(fd,mut info) != 0 && (info[0] & 0x441410) == 0 &&
+           info[8] == 0 && info[9] > 0 && info[9] <= 16777216 &&
+           Pdf.final_name(fd,0,0,9) != 0 &&
+           pdf_render(ctx,path,0,mut width,mut height,mut data,mut pages) >= 0 && data != 0 {
+            // WIC returns straight BGRA. Blend onto white paper.
+            for i in 0..(width*height).to_u64() {
+                let p = data+i*4
+                let a = std.ffi.Ptr.from_raw<u8>(p+3).read().to_u32()
+                if a == 255 { continue }
+                for c in 0..3 {
+                    let channel = std.ffi.MutPtr.from_raw<u8>(p+c)
+                    channel.write((255u32-a+(channel.read().to_u32()*a+127)/255).to_u8())
+                }
+                std.ffi.MutPtr.from_raw<u8>(p+3).write(255)
+            }
+            w = width.to_i32()
+            h = height.to_i32()
+        }
+        let _ = FileBytes.release(fd)
+        data
+    }
+}

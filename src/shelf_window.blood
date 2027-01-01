@@ -1,0 +1,224 @@
+namespace veyndir
+
+// Snapshot of UI-thread state. Window messages can re-enter during a
+// transfer. Fetch a new snapshot on each dispatch and after compaction.
+@repr(C)
+struct ShelfUi {
+    hwnd: u64 = 0
+    table: u64 = 0
+    path: u64 = 0
+    cwd: u64 = 0
+    brand: u64 = 0
+    mini: u64 = 0
+    count: i32 = 0
+    running: i32 = 0
+    highlight: u32 = 0
+    padding: u32 = 0
+}
+
+@repr(C)
+struct ShelfListState {
+    mask: u32 = 0
+    row: i32 = 0
+    column: i32 = 0
+    state: u32 = 0
+    state_mask: u32 = 0
+    rest: [u32;17] = [0u32;17]
+}
+
+extern service ShelfWindow {
+    fn info(mut view: ShelfUi) = "lx_shelf_info"
+    fn attach(hwnd: u64, table: u64, path: u64) = "lx_shelf_attach"
+    fn heading(@ptr mut text: [u16]) = "lx_shelf_heading"
+    fn folder(row: i32) -> i32 = "lx_shelf_folder"
+    fn control(hwnd: u64, id: i32) -> u64 = "GetDlgItem"
+    fn highlight(dc: u64, area: WinRect) -> i32 = "DrawFocusRect"
+    fn warning(hwnd: u64, message: u64, title: u64, flags: u32) -> i32 = "MessageBoxW"
+    fn state(table: u64, msg: u32, row: u64, info: ShelfListState) -> i64 = "SendMessageW"
+    fn length(path: u64) -> u64 = "wcslen"
+}
+
+fn shelf_buttons(hwnd: u64, right: i32, bottom: i32, s: PaintStyle) needs { Windows, Drawing } {
+    let d = s.dpi
+    let y = bottom-paint_px(51,d)
+    let h = paint_px(34,d)
+    let _ = window_button(hwnd,Windows.string(208),11,paint_px(22,d),y,paint_px(96,d),h,401,s.face)
+    let _ = window_button(hwnd,Windows.string(209),11,paint_px(126,d),y,paint_px(76,d),h,402,s.face)
+    let _ = window_button(hwnd,Windows.string(210),11,right-paint_px(435,d),y,paint_px(97,d),h,405,s.face)
+    let _ = window_button(hwnd,Windows.string(211),11,right-paint_px(329,d),y,paint_px(166,d),h,404,s.face)
+    let _ = window_button(hwnd,Windows.string(212),11,right-paint_px(155,d),y,paint_px(155,d),h,403,s.face)
+}
+
+@export("lx_shelf_open")
+pub fn shelf_open(owner: u64, focus: u64, name: u64, callback: u64) {
+    provide { Windows, Drawing, Popup, Dialog, ShelfWindow } {
+        let s = PaintStyle {}
+        Drawing.style(mut s)
+        let hwnd = window_popup(owner,name,callback,203,862,575,s.background,0,0x10000,0x82c80000,1,0)
+        if hwnd == 0 { return }
+        let r = WinRect {}
+        if Drawing.client(hwnd,mut r) == 0 { let _ = Windows.destroy(hwnd); return }
+        let d = s.dpi
+        let x = paint_px(22,d)
+        let right = r.right-x
+        let table = window_list(hwnd,0x1008,x,paint_px(129,d),right-x,r.bottom-paint_px(247,d),390,s.face,0)
+        if table == 0 { let _ = Windows.destroy(hwnd); return }
+        let _ = Drawing.send(table,0x1036,0,0x10420)
+        Windows.theme(hwnd)
+        window_column(table,0,205,paint_px(202,d))
+        window_column(table,1,206,paint_px(84,d))
+        let space = right-paint_px(332,d)
+        let minimum = paint_px(180,d)
+        window_column(table,2,207,if space > minimum { space } else { minimum })
+        let path = window_control(hwnd,[69u16,68,73,84,0],0,0x10880,x,r.bottom-paint_px(88,d),right-x,x,391,s.face,0)
+        shelf_buttons(hwnd,right,r.bottom,s)
+        ShelfWindow.attach(hwnd,table,path)
+        shelf_refresh()
+        let _ = Popup.enable(owner,0)
+        if Dialog.visible(owner) != 0 { let _ = Popup.show(hwnd,5) }
+        let _ = Dialog.select(table)
+        dialog_loop(dialog_shelf,hwnd,table,0)
+        modal_end(owner,hwnd,focus)
+    }
+}
+
+fn shelf_update(v: ShelfUi) needs { Windows, Drawing, Popup, ShelfWindow, ShelfPort } {
+    if v.hwnd == 0 || v.table == 0 { return }
+    let chosen = Drawing.send(v.table,0x100c,0xffffffffffffffff,2).to_i32()
+    let shown = if chosen >= 0 && chosen < v.count { ShelfPort.stored(chosen) } else { v.cwd }
+    let _ = Windows.title(v.path,shown)
+    let _ = Popup.enable(ShelfWindow.control(v.hwnd,401),if chosen >= 0 { 1 } else { 0 })
+    for id in 402..405 {
+        let _ = Popup.enable(ShelfWindow.control(v.hwnd,id.to_i32()),if v.count > 0 { 1 } else { 0 })
+    }
+}
+
+@export("lx_shelf_refresh")
+pub fn shelf_refresh() {
+    provide { Windows, Drawing, ShelfWindow, Popup, ShelfPort } {
+        let view = ShelfUi {}
+        ShelfWindow.info(mut view)
+        if view.table == 0 { return }
+        let _ = ShelfWindow.state(view.table,0x102b,0xffffffffffffffff,ShelfListState { state_mask: 3 })
+        let _ = Drawing.send(view.table,0x102f,view.count.to_u64(),0)
+        let _ = Drawing.invalidate(view.table,0,1)
+        let _ = Drawing.invalidate(view.hwnd,0,1)
+        shelf_update(view)
+    }
+}
+
+fn shelfWarning(bad: i32, reason: i32) needs { Windows, Drawing, ShelfWindow } {
+    let view = ShelfUi {}
+    ShelfWindow.info(mut view)
+    let title = if reason == 191 { 120i32 } else if reason == 192 { 193i32 } else { 188i32 }
+    if reason >= 184 && reason <= 187 && bad >= 0 {
+        let _ = ShelfWindow.state(view.table,0x102b,0xffffffffffffffff,ShelfListState { state_mask: 2 })
+        let _ = ShelfWindow.state(view.table,0x102b,bad.to_u64(),ShelfListState { state_mask: 3, state: 3 })
+        let _ = Drawing.send(view.table,0x1013,bad.to_u64(),0)
+    }
+    let _ = ShelfWindow.warning(view.hwnd,Windows.string(reason),Windows.string(title),48)
+}
+
+fn shelfClose() needs { ShelfWindow, Windows } {
+    let v = ShelfUi {}
+    ShelfWindow.info(mut v)
+    let _ = Windows.destroy(v.hwnd)
+}
+
+fn shelf_label(dc: u64, box: WinRect, font: u64, text: u64, color: u32, align: u32) needs { Drawing } {
+    let saved = paint_font(dc,font,color)
+    if saved == 0 { return }
+    let area = box.clone()
+    let _ = Drawing.raw(dc,text,-1,mut area,paint_line | align)
+    let _ = Drawing.restore(dc,saved)
+}
+
+fn shelf_paint(hwnd: u64, dc: u64, v: ShelfUi) needs { Windows, Drawing, ShelfWindow } {
+    let r = WinRect {}
+    let s = PaintStyle {}
+    Drawing.style(mut s)
+    if Drawing.client(hwnd,mut r) == 0 { return }
+    let _ = Drawing.fill(dc,r,s.background)
+    let d = s.dpi
+    let x = paint_px(22,d)
+    let right = r.right-paint_px(20,d)
+    let heading = [0u16;100]
+    ShelfWindow.heading(mut heading)
+    paint_text(dc,WinRect {left:x,top:paint_px(12,d),right,bottom:paint_px(46,d)},v.brand,heading,s.ink,0)
+    shelf_label(dc,WinRect {left:x,top:paint_px(46,d),right,bottom:paint_px(70,d)},s.face,Windows.string(199),s.muted,0)
+    let top = paint_px(78,d)
+    let bottom = paint_px(116,d)
+    rounded_box(dc,WinRect {left:x,top,right:r.right-x,bottom},s.panel,paint_px(12,d))
+    shelf_label(dc,WinRect {left:paint_px(35,d),top,right:paint_px(85,d),bottom},s.heavy,Windows.string(200),s.accent,0)
+    shelf_label(dc,WinRect {left:paint_px(84,d),top,right:r.right-paint_px(39,d),bottom},s.face,v.cwd,s.ink,0x4000)
+    shelf_label(dc,WinRect {left:x,top:r.bottom-paint_px(113,d),right:r.right-x,bottom:r.bottom-paint_px(90,d)},v.mini,Windows.string(201),s.muted,0)
+}
+
+fn shelf_draw_button(data: u64, v: ShelfUi) needs { std.Unsafe, Windows, Drawing, ShelfWindow } {
+    let id = std.ffi.Ptr.from_raw<u32>(data+4).read()
+    let state = std.ffi.Ptr.from_raw<u32>(data+16).read()
+    let dc = std.ffi.Ptr.from_raw<u64>(data+32).read()
+    let r = WinRect {
+        left: std.ffi.Ptr.from_raw<i32>(data+40).read(), top: std.ffi.Ptr.from_raw<i32>(data+44).read(),
+        right: std.ffi.Ptr.from_raw<i32>(data+48).read(), bottom: std.ffi.Ptr.from_raw<i32>(data+52).read()
+    }
+    let label = if id == 401 { 208i32 } else if id == 402 { 209i32 } else if id == 403 { 212i32 }
+        else if id == 404 { 211i32 } else { 210i32 }
+    let s = PaintStyle {}
+    Drawing.style(mut s)
+    let dark = id == 403 && (state & 4) == 0
+    let fill = if dark { s.accent } else if (state & 1) != 0 { v.highlight } else { s.panel }
+    let ink = if dark { s.surface } else if (state & 4) != 0 { s.muted } else { s.ink }
+    let _ = Drawing.fill(dc,r,s.background)
+    rounded_box(dc,r,fill,paint_px(12,s.dpi))
+    shelf_label(dc,r,s.heavy,Windows.string(label),ink,1)
+    if (state & 16) != 0 { let _ = ShelfWindow.highlight(dc,r) }
+}
+
+fn shelf_cell(item: ListText, count: i32) needs { std.Unsafe, Windows, ShelfWindow, ShelfPort } {
+    if (item.mask & 1) == 0 || item.row < 0 || item.row >= count || item.capacity <= 0 || item.text == 0 { return }
+    let value = ShelfPort.stored(item.row)
+    if item.column == 1 {
+        value = Windows.string(if ShelfWindow.folder(item.row) != 0 { 19 } else { 177 })
+    } else if item.column == 0 {
+        let n = ShelfWindow.length(value)
+        while n > 0 && std.ffi.Ptr.from_raw<u16>(value+2*(n-1)).read() != 92 { n -= 1 }
+        value += 2*n
+    }
+    let _ = Windows.copy(item.text,value,item.capacity)
+}
+
+@export("lx_win_shelf")
+pub fn shelf_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, Drawing, Windows, Dialog, Popup, ShelfWindow, ShelfPort } {
+        if msg == 0x138 { return window_static(w) }
+        if msg == 0x111 && Dialog.shelf((w & 65535).to_i32()) != 0 { return 0 }
+        let v = ShelfUi {}
+        ShelfWindow.info(mut v)
+        if msg == 0x10 {
+            if v.running == 0 { let _ = Windows.destroy(hwnd) }
+            return 0
+        }
+        if msg == 15 {
+            let paint = [0u64;9]
+            let dc = Drawing.begin(hwnd,mut paint)
+            shelf_paint(hwnd,dc,v)
+            let _ = Drawing.end(hwnd,paint)
+            return 0
+        }
+        if msg == 0x318 { shelf_paint(hwnd,w,v); return 0 }
+        if msg == 0x2b && l != 0 { shelf_draw_button(l,v); return 1 }
+        if msg == 0x4e && l != 0 {
+            let header = std.ffi.Ptr.from_raw<NotifyHeader>(l).read()
+            if v.table != 0 && header.source == v.table {
+                if header.code == 0xffffff4f {
+                    shelf_cell(std.ffi.Ptr.from_raw<ListText>(l+24).read(),v.count)
+                } else if header.code == 0xffffff9b || header.code == 0xffffff8d {
+                    shelf_update(v)
+                }
+                return 0
+            }
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}

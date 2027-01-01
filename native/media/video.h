@@ -37,6 +37,13 @@ static void videoChanged(VeyndirVideo *v)
     if (!v->quit)
         InvalidateRect(v->h, NULL, FALSE);
 }
+typedef struct { int width,height,pitch; RECT crop; } VideoSurface;
+_Static_assert(sizeof(VideoSurface)==28 && offsetof(VeyndirVideo,lock)==24 &&
+    offsetof(VeyndirVideo,quit)==32 && offsetof(VeyndirVideo,data)==80 &&
+    offsetof(VeyndirVideo,name)==88,"Blood video ABI");
+extern int lx_video_geometry(UINT64,LONG,int,int,int,int,VideoSurface *);
+extern BYTE *lx_video_pixels(const BYTE *,DWORD,const VideoSurface *,int,int,int *,int *);
+extern HANDLE lx_video_local(const WCHAR *,size_t,int);
 static BOOL videoFormat(IMFSourceReader *reader, UINT *w, UINT *h, LONG *stride, RECT *crop)
 {
     IMFMediaType *type = NULL;
@@ -52,50 +59,21 @@ static BOOL videoFormat(IMFSourceReader *reader, UINT *w, UINT *h, LONG *stride,
     if (FAILED(IMFMediaType_GetBlob(type, &MF_MT_MINIMUM_DISPLAY_APERTURE, (BYTE *)&area, sizeof area, NULL)))
         IMFMediaType_GetBlob(type, &MF_MT_GEOMETRIC_APERTURE, (BYTE *)&area, sizeof area, NULL);
     IMFMediaType_Release(type);
-    *w = (UINT)(size >> 32);
-    *h = (UINT)size;
-    // Codecs can pad the decoded surface to a macroblock boundary.
-    *crop = (RECT){0, 0, (LONG)*w, (LONG)*h};
-    int x = area.OffsetX.value, y = area.OffsetY.value;
-    if (x >= 0 && y >= 0 && area.Area.cx > 0 && area.Area.cy > 0 && (UINT64)x + area.Area.cx <= *w &&
-        (UINT64)y + area.Area.cy <= *h)
-        *crop = (RECT){x, y, x + area.Area.cx, y + area.Area.cy};
-    *stride = pitch ? (LONG)pitch : -(LONG)(*w * 4);
-    return IsEqualGUID(&format, &MFVideoFormat_RGB32) && *w && *h && *w <= 8192 && *h <= 8192 &&
-           (UINT64)*w * *h <= 16777216 && *stride >= -131072 && *stride <= 131072 && abs(*stride) >= *w * 4;
+    VideoSurface s;
+    if(!IsEqualGUID(&format,&MFVideoFormat_RGB32) ||
+        !lx_video_geometry(size,(LONG)pitch,area.OffsetX.value,area.OffsetY.value,area.Area.cx,area.Area.cy,&s))return FALSE;
+    *w=s.width; *h=s.height; *stride=s.pitch; *crop=s.crop;
+    return TRUE;
 }
-static BYTE *videoFrame(IMFSample *sample, UINT w, UINT h, LONG stride, RECT crop, int *outW, int *outH)
+static BYTE *videoFrame(IMFSample *sample, UINT w, UINT h, LONG stride, RECT crop, int mw,int mh,int *outW, int *outH)
 {
-    IMFMediaBuffer *buffer = NULL;
-    if (FAILED(IMFSample_ConvertToContiguousBuffer(sample, &buffer)))
-        return NULL;
-    BYTE *src = NULL, *frame = NULL;
-    DWORD len = 0;
-    if (SUCCEEDED(IMFMediaBuffer_Lock(buffer, &src, NULL, &len)))
-    {
-        if ((UINT64)abs(stride) * (h - 1) + w * 4 <= len)
-        {
-            if (stride < 0)
-                src += abs(stride) * (h - 1);
-            src += crop.top * stride + crop.left * 4;
-            w = crop.right - crop.left;
-            h = crop.bottom - crop.top;
-            int scale = max((w + 1439) / 1440, (h + 1079) / 1080);
-            *outW = max(1, (int)w / scale);
-            *outH = max(1, (int)h / scale);
-            frame = malloc((size_t)*outW * *outH * 4);
-            if (frame)
-                for (int y = 0; y < *outH; y++)
-                {
-                    DWORD *from = (DWORD *)(src + y * scale * stride);
-                    DWORD *to = (DWORD *)frame + y * *outW;
-                    if (scale == 1)
-                        memcpy(to, from, *outW * 4);
-                    else
-                        for (int x = 0; x < *outW; x++)
-                            to[x] = from[x * scale];
-                }
-        }
+    IMFMediaBuffer *buffer=NULL;
+    if(FAILED(IMFSample_ConvertToContiguousBuffer(sample,&buffer)))return NULL;
+    BYTE *src=NULL,*frame=NULL;
+    DWORD length=0;
+    if(SUCCEEDED(IMFMediaBuffer_Lock(buffer,&src,NULL,&length))){
+        VideoSurface s={(int)w,(int)h,stride,crop};
+        frame=lx_video_pixels(src,length,&s,mw,mh,outW,outH);
         IMFMediaBuffer_Unlock(buffer);
     }
     IMFMediaBuffer_Release(buffer);
@@ -108,21 +86,9 @@ typedef struct {
     UINT w,h;
     LONG stride;
     RECT crop;
-    BYTE *frame;
-    int width,height;
+    HRESULT(WINAPI *stop)(void);
 } VideoReader;
-typedef struct { LONGLONG position,seek; int playing,quit; } VideoState;
-_Static_assert(sizeof(VideoState)==24,"Blood video snapshot");
-extern int lx_video_play(VideoReader *,HANDLE);
-extern void lx_video_control(LONGLONG,LONGLONG,int,int,int,LONGLONG *,int *);
-void lx_video_state(VideoReader *r,VideoState *state)
-{
-    VeyndirVideo *v=r->v;
-    AcquireSRWLockExclusive(&v->lock);
-    *state=(VideoState){v->position,v->seek,v->playing,v->quit};
-    if(v->seek>=0){v->seek=-1;v->ended=0;}
-    ReleaseSRWLockExclusive(&v->lock);
-}
+_Static_assert(offsetof(VideoReader,v)==0,"Blood frame ABI");
 int lx_video_seek(VideoReader *r,LONGLONG target)
 {
     PROPVARIANT at={.vt=VT_I8};
@@ -149,54 +115,23 @@ int lx_video_read(VideoReader *r,LONGLONG *stamp)
     if(flags&MF_SOURCE_READERF_ENDOFSTREAM){lx_video_drop(r);return 1;}
     return r->sample?3:2;
 }
-int lx_video_decode(VideoReader *r)
+
+BYTE *lx_video_convert(VideoReader *r,int mw,int mh,int *w,int *h)
 {
-    r->frame=videoFrame(r->sample,r->w,r->h,r->stride,r->crop,&r->width,&r->height);
+    BYTE *data = videoFrame(r->sample,r->w,r->h,r->stride,r->crop,mw,mh,w,h);
     lx_video_drop(r);
-    return r->frame!=NULL;
+    return data;
 }
-int lx_video_present(VideoReader *r,LONGLONG stamp,int force)
+// Media Foundation COM adapter shared by playback and thumbnail workers.
+int lx_video_source(VideoReader *session,const WCHAR *path,HMODULE platform,HMODULE rw,LONGLONG *duration)
 {
-    VeyndirVideo *v=r->v;
-    AcquireSRWLockExclusive(&v->lock);
-    int publish=!v->quit && v->seek<0 && (force || v->playing);
-    if(publish){
-        free(v->data);
-        v->data=r->frame;
-        v->width=r->width;
-        v->height=r->height;
-        v->position=stamp;
-        videoChanged(v);
-    }
-    ReleaseSRWLockExclusive(&v->lock);
-    if(!publish)free(r->frame);
-    r->frame=NULL;
-    return publish;
-}
-int lx_video_ended(VideoReader *r)
-{
-    VeyndirVideo *v=r->v;
-    AcquireSRWLockExclusive(&v->lock);
-    int ready=v->data!=NULL || v->seek>=0;
-    if(v->seek<0){v->playing=0;v->ended=1;videoChanged(v);}
-    ReleaseSRWLockExclusive(&v->lock);
-    return ready;
-}
-static DWORD WINAPI videoWorker(void *param)
-{
-    VeyndirVideo *v = param;
-    HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    HMODULE platform = LoadLibraryExW(L"mfplat.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    HMODULE rw = LoadLibraryExW(L"mfreadwrite.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     IMFSourceReader *reader = NULL;
     IMFAttributes *attr = NULL;
     IMFMediaType *type = NULL;
     UINT w, h;
     LONG stride;
     RECT crop;
-    BOOL started = FALSE, failed = TRUE;
-    if (FAILED(init) || !platform || !rw)
-        goto done;
+    int ok=0;
     HRESULT(WINAPI * start)(ULONG, DWORD) = (void *)GetProcAddress(platform, "MFStartup");
     HRESULT(WINAPI * stop)(void) = (void *)GetProcAddress(platform, "MFShutdown");
     HRESULT(WINAPI * attributes)(IMFAttributes **, UINT32) = (void *)GetProcAddress(platform, "MFCreateAttributes");
@@ -205,20 +140,12 @@ static DWORD WINAPI videoWorker(void *param)
         (void *)GetProcAddress(rw, "MFCreateSourceReaderFromURL");
     if (!start || !stop || !attributes || !mediaType || !source)
         goto done;
-    DWORD a = GetFileAttributesW(v->name);
-    if (a == INVALID_FILE_ATTRIBUTES ||
-        (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS |
-              FILE_ATTRIBUTE_RECALL_ON_OPEN)) ||
-        PathIsUNCW(v->name) || v->name[1] != ':' || v->name[2] != '\\' ||
-        GetDriveTypeW((WCHAR[]){v->name[0], ':', '\\', 0}) == DRIVE_REMOTE)
-        goto done;
-    if (FAILED(start(MF_VERSION, MFSTARTUP_LITE)))
-        goto done;
-    started = TRUE;
+    if(FAILED(start(MF_VERSION, MFSTARTUP_LITE)))goto done;
+    session->stop=stop;
     DWORD stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM;
     if (FAILED(attributes(&attr, 1)) ||
         FAILED(IMFAttributes_SetUINT32(attr, &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE)) ||
-        FAILED(source(v->name, attr, &reader)) ||
+        FAILED(source(path, attr, &reader)) ||
         FAILED(IMFSourceReader_SetStreamSelection(reader, MF_SOURCE_READER_ALL_STREAMS, FALSE)) ||
         FAILED(IMFSourceReader_SetStreamSelection(reader, stream, TRUE)) || FAILED(mediaType(&type)) ||
         FAILED(IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video)) ||
@@ -231,204 +158,64 @@ static DWORD WINAPI videoWorker(void *param)
             IMFSourceReader_GetPresentationAttribute(reader, MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &pv)) &&
         pv.vt == VT_UI8 && pv.uhVal.QuadPart < 86400000000000ULL)
     {
-        AcquireSRWLockExclusive(&v->lock);
-        v->duration = pv.uhVal.QuadPart;
-        ReleaseSRWLockExclusive(&v->lock);
+        *duration=pv.uhVal.QuadPart;
     }
     PropVariantClear(&pv);
-    VideoReader session={.v=v,.reader=reader,.w=w,.h=h,.stride=stride,.crop=crop};
-    failed=!lx_video_play(&session,v->wake);
+    session->reader=reader;
+    session->w=w; session->h=h; session->stride=stride;session->crop=crop;
+    ok=1;
 done:
-    if (failed)
-    {
+    if(type)IMFMediaType_Release(type);
+    if(attr)IMFAttributes_Release(attr);
+    if(!ok && reader)IMFSourceReader_Release(reader);
+    return ok;
+}
+void lx_video_shutdown(VideoReader *session)
+{
+    lx_video_drop(session);
+    if(session->reader)IMFSourceReader_Release(session->reader);
+    if(session->stop)session->stop();
+}
+extern int lx_video_run(VideoReader *,const WCHAR *,size_t,HANDLE);
+static DWORD WINAPI videoWorker(void *param)
+{
+    VeyndirVideo *v=param;
+    VideoReader session={.v=v};
+    if(!lx_video_run(&session,v->name,wcslen(v->name)+1,v->wake)){
         AcquireSRWLockExclusive(&v->lock);
-        v->error = 1;
-        v->playing = 0;
+        v->error=1;
+        v->playing=0;
         videoChanged(v);
         ReleaseSRWLockExclusive(&v->lock);
     }
-    if (type)
-        IMFMediaType_Release(type);
-    if (reader)
-        IMFSourceReader_Release(reader);
-    if (attr)
-        IMFAttributes_Release(attr);
-    if (started)
-        stop();
-    if (SUCCEEDED(init))
-        CoUninitialize();
-    if (rw)
-        FreeLibrary(rw);
-    if (platform)
-        FreeLibrary(platform);
     videoRelease(v);
     return 0;
 }
-
-static void videoControl(VeyndirVideo *v, int delta, int permille)
+extern int lx_video_key(VeyndirVideo *,int);
+extern LRESULT CALLBACK lx_video_proc(HWND,UINT,WPARAM,LPARAM);
+extern HWND lx_video_window(HWND,VeyndirVideo *,const WCHAR *,WNDPROC);
+void lx_video_time(HDC dc,int seconds,int total,const RECT *area)
 {
-    AcquireSRWLockExclusive(&v->lock);
-    if (!v->error)
-    {
-        lx_video_control(v->duration,v->position,v->ended,delta,permille,&v->seek,&v->playing);
-        SetEvent(v->wake);
-    }
-    ReleaseSRWLockExclusive(&v->lock);
-    InvalidateRect(v->h, NULL, FALSE);
+    WCHAR text[50];
+    fmt(text,total?UI(532):L"%d:%02d",seconds/60,seconds%60);
+    RECT r=*area;
+    DrawTextW(dc,text,-1,&r,DT_SINGLELINE|DT_VCENTER|(total?DT_RIGHT:0));
 }
-static int videoKey(int vk)
+void lx_video_retired(VeyndirVideo *v)
 {
-    if (!videoCurrent || (vk != 'P' && vk != 'K' && vk != 'J' && vk != 'L'))
-        return 0;
-    videoControl(videoCurrent, vk == 'J' ? -5 : vk == 'L' ? 5 : 0, -1);
-    return 1;
+    if(videoCurrent==v)videoCurrent=NULL;
+    videoRelease(v);
 }
-static void videoPaint(VeyndirVideo *v, HDC dc)
-{
-    RECT r;
-    GetClientRect(v->h, &r);
-    int w = r.right, y = r.bottom - px(46), mid = y + px(23);
-    int save = SaveDC(dc);
-    HBRUSH bg = GetStockObject(DC_BRUSH);
-    SetDCBrushColor(dc, RGB(21, 25, 29));
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(201, 218, 222));
-    SelectObject(dc, font);
-    AcquireSRWLockShared(&v->lock);
-    if (v->data && y > 0 && w > 0)
-    {
-        int dw = w, dh = MulDiv(dw, v->height, v->width);
-        if (dh > y)
-        {
-            dh = y;
-            dw = MulDiv(dh, v->width, v->height);
-        }
-        int dx = (w - dw) / 2, dy = (y - dh) / 2;
-        FillRect(dc, &(RECT){0, 0, w, dy}, bg);
-        FillRect(dc, &(RECT){0, dy + dh, w, y}, bg);
-        FillRect(dc, &(RECT){0, dy, dx, dy + dh}, bg);
-        FillRect(dc, &(RECT){dx + dw, dy, w, dy + dh}, bg);
-        BITMAPINFO bi = {0};
-        bi.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), v->width, -v->height, 1, 32, BI_RGB};
-        SetStretchBltMode(dc, v->playing ? COLORONCOLOR : HALFTONE);
-        SetBrushOrgEx(dc, 0, 0, NULL);
-        StretchDIBits(dc, dx, dy, dw, dh, 0, 0, v->width, v->height, v->data, &bi, DIB_RGB_COLORS, SRCCOPY);
-    }
-    else
-    {
-        FillRect(dc, &r, bg);
-        DrawTextW(dc, v->error ? UI(41) : UI(530), -1, &r,
-                  DT_SINGLELINE | DT_CENTER | DT_VCENTER);
-    }
-    int playing = v->playing;
-    LONGLONG pos = v->position, duration = v->duration;
-    ReleaseSRWLockShared(&v->lock);
-    int left = px(139), right = w - px(157);
-    FillRect(dc, &(RECT){0, y, w, r.bottom}, bg);
-    SetDCBrushColor(dc, RGB(75, 90, 98));
-    FillRect(dc, &(RECT){left, mid - px(2), right, mid + px(2)}, bg);
-    int end = duration > 0 ? left + (int)((right - left) * min(duration, pos) / duration) : left;
-    SetDCBrushColor(dc, RGB(117, 220, 191));
-    FillRect(dc, &(RECT){left, mid - px(2), end, mid + px(2)}, bg);
-    SelectObject(dc, GetStockObject(NULL_PEN));
-    SelectObject(dc, bg);
-    Ellipse(dc, end - px(5), mid - px(5), end + px(5), mid + px(5));
-    if (playing)
-    {
-        FillRect(dc, &(RECT){px(21), mid - px(7), px(26), mid + px(7)}, bg);
-        FillRect(dc, &(RECT){px(30), mid - px(7), px(35), mid + px(7)}, bg);
-    }
-    else
-    {
-        POINT pts[] = {{px(22), mid - px(8)}, {px(36), mid}, {px(22), mid + px(8)}};
-        Polygon(dc, pts, 3);
-    }
-    WCHAR time[50];
-    int elapsed = (int)(pos / 10000000), length = (int)(duration / 10000000);
-    fmt(time, L"%d:%02d", elapsed / 60, elapsed % 60);
-    DrawTextW(dc, time, -1, &(RECT){px(52), y, left - px(8), r.bottom}, DT_SINGLELINE | DT_VCENTER);
-    fmt(time, UI(532), length / 60, length % 60);
-    DrawTextW(dc, time, -1, &(RECT){right + px(9), y, w - px(18), r.bottom}, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-    RestoreDC(dc, save);
-}
-static LRESULT CALLBACK videoProc(HWND h, UINT m, WPARAM w, LPARAM l)
-{
-    if (m == WM_NCCREATE)
-        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW *)l)->lpCreateParams);
-    VeyndirVideo *v = (VeyndirVideo *)GetWindowLongPtrW(h, GWLP_USERDATA);
-    if (!v)
-        return DefWindowProcW(h, m, w, l);
-    switch (m)
-    {
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_PRINTCLIENT:
-        videoPaint(v, (HDC)w);
-        return 0;
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        videoPaint(v, dc);
-        EndPaint(h, &ps);
-        return 0;
-    }
-    case WM_LBUTTONDOWN: {
-        RECT r;
-        GetClientRect(h, &r);
-        int left = px(139), right = r.right - px(157), x = GET_X_LPARAM(l);
-        if (GET_Y_LPARAM(l) >= r.bottom - px(46) && x >= left && x < right)
-            videoControl(v, 0, MulDiv(x - left, 1000, right - left));
-        else
-            videoControl(v, 0, -1);
-        return 0;
-    }
-    case WM_DESTROY:
-        AcquireSRWLockExclusive(&v->lock);
-        v->quit = 1;
-        SetEvent(v->wake);
-        ReleaseSRWLockExclusive(&v->lock);
-        if (videoCurrent == v)
-            videoCurrent = NULL;
-        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
-        videoRelease(v);
-        return 0;
-    }
-    return DefWindowProcW(h, m, w, l);
-}
-static void videoClose(void)
-{
-    if (videoCurrent)
-        DestroyWindow(videoCurrent->h);
-}
-static HWND videoOpen(HWND parent, const WCHAR *full)
+static int videoKey(int vk){return lx_video_key(videoCurrent,vk);}
+static void videoClose(void){if(videoCurrent)DestroyWindow(videoCurrent->h);}
+static HWND videoOpen(HWND parent,const WCHAR *full)
 {
     videoClose();
-    VeyndirVideo *v = calloc(1, sizeof *v);
-    if (!v)
-        return NULL;
-    v->refs = 1;
-    v->seek = -1;
-    cp(v->name, full);
-    v->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!v->wake)
-    {
-        free(v);
-        return NULL;
-    }
-    WNDCLASSW cls = {.lpfnWndProc = videoProc,
-                     .lpszClassName = L"VeyndirLocalVideo",
-                     .hInstance = GetModuleHandleW(NULL),
-                     .hCursor = LoadCursorW(NULL, IDC_HAND)};
-    RegisterClassW(&cls);
-    RECT r;
-    GetClientRect(parent, &r);
-    HWND h = CreateWindowExW(0, cls.lpszClassName, UI(534), WS_CHILD, 1, px(54), r.right - 2,
-                             r.bottom - px(96), parent, NULL, cls.hInstance, v);
-    if (!h)
-    {
-        videoRelease(v);
-        return NULL;
-    }
+    VeyndirVideo *v=calloc(1,sizeof *v);
+    if(!v)return NULL;
+    v->refs=1; v->seek=-1; cp(v->name,full);
+    HWND h=lx_video_window(parent,v,L"VeyndirLocalVideo",lx_video_proc);
+    if(!h){videoRelease(v);return NULL;}
     v->h = h;
     videoCurrent = v;
     InterlockedIncrement(&v->refs);

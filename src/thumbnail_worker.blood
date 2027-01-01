@@ -1,0 +1,149 @@
+namespace veyndir
+
+// Private anonymous mapping, shared only with the short-lived codec child.
+// Layout in bytes: movie, width, height, pad, duration, path[32768], BGRA.
+const thumb_path: u64 = 24u64
+const thumb_pixels: u64 = 65560u64
+const thumb_bytes: u64 = 144856u64
+
+extern service ThumbChild {
+    fn command() -> u64 = "GetCommandLineW"
+    fn prefix(text: u64, @ptr literal: [u16], n: u64) -> i32 = "wcsncmp"
+    fn number(text: u64, end: u64, base: i32) -> u64 = "_wcstoui64"
+    fn mapping(file: u64, sa: GrepSecurity, protect: u32, hi: u32, lo: u32, name: u64) -> u64 = "CreateFileMappingW"
+    fn view(handle: u64, access: u32, hi: u32, lo: u32, size: u64) -> u64 = "MapViewOfFile"
+    fn unmap(ptr: u64) -> i32 = "UnmapViewOfFile"
+    fn module(handle: u64, @ptr mut exe: [u16], capacity: u32) -> u32 = "GetModuleFileNameW"
+    fn errors(flags: u32) -> u32 = "SetErrorMode"
+    fn init(reserved: u64, flags: u32) -> i32 = "CoInitializeEx"
+    fn finish() = "CoUninitialize"
+    fn exit(code: u32) = "ExitProcess"
+    fn fetch(@ptr mut out: [u16], src: u64, count: u64) -> u64 = "memcpy"
+    fn send(dst: u64, @ptr src: [u16], count: u64) -> u64 = "memcpy"
+    fn copy(dst: u64, src: u64, count: u64) -> u64 = "memcpy"
+    fn decode(movie: i32, @ptr path: [u16], mut w: i32, mut h: i32, mut seconds: u64) -> u64 = "lx_thumb_decode"
+}
+
+fn thumb_fits(w: i32, h: i32) -> bool {
+    w > 0 && w <= 168 && h > 0 && h <= 118
+}
+
+fn thumb_dispatch(handle: u64) -> u32 needs { std.Unsafe, ThumbChild, GrepProcessIO } {
+    let frame = ThumbChild.view(handle,2,0,0,thumb_bytes)
+    if frame == 0 { return 1 }
+    let _ = ThumbChild.errors(3)
+    let _ = GrepProcessIO.flags(handle,1,0)
+    let path = [0u16;32768]
+    let _ = ThumbChild.fetch(mut path,frame+thumb_path,65536)
+    path[32767] = 0
+    if ThumbChild.init(0,0) < 0 { return 1 }
+    let movie = std.ffi.Ptr.from_raw<i32>(frame).read()
+    let w = 0i32
+    let h = 0i32
+    let seconds = 0u64
+    let data = ThumbChild.decode(movie,path,mut w,mut h,mut seconds)
+    if data == 0 || !thumb_fits(w,h) { return 1 }
+    let _ = ThumbChild.copy(frame+thumb_pixels,data,(w*h*4).to_u64())
+    std.ffi.MutPtr.from_raw<i32>(frame+4).write(w)
+    std.ffi.MutPtr.from_raw<i32>(frame+8).write(h)
+    std.ffi.MutPtr.from_raw<u64>(frame+16).write(seconds)
+    GrepProcessIO.free(data)
+    let _ = ThumbChild.unmap(frame)
+    let _ = GrepProcessIO.close(handle)
+    ThumbChild.finish()
+    0
+}
+
+@export("lx_thumb_child")
+pub fn thumbnail_child() {
+    provide { std.Unsafe, ThumbChild, GrepProcessIO } {
+        let cmd = ThumbChild.command()
+        if ThumbChild.prefix(cmd,[86u16,101,121,110,100,105,114,46,84,104,117,109,98,110,97,105,108,32],18) != 0 { return }
+        let status = thumb_dispatch(ThumbChild.number(cmd+36,0,10))
+        ThumbChild.exit(status)
+    }
+}
+
+// The only inherited handle is the mapping. Its address stays valid through CreateProcess.
+fn thumb_spawn(exe: [u16], handle: u64) -> u64 needs { std.Unsafe, GrepProcessIO } {
+    let command = [0u16;80]
+    let prefix = [86u16,101,121,110,100,105,114,46,84,104,117,109,98,110,97,105,108,32]
+    for i in 0..prefix.len() { command[i] = prefix[i] }
+    let value = handle
+    let n = 18u64
+    while value != 0 { n += 1; value = value/10 }
+    value = handle
+    while n > 18 {
+        n -= 1
+        command[n] = (48+value%10).to_u16()
+        value = value/10
+    }
+    let length = 0u64
+    let _ = GrepProcessIO.init(0,1,0,mut length)
+    if length == 0 || length > 65536 { return 0 }
+    let block = GrepProcessIO.alloc(length+16)
+    if block == 0 { return 0 }
+    let list = block+16
+    let process = 0u64
+    if GrepProcessIO.init(list,1,0,mut length) != 0 {
+        std.ffi.MutPtr.from_raw<u64>(block).write(handle)
+        if GrepProcessIO.handles(list,0,0x20002,block,8,0,0) != 0 {
+            let start = GrepStartup { flags: 0, attributes: list }
+            let child = GrepProcess {}
+            if GrepProcessIO.start(exe,mut command,0,0,1,0x08084000,0,0,start,mut child) != 0 {
+                let _ = GrepProcessIO.close(child.thread)
+                process = child.process
+            }
+        }
+        GrepProcessIO.clear(list)
+    }
+    GrepProcessIO.free(block)
+    process
+}
+
+@export("lx_thumb_isolated")
+pub fn thumbnail_isolated(path: [u16], movie: i32, mut w: i32, mut h: i32, mut seconds: u64) -> u64 {
+    if path.len() == 0 || path.len() > 32768 { return 0 }
+    provide { std.Unsafe, ThumbChild, GrepProcessIO } {
+        let exe = [0u16;32768]
+        let n = ThumbChild.module(0,mut exe,32768)
+        if n == 0 || n >= 32768 { return 0 }
+        let security = GrepSecurity {}
+        let handle = ThumbChild.mapping(invalid_find,security,4,0,thumb_bytes.to_u32(),0)
+        if handle == 0 { return 0 }
+        let frame = ThumbChild.view(handle,2,0,0,thumb_bytes)
+        let data = 0u64
+        if frame != 0 {
+            std.ffi.MutPtr.from_raw<i32>(frame).write(movie)
+            let _ = ThumbChild.send(frame+thumb_path,path,path.len()*2)
+            let process = thumb_spawn(exe,handle)
+            if process != 0 {
+                let code = 1u32
+                if GrepProcessIO.wait(process,5000) != 0 { let _ = GrepProcessIO.stop(process,1) }
+                else if GrepProcessIO.exitCode(process,mut code) != 0 && code == 0 {
+                    let width = std.ffi.Ptr.from_raw<i32>(frame+4).read()
+                    let height = std.ffi.Ptr.from_raw<i32>(frame+8).read()
+                    if thumb_fits(width,height) {
+                        w = width
+                        h = height
+                        seconds = std.ffi.Ptr.from_raw<u64>(frame+16).read()
+                        let bytes = (width*height*4).to_u64()
+                        data = GrepProcessIO.alloc(bytes)
+                        if data != 0 { let _ = ThumbChild.copy(data,frame+thumb_pixels,bytes) }
+                    }
+                }
+                let _ = GrepProcessIO.close(process)
+            }
+            let _ = ThumbChild.unmap(frame)
+        }
+        let _ = GrepProcessIO.close(handle)
+        data
+    }
+}
+
+test "thumbnail child result stays within the mapping" {
+    assert thumb_fits(168,118)
+    assert !thumb_fits(169,118)
+    assert !thumb_fits(1,0)
+    assert thumb_pixels+168*118*4 == thumb_bytes
+}

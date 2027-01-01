@@ -106,3 +106,112 @@ test "session rejects malformed records and preserves active tab" {
     assert session_first(90,31) == 15
     assert session_first(32,31) == 0
 }
+
+// The C caller owns both fixed buffers for the window lifetime. The file
+// itself is also the opt-in flag, so no registry polling is needed.
+extern service SessionIO {
+    fn environment(@ptr name: [u16], @ptr mut out: [u16], limit: u32) -> u32 = "GetEnvironmentVariableW"
+    fn local(hwnd: u64, folder: i32, token: u64, flags: u32, @ptr mut out: [u16]) -> i32 = "SHGetFolderPathW"
+    fn command() -> u64 = "GetCommandLineW"
+    fn arguments(cmd: u64, mut count: i32) -> u64 = "CommandLineToArgvW"
+    fn release(data: u64) -> u64 = "LocalFree"
+    fn process() -> u32 = "GetCurrentProcessId"
+    fn remove(@ptr path: [u16]) -> i32 = "DeleteFileW"
+}
+
+fn session_location(mut target: [u16], mode: i32) -> bool needs { SessionIO } {
+    if mode == 0 || target.len() != 260 { return false }
+    if target[0] != 0 { return true }
+    let base = [0u16;260]
+    if mode == 2 {
+        // VEYNDIR_SESSION_TEST
+        let variable = [86u16,69,89,78,68,73,82,95,83,69,83,83,73,79,78,95,84,69,83,84,0]
+        let n = SessionIO.environment(variable,mut base,260)
+        if n == 0 || n >= 260 { return false }
+    } else if SessionIO.local(0,28,0,0,mut base) < 0 { return false }
+    // Veyndir-Sitzung.dat
+    let leaf = [86u16,101,121,110,100,105,114,45,83,105,116,122,117,110,103,46,100,97,116]
+    let used = path_length(base)
+    let len = append_leaf(mut base,used,leaf)
+    if len == 0 { return false }
+    for i in 0..len+1 { target[i] = base[i] }
+    true
+}
+
+fn session_enabled(mut target: [u16], mode: i32) -> bool needs { SessionIO, Directory } {
+    if !session_location(mut target,mode) { return false }
+    let attr = Directory.attributes(target)
+    attr != 0xffffffff && (attr & 0x410) == 0
+}
+
+@export("lx_session_enabled")
+pub fn session_check(mut target: [u16], mode: i32) -> i32 {
+    provide { SessionIO, Directory } {
+        if session_enabled(mut target,mode) { 1 } else { 0 }
+    }
+}
+
+@export("lx_session_toggle")
+pub fn session_toggle(mut target: [u16], mode: i32, mut bypass: i32) -> i32 {
+    provide { SessionIO, Directory, FileBytes } {
+        if session_enabled(mut target,mode) {
+            if SessionIO.remove(target) == 0 { return 403 }
+            bypass = 1
+            return 0
+        }
+        if !session_location(mut target,mode) { return 404 }
+        let h = FileBytes.open(target,0x40000000,0,0,1,128,0)
+        if h == invalid_find { return 404 }
+        let _ = FileBytes.release(h)
+        bypass = 0
+        0
+    }
+}
+
+fn session_temp(target: [u16], mut temp: [u16], pid: u32) -> bool {
+    let n = path_length(target)
+    let rev = [0u16;10]
+    let k = 0u64
+    let p = pid
+    while k == 0 || p != 0 {
+        rev[k] = (48+p%10).to_u16()
+        p = p/10
+        k += 1
+    }
+    if n == 0 || n+k+6 > temp.len() { return false }
+    for i in 0..n { temp[i] = target[i] }
+    temp[n] = 46
+    for i in 0..k { temp[n+1+i] = rev[k-1-i] }
+    let ext = [46u16,116,109,112,0]
+    for i in 0..ext.len() { temp[n+1+k+i] = ext[i] }
+    true
+}
+
+@export("lx_session_start")
+pub fn session_start(mut target: [u16], mut temp: [u16], mode: i32, mut bypass: i32, writing: i32) -> u64 {
+    provide { SessionIO, Directory, FileBytes } {
+        if writing == 0 {
+            let count = 0i32
+            let argv = SessionIO.arguments(SessionIO.command(),mut count)
+            if argv == 0 { return 0 }
+            let _ = SessionIO.release(argv)
+            if count > 1 { return 0 }
+        } else if bypass != 0 { return 0 }
+        if !session_enabled(mut target,mode) { return 0 }
+        let h = if writing != 0 {
+            if !session_temp(target,mut temp,SessionIO.process()) { return 0 }
+            FileBytes.open(temp,0x40000000,0,0,1,128,0)
+        } else {
+            bypass = 0
+            FileBytes.open(target,0x80000000,5,0,3,0x00200000,0)
+        }
+        if h == invalid_find { 0 } else { h }
+    }
+}
+
+test "session temporary path preserves all pid digits and the terminating nul" {
+    let buf = [0u16;20]
+    assert session_temp([67u16,58,92,65,0],mut buf,4294967295)
+    assert buf[4] == 46 && buf[5] == 52 && buf[14] == 53 && buf[19] == 0
+    assert !session_temp([67u16,58,92,65,0],mut buf[..19],4294967295)
+}

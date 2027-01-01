@@ -3,9 +3,13 @@ namespace veyndir
 // A read session owns one libarchive handle, the current entry and at
 // most one new output file. IO calls borrow that session synchronously.
 extern service ArchiveStream {
-    fn header(ctx: u64, mut flags: u32) -> i32 = "lx_ar_header"
+    fn header(ctx: u64, mut flags: u32, @ptr mut work: [u16]) -> i32 = "lx_ar_header"
     fn skip(ctx: u64) = "lx_ar_skip"
-    fn path(ctx: u64, directory: i32) -> u64 = "lx_ar_path"
+    fn path(ctx: u64, directory: i32, @ptr mut work: [u16]) -> i32 = "lx_ar_path"
+    fn begin(ctx: u64) -> i32 = "lx_ar_begin"
+    fn end(ctx: u64) -> i32 = "lx_ar_end"
+    fn wipe(@ptr mut buffer: [u8]) = "lx_ar_wipe"
+    fn removeDir(@ptr path: [u16]) -> i32 = "RemoveDirectoryW"
     fn read(ctx: u64, @ptr mut data: [u8], capacity: u32) -> i32 = "lx_ar_read"
     fn modified(ctx: u64, mut seconds: i64) -> i32 = "lx_ar_modified"
 }
@@ -48,13 +52,13 @@ fn finish_entry(ctx: u64, file: u64, complete: i32) -> bool needs { ArchiveStrea
     FileBytes.release(file) != 0
 }
 
-fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, wanted: i32, mut buffer: [u8]) -> i32 needs { ArchiveStream, FileBytes } {
+fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, wanted: i32, mut buffer: [u8], mut work: [u16]) -> i32 needs { ArchiveStream, FileBytes } {
     if buffer.len() != 65536 { return 0 }
     let matched = false
     let total = 0u64
     for i in 0..100001 {
         let flags = 0u32
-        let status = ArchiveStream.header(ctx,mut flags)
+        let status = ArchiveStream.header(ctx,mut flags,mut work)
         if status == 1 { return if verify != 0 || wanted == 0 || matched { 1 } else { 0 } }
         if status != 0 || i == 100000 { return 0 }
         let action = archive_action(flags,verify,zip,supports,key)
@@ -63,10 +67,12 @@ fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, want
         if action == 1 { ArchiveStream.skip(ctx); continue }
         let file = 0u64
         if action != 4 {
-            file = ArchiveStream.path(ctx,if action == 2 { 1 } else { 0 })
-            if file == 0 || file == invalid_find { return 0 }
+            if ArchiveStream.path(ctx,if action == 2 { 1 } else { 0 },mut work) == 0 { return 0 }
             matched = true
             if action == 2 { continue }
+            // GENERIC_WRITE | DELETE, CREATE_NEW, OPEN_REPARSE_POINT.
+            file = FileBytes.open(work,0x40010000,0,0,1,0x00200000,0)
+            if file == 0 || file == invalid_find { return 0 }
         }
         let complete = 0i32
         while true {
@@ -86,9 +92,60 @@ fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, want
     0
 }
 
-@export("lx_archive_stream")
-pub fn archive_read_entries(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, wanted: i32, mut buffer: [u8]) -> i32 {
-    provide { ArchiveStream, FileBytes } { archive_stream(ctx,verify,zip,supports,key,wanted,mut buffer) }
+fn archive_stem(path: [u16], kind: i32) -> u64 {
+    let n = path.len()
+    while n > 0 && path[n-1] != 46 { n -= 1 }
+    if n == 0 { return 0 }
+    n -= 1
+    if kind > 4 && n >= 4 && ar_eq_ascii(path[n-4..n], ".tar") { n -= 4 }
+    n
+}
+
+// A successful preflight closes the reader, erases the shared buffer and
+// reopens the source. Never create output before password verification.
+fn archive_unpack(ctx: u64, source: [u16], key: i32, wanted: i32, mut out: [u16],
+                  mut work: [u16], mut buffer: [u8]) -> i32 needs { ArchiveStream, FileBytes, Ui } {
+    if work.len() != 32768 || out.len() != 32768 || buffer.len() != 65536 { return 0 }
+    let kind = archive_format(source)
+    let external = kind == 2 || kind == 3
+    let zip = if kind == 1 { 1i32 } else { 0i32 }
+    if zip != 0 {
+        let reader = ArchiveStream.begin(ctx)
+        if reader == 0 { return 0 }
+        let checked = archive_stream(ctx,1,zip,reader-1,key,0,mut buffer,mut work)
+        let _ = ArchiveStream.end(ctx)
+        ArchiveStream.wipe(mut buffer)
+        if checked != 1 { return checked }
+    }
+    let stem = archive_stem(source,kind)
+    if stem == 0 || kind == 0 { return 0 }
+    let reader = ArchiveStream.begin(ctx)
+    if reader == 0 { return if external { -2 } else { 0 } }
+    if archive_create_dir(source[..stem],mut out) == 0 {
+        out[0] = 0
+        let _ = ArchiveStream.end(ctx)
+        return 0
+    }
+    let result = archive_stream(ctx,0,zip,reader-1,key,wanted,mut buffer,mut work)
+    let unsupported = ArchiveStream.end(ctx)
+    if result == 1 { return 1 }
+    if ArchiveStream.removeDir(out) != 0 { out[0] = 0 }
+    if external && unsupported != 0 { -2 } else { result }
+}
+
+@export("lx_archive_unpack")
+pub fn unpack_job(ctx: u64, source: [u16], key: i32, wanted: i32, mut out: [u16],
+                  mut work: [u16], mut buffer: [u8]) -> i32 {
+    provide { ArchiveStream, FileBytes, Ui } {
+        archive_unpack(ctx,source,key,wanted,mut out,mut work,mut buffer)
+    }
+}
+
+test "compound TAR output names and ordinary compressed aliases" {
+    assert archive_stem([97u16,46,84,65,82,46,71,90],5) == 1
+    assert archive_stem([97u16,46,116,103,122],5) == 1
+    assert archive_stem([97u16,46,116,97,114,46,122,105,112],1) == 5
+    assert archive_stem([97u16],0) == 0
 }
 
 fn archive_suffix(mut out: [u16], start: u64, attempt: u32) -> u64 {
@@ -109,18 +166,15 @@ fn archive_suffix(mut out: [u16], start: u64, attempt: u32) -> u64 {
     end
 }
 
-@export("lx_archive_create")
-pub fn archive_create(prefix: [u16], mut out: [u16]) -> i32 {
+fn archive_create_dir(prefix: [u16], mut out: [u16]) -> i32 needs { Ui } {
     if prefix.len() == 0 || prefix.len() >= out.len() { return 0 }
     for i in 0..prefix.len() { out[i] = prefix[i] }
     out[prefix.len()] = 0
-    provide { Ui } {
-        for attempt in 1..1000 {
-            if archive_suffix(mut out,prefix.len(),attempt.to_u32()) == 0 { return 0 }
-            if Ui.createDir(out,0) != 0 { return 1 }
-            let error = Ui.lastError()
-            if error != 183 && error != 80 { return 0 }
-        }
+    for attempt in 1..1000 {
+        if archive_suffix(mut out,prefix.len(),attempt.to_u32()) == 0 { return 0 }
+        if Ui.createDir(out,0) != 0 { return 1 }
+        let error = Ui.lastError()
+        if error != 183 && error != 80 { return 0 }
     }
     0
 }
@@ -159,40 +213,46 @@ test "archive suffixes fit before the NUL and timestamps stay in range" {
 // process claims the proposed name between consecutive attempts.
 @export("lx_pack_output")
 pub fn pack_output(folder: [u16], base: [u16], mut out: [u16]) -> u64 {
+    provide { FileBytes, Directory } { pack_output_file(folder,base,mut out) }
+}
+
+fn pack_output_file(folder: [u16], base: [u16], mut out: [u16]) -> u64 needs { FileBytes, Directory } {
     if folder.len() == 0 || folder.len() >= out.len() || base.len() == 0 { return invalid_find }
     for i in 0..folder.len() { out[i] = folder[i] }
     let used = append_leaf(mut out,folder.len(),base)
     if used == 0 { return invalid_find }
-    provide { FileBytes, Directory } {
-        for attempt in 1..1000 {
-            let n = archive_suffix(mut out,used,attempt.to_u32())
-            if n == 0 || n+4 >= out.len() { break }
-            out[n] = 46
-            out[n+1] = 122
-            out[n+2] = 105
-            out[n+3] = 112
-            out[n+4] = 0
-            let file = FileBytes.open(out,0x40010000,0,0,1,128,0)
-            if file != invalid_find { return file }
-            let error = Directory.error()
-            if error != 80 && error != 183 { break }
-        }
-        invalid_find
+    for attempt in 1..1000 {
+        let n = archive_suffix(mut out,used,attempt.to_u32())
+        if n == 0 || n+4 >= out.len() { break }
+        out[n] = 46
+        out[n+1] = 122
+        out[n+2] = 105
+        out[n+3] = 112
+        out[n+4] = 0
+        let file = FileBytes.open(out,0x40010000,0,0,1,128,0)
+        if file != invalid_find { return file }
+        let error = Directory.error()
+        if error != 80 && error != 183 { break }
     }
+    invalid_find
 }
 
 @export("lx_pack_close")
 pub fn pack_close(file: u64, ok: i32) -> i32 {
-    provide { FileBytes } {
-        let deleted = ok == 0 && discard_output(file)
-        if FileBytes.release(file) == 0 { return 0 }
-        if deleted { -1 } else { ok }
-    }
+    provide { FileBytes } { pack_close_file(file,ok) }
+}
+
+fn pack_close_file(file: u64, ok: i32) -> i32 needs { FileBytes } {
+    let deleted = ok == 0 && discard_output(file)
+    if FileBytes.release(file) == 0 { return 0 }
+    if deleted { -1 } else { ok }
 }
 
 // Creation uses one scratch path and bounded stack cursors. The codec
 // consumes bytes only after a handle check of file type and length.
 extern service ArchivePack {
+    fn begin(ctx: u64, file: u64) -> i32 = "lx_pack_begin"
+    fn end(ctx: u64) -> i32 = "lx_pack_end"
     fn selectItem(ctx: u64, index: i32, @ptr mut path: [u16]) -> i32 = "lx_pack_select"
     fn skip(ctx: u64) = "lx_pack_skip"
     fn header(ctx: u64, @ptr path: [u16], dir: i32, length: u64, seconds: i64) -> i32 = "lx_pack_header"
@@ -266,17 +326,31 @@ fn pack_tree(ctx: u64, mut path: [u16], used: u64, mut buffer: [u8], depth: i32)
     ok
 }
 
-@export("lx_pack_items")
-pub fn pack_items(ctx: u64, count: i32, mut path: [u16], mut buffer: [u8]) -> i32 {
-    if count <= 0 || path.len() != 32768 || buffer.len() != 65536 { return 0 }
-    provide { ArchivePack, Directory, FileBytes } {
-        for i in 0..count.to_u64() {
-            if ArchivePack.selectItem(ctx,i.to_i32(),mut path) == 0 { return 0 }
-            let n = path_length(path)
-            if !pack_tree(ctx,mut path,n,mut buffer,0) { return 0 }
-        }
+fn pack_entries(ctx: u64, count: i32, mut path: [u16], mut buffer: [u8]) -> i32 needs { ArchivePack, Directory, FileBytes } {
+    for i in 0..count.to_u64() {
+        if ArchivePack.selectItem(ctx,i.to_i32(),mut path) == 0 { return 0 }
+        let n = path_length(path)
+        if !pack_tree(ctx,mut path,n,mut buffer,0) { return 0 }
     }
     1
+}
+
+// Closing the codec flushes the ZIP directory. A failed flush must discard
+// the incomplete file just like a failed header, read or write.
+@export("lx_pack_job")
+pub fn pack_job(ctx: u64, count: i32, folder: [u16], base: [u16],
+                mut out: [u16], mut path: [u16], mut buffer: [u8]) -> i32 {
+    if count <= 0 || path.len() != 32768 || out.len() != 32768 || buffer.len() != 65536 { return 0 }
+    provide { ArchivePack, Directory, FileBytes } {
+        let file = pack_output_file(folder,base,mut out)
+        if file == invalid_find { out[0] = 0; return 0 }
+        let ok = 0i32
+        if ArchivePack.begin(ctx,file) != 0 { ok = pack_entries(ctx,count,mut path,mut buffer) }
+        if ArchivePack.end(ctx) == 0 { ok = 0 }
+        let result = pack_close_file(file,ok)
+        if result < 0 { out[0] = 0 }
+        if result > 0 { 1 } else { 0 }
+    }
 }
 
 test "archive sizes preserve both DWORDs including large files" {
@@ -293,4 +367,62 @@ test "archive member selection, encrypted preflight and link rejection" {
     assert archive_action(21,0,1,1,1) == 1
     assert archive_action(9,0,1,1,0) == 2
     assert archive_action(5,0,1,1,0) == 3
+}
+
+// The preview uses two fixed scratch fields and writes directly into the
+// existing UTF-16 output buffer. A member name cannot forge extra rows.
+extern service ArchivePreview {
+    fn next(reader: u64, @ptr mut label: [u16], @ptr mut name: [u16]) -> i32 = "lx_ar_preview_next"
+}
+
+fn archive_line(mut out: [u16], label: [u16], name: [u16]) -> u64 {
+    let n = path_length(label)
+    let chars = path_length(name)
+    let start = if n < 13 { 15u64 } else { n + 2 }
+    if start + chars + 2 >= out.len() { return 0 }
+    for i in 0..n { out[i] = label[i] }
+    for i in n..start { out[i] = 32 }
+    for i in 0..chars {
+        out[start+i] = if name[i] < 32 { 32u16 } else { name[i] }
+    }
+    out[start+chars] = 13
+    out[start+chars+1] = 10
+    out[start+chars+2] = 0
+    start + chars + 2
+}
+
+@export("lx_archive_preview")
+pub fn archive_preview(reader: u64, mut out: [u16], mut used: u64) -> i32 {
+    used = 0
+    let label = [0u16;48]
+    let name = [0u16;720]
+    provide { ArchivePreview } {
+        for row in 0..1000 {
+            if used + 1024 >= out.len() { break }
+            let status = ArchivePreview.next(reader,mut label,mut name)
+            if status == 1 { return if row == 0 { 579 } else { 0 } }
+            if status < 0 { return 580 }
+            if status != 0 { break }
+            let n = archive_line(mut out[used..],label,name)
+            if n == 0 { break }
+            used += n
+        }
+        581
+    }
+}
+
+@export("lx_archive_available")
+pub fn archive_available(path: [u16]) -> i32 {
+    if path.len() < 2 || path[path.len()-1] != 0 || archive_format(path[..path.len()-1]) == 0 { return 0 }
+    provide { Directory } {
+        // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+        if (Directory.attributes(path) & 0x441000) == 0 { 1 } else { -1 }
+    }
+}
+
+test "archive preview sanitizes line breaks and pads a short size label" {
+    let line = [0u16;24]
+    assert archive_line(mut line,[65u16,0],[66u16,13,10,67,0]) == 21
+    assert line[14] == 32 && line[15] == 66 && line[16] == 32 && line[17] == 32
+    assert line[18] == 67 && line[19] == 13 && line[20] == 10 && line[21] == 0
 }

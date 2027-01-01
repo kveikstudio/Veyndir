@@ -1,0 +1,209 @@
+namespace veyndir
+
+// State belongs to the optional tray helper's message thread. No foreground
+// listener or polling timer is installed in ordinary file manager windows.
+@repr(C)
+struct DialogBadgeState {
+    hook: u64 = 0
+    candidate: u64 = 0
+    badge: u64 = 0
+    retries: i32 = 0
+    padding: i32 = 0
+}
+
+extern service DialogBadge {
+    fn owner() -> u64 = "lx_badge_owner"
+    fn candidate() -> u64 = "lx_badge_candidate"
+    fn name() -> u64 = "lx_badge_name"
+    fn proc() -> u64 = "lx_badge_callback"
+    fn listener() -> u64 = "lx_badge_listener"
+    fn common(hwnd: u64) -> i32 = "lx_badge_common"
+    fn edit(hwnd: u64) -> u64 = "lx_badge_edit"
+    fn hook(first: u32, last: u32, module: u64, callback: u64, process: u32, thread: u32, flags: u32) -> u64 = "SetWinEventHook"
+    fn unhook(handle: u64) -> i32 = "UnhookWinEvent"
+    fn dpi(hwnd: u64) -> u32 = "GetDpiForWindow"
+    fn capture(hwnd: u64) -> u64 = "SetCapture"
+    fn captured() -> u64 = "GetCapture"
+    fn release() -> i32 = "ReleaseCapture"
+    fn frame(dc: u64, mut rect: WinRect, kind: u32, flags: u32) -> i32 = "DrawFrameControl"
+    fn timer(hwnd: u64, id: u64, delay: u32, callback: u64) -> u64 = "SetTimer"
+    fn foreground() -> u64 = "GetForegroundWindow"
+}
+
+fn badge_reset(mut s: DialogBadgeState, owner: u64, dlg: u64)
+    needs { Windows, Integration, DialogBadge, Popup } {
+    let _ = Windows.stop(owner,177)
+    if s.badge != 0 { let _ = Popup.show(s.badge,0) }
+    s.candidate = 0
+    s.retries = 0
+    if dlg != 0 && (Integration.options() & 2) != 0 && DialogBadge.common(dlg) != 0 &&
+       DialogBadge.foreground() == dlg {
+        // Common dialogs may construct their input controls asynchronously.
+        if DialogBadge.timer(owner,177,150,0) != 0 {
+            s.candidate = dlg
+            s.retries = 5
+        }
+    }
+}
+
+@export("lx_badge_watch")
+pub fn badge_watch(mut s: DialogBadgeState, owner: u64, dlg: u64) {
+    provide { Windows, Integration, DialogBadge, Popup } { badge_reset(mut s,owner,dlg) }
+}
+
+@export("lx_badge_toggle")
+pub fn badge_toggle(mut s: DialogBadgeState, owner: u64, on: i32) {
+    provide { Windows, Integration, DialogBadge, Popup } {
+        if on == 0 {
+            if s.hook != 0 { let _ = DialogBadge.unhook(s.hook); s.hook = 0 }
+            badge_reset(mut s,owner,0)
+            if s.badge != 0 { let _ = Windows.destroy(s.badge); s.badge = 0 }
+        } else if s.hook == 0 {
+            // EVENT_SYSTEM_FOREGROUND, out of context, excluding this process.
+            s.hook = DialogBadge.hook(3,3,0,DialogBadge.listener(),0,0,2)
+            if s.hook != 0 { badge_reset(mut s,owner,DialogBadge.foreground()) }
+        }
+    }
+}
+
+@export("lx_badge_focus")
+pub fn badge_focus(hook: u64, event: u32, window: u64, object_id: i32, child: i32, thread: u32, time: u32) {
+    provide { DialogBadge, Integration } {
+        let owner = DialogBadge.owner()
+        if owner != 0 && (Integration.options() & 2) != 0 {
+            let _ = Integration.post(owner,0x80b1,0,0)
+        }
+    }
+}
+
+@export("lx_badge_proc")
+pub fn badge_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { DialogBadge, Integration, Drawing, Popup, Windows } {
+        if msg == 0x21 { return 3 } // WM_MOUSEACTIVATE: do not steal focus
+        if msg == 0x201 || msg == 0x215 {
+            if msg == 0x201 { let _ = DialogBadge.capture(hwnd) }
+            let _ = Drawing.invalidate(hwnd,0,0)
+        } else if msg == 0x202 {
+            if DialogBadge.captured() != hwnd { return 0 }
+            let _ = DialogBadge.release()
+            let point = [0i32;2]
+            let area = WinRect {}
+            if Integration.point(mut point) != 0 && Popup.bounds(hwnd,mut area) != 0 &&
+                point[0] >= area.left && point[0] < area.right && point[1] >= area.top && point[1] < area.bottom {
+                let _ = Drawing.send(hwnd,0xf5,0,0)
+            }
+        } else if msg == 0xf5 {
+            let target = DialogBadge.candidate()
+            if (Integration.options() & 2) != 0 && target != 0 && target == DialogBadge.foreground() && DialogBadge.edit(target) != 0 {
+                Integration.choose()
+            }
+        } else if msg == 0x14 { return 1 }
+        else if msg == 0xf {
+            let paint = [0u64;9]
+            let dc = Drawing.begin(hwnd,mut paint)
+            let area = WinRect {}
+            let _ = Drawing.client(hwnd,mut area)
+            let flags = if DialogBadge.captured() == hwnd { 0x210u32 } else { 0x10u32 }
+            let _ = DialogBadge.frame(dc,mut area,4,flags)
+            let _ = Drawing.raw(dc,Windows.string(760),-1,mut area,0x825)
+            let _ = Drawing.end(hwnd,paint)
+        } else if msg == 0x10 { let _ = Popup.show(hwnd,0) }
+        else { return Windows.defaultProc(hwnd,msg,w,l) }
+        0
+    }
+}
+
+// Fit entirely outside the dialog, even on monitors with negative origins.
+fn badge_space(dlg: WinRect, work: MonitorArea, dpi: i32, mut dest: WinRect) -> bool {
+    let width = paint_px(203,dpi)
+    let height = paint_px(33,dpi)
+    let gap = paint_px(4,dpi)
+    if width <= 0 || height <= 0 || work.x2-work.x1 < width || work.y2-work.y1 < height { return false }
+    let x = dlg.right-width
+    if x < work.x1 { x = work.x1 }
+    if x > work.x2-width { x = work.x2-width }
+    let y = dlg.bottom+gap
+    if y+height > work.y2 {
+        if dlg.top-gap-height >= work.y1 { y = dlg.top-gap-height }
+        else {
+            y = dlg.bottom-height
+            if y > work.y2-height { y = work.y2-height }
+            if y < work.y1 { y = work.y1 }
+            if dlg.right+gap+width <= work.x2 { x = dlg.right+gap }
+            else if dlg.left-gap-width >= work.x1 { x = dlg.left-gap-width }
+            else { return false }
+        }
+    }
+    dest.left = x
+    dest.top = y
+    dest.right = x+width
+    dest.bottom = y+height
+    true
+}
+
+@export("lx_badge_check")
+pub fn badge_check(mut s: DialogBadgeState, owner: u64) {
+    provide { DialogBadge, Dialog, Integration, Popup, Windows } {
+        let dlg = s.candidate
+        if (Integration.options() & 2) == 0 || dlg == 0 || dlg != DialogBadge.foreground() || Dialog.alive(dlg) == 0 {
+            badge_reset(mut s,owner,0)
+            return
+        }
+        if DialogBadge.edit(dlg) == 0 {
+            if s.badge != 0 { let _ = Popup.show(s.badge,0) }
+            if s.retries <= 1 { badge_reset(mut s,owner,0) }
+            else { s.retries -= 1 }
+            return
+        }
+        if s.retries != 0 {
+            s.retries = 0
+            let _ = DialogBadge.timer(owner,177,450,0)
+        }
+        let bounds = WinRect {}
+        let area = MonitorArea {}
+        if Popup.bounds(dlg,mut bounds) == 0 || Popup.work(Popup.monitor(dlg,2),mut area) == 0 {
+            badge_reset(mut s,owner,0)
+            return
+        }
+        let pos = WinRect {}
+        if !badge_space(bounds,area,DialogBadge.dpi(owner).to_i32(),mut pos) {
+            if s.badge != 0 { let _ = Popup.show(s.badge,0) }
+            return
+        }
+        let width = pos.right-pos.left
+        let height = pos.bottom-pos.top
+        if s.badge == 0 {
+            let module = Windows.module(0)
+            let name = DialogBadge.name()
+            let cls = WindowClass { proc: DialogBadge.proc(), instance: module, cursor: Popup.cursor(0,32649), name }
+            let _ = Popup.register(cls)
+            s.badge = Popup.create(0x08000080,name,Windows.string(760),0x80000000,
+                                    pos.left,pos.top,width,height,0,0,module,0)
+            if s.badge == 0 { badge_reset(mut s,owner,0); return }
+        }
+        let old = WinRect {}
+        if Dialog.visible(s.badge) == 0 || Popup.bounds(s.badge,mut old) == 0 ||
+            old.left != pos.left || old.top != pos.top || old.right != pos.right || old.bottom != pos.bottom {
+            let _ = Integration.positionWindow(s.badge,0,pos.left,pos.top,width,height,0x50)
+        }
+    }
+}
+
+test "dialog badge fits below, above, beside or stays hidden" {
+    let area = MonitorArea { x1: -1200, y1: 0, x2: 0, y2: 900 }
+    let dlg = WinRect { left: -990, top: 100, right: -210, bottom: 720 }
+    let pos = WinRect {}
+    assert badge_space(dlg,area,96,mut pos)
+    assert pos.left == -413 && pos.top == 724 && pos.right == -210 && pos.bottom == 757
+    dlg.bottom = 900
+    assert badge_space(dlg,area,192,mut pos)
+    assert pos.left == -616 && pos.top == 26 && pos.bottom == 92
+    dlg.top = 0
+    assert badge_space(dlg,area,96,mut pos)
+    assert pos.left == -206 && pos.right == -3 && pos.bottom == 900
+    dlg.right = 0
+    assert badge_space(dlg,area,96,mut pos)
+    assert pos.left == -1197 && pos.right == -994
+    dlg.left = -1200
+    assert !badge_space(dlg,area,96,mut pos)
+}

@@ -12,7 +12,6 @@ extern service Ui {
     fn parent(@ptr mut path: [u16]) -> i32 = "PathRemoveFileSpecW"
     fn expandEnv(@ptr path: [u16], @ptr mut out: [u16], capacity: u32) -> u32 = "ExpandEnvironmentStringsW"
     fn fullPath(@ptr path: [u16], capacity: u32, @ptr mut out: [u16], filepart: u64) -> u32 = "GetFullPathNameW"
-    fn load(@ptr path: [u16], flags: i32) -> i32 = "lx_load"
     fn tab(index: i32, @ptr path: [u16], mode: i32) = "lx_tab"
     fn folderName(k: i32, @ptr mut path: [u16]) -> i32 = "lx_folder_name"
     fn createDir(@ptr path: [u16], attrs: u64) -> i32 = "CreateDirectoryW"
@@ -84,14 +83,14 @@ fn target(code: i32) -> Vec<u16> needs { Ui } {
     result
 }
 
-fn navigate(mut t: Tab, code: i32, flags: i32) needs { Ui } {
+fn navigate(mut t: Tab, code: i32, flags: i32) needs { Ui, Navigation, Directory, DirectoryPage, MainUI, Events } {
     if code == 1 && t.back.is_empty() { return }
     if code == 2 && t.forward.is_empty() { return }
     let next = if code == 1 { t.back[t.back.len()-1].clone() }
         else if code == 2 { t.forward[t.forward.len()-1].clone() }
         else if code == 4 { t.path.clone() }
         else { target(code) }
-    if next.len() <= 1 || Ui.load(next, if code == 4 { flags + 4 } else { flags }) == 0 { return }
+    if next.len() <= 1 || load_directory(next, if code == 4 { flags + 4 } else { flags }) == 0 { return }
     if code == 1 {
         let _ = try { t.back.pop()? } catch { NotFound => return }
         t.forward.push(t.path.clone())
@@ -104,7 +103,7 @@ fn navigate(mut t: Tab, code: i32, flags: i32) needs { Ui } {
     t.path = next
 }
 
-fn run() -> u8 needs { Ui, Events } {
+fn run() -> u8 needs { Ui, Events, MainUI, std.Unsafe, Navigation, Directory, DirectoryPage } {
     let mode = Ui.start()
     if mode == 0 { return 1 }
     if mode == 2 { return 0 }
@@ -120,9 +119,9 @@ fn run() -> u8 needs { Ui, Events } {
     if tabs.is_empty() {
         tabs.push(Tab { path: target(0), tiles: mode == 3 })
     }
-    if Ui.load(tabs[index].path, flags) == 0 {
+    if load_directory(tabs[index].path, flags) == 0 {
         tabs[index].path = target(10)
-        let _ = Ui.load(tabs[index].path, flags)
+        let _ = load_directory(tabs[index].path, flags)
     }
     for i in 0..tabs.len() { Ui.tab(i.to_i32(), tabs[i].path, 1) }
     if tabs.len() > 1 { Ui.tab(index.to_i32(), tabs[index].path, 0) }
@@ -137,7 +136,7 @@ fn run() -> u8 needs { Ui, Events } {
         if code == 20 || code == 22 || code == 26 || code == 28 {
             if code == 26 && closed.is_empty() { continue }
             let path = if code == 22 || code == 28 { target(code) } else if code == 26 { closed[closed.len()-1].clone() } else { tabs[index].path.clone() }
-            if path.len() <= 1 || Ui.load(path, flags) == 0 { continue }
+            if path.len() <= 1 || load_directory(path, flags) == 0 { continue }
             if code == 26 { let _ = try { closed.pop()? } catch { NotFound => continue } }
             index = tabs.len()
             tabs.push(Tab { path })
@@ -151,10 +150,10 @@ fn run() -> u8 needs { Ui, Events } {
             for i in 0..tabs.len() { if i != index { remaining.push(tabs[i].clone()) } }
             tabs = remaining
             if index >= tabs.len() { index -= 1 }
-            let _ = Ui.load(tabs[index].path, flags)
+            let _ = load_directory(tabs[index].path, flags)
         } else if code >= 1000 || code == 23 || code == 27 {
             let i = if code == 23 { (index + 1) % tabs.len() } else if code == 27 { (index + tabs.len() - 1) % tabs.len() } else { (code - 1000).to_u64() }
-            if i < tabs.len() && Ui.load(tabs[i].path, flags) != 0 { index = i }
+            if i < tabs.len() && load_directory(tabs[i].path, flags) != 0 { index = i }
         } else if code == 50 {
             tabs[index].tiles = !tabs[index].tiles
             Ui.showGallery(if tabs[index].tiles { 1 } else { 0 })
@@ -180,4 +179,4 @@ fn run() -> u8 needs { Ui, Events } {
     0
 }
 
-pub fn main() -> u8 { provide { Ui, Events } { run() } }
+pub fn main() -> u8 { provide { Ui, Events, MainUI, std.Unsafe, Navigation, Directory, DirectoryPage } { run() } }

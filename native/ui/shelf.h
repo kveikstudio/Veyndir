@@ -10,7 +10,7 @@ static ShelfItem *shelfItems;
 static int shelfCount, shelfCapacity;
 static HWND shelfWindow, shelfList, shelfPath;
 static int shelfRunning, shelfNeedsRefresh;
-static void shelfRefresh(void);
+extern void lx_shelf_refresh(void);
 static BY_HANDLE_FILE_INFORMATION shelfDestination;
 static int shelfHasDestination;
 
@@ -25,25 +25,13 @@ extern int lx_shelf_action(int,int);
 extern int lx_shelf_relation(const WCHAR *,const WCHAR *,size_t,const WCHAR *,size_t,int);
 
 const WCHAR *lx_shelf_stored(int row){return shelfItems[row].path;}
-int lx_shelf_append(const WCHAR *path,int size)
+_Static_assert(sizeof(ShelfItem)==64 && offsetof(ShelfItem,stamp)==8,"ShelfEntry layout");
+ShelfItem *lx_shelf_items(void){return shelfItems;}
+void lx_shelf_append(ShelfItem *items,int size)
 {
-    if(size<=shelfCount || size<shelfCapacity)return 0;
-    ShelfItem entry = {0};
-    if (!undoStamp(path, &entry.stamp) || !(entry.path = _wcsdup(path)))
-        return 0;
-    if (size != shelfCapacity)
-    {
-        ShelfItem *next = realloc(shelfItems, (size_t)size * sizeof *next);
-        if (!next)
-        {
-            free(entry.path);
-            return 0;
-        }
-        shelfItems = next;
-        shelfCapacity = size;
-    }
-    shelfItems[shelfCount++] = entry;
-    return 1;
+    shelfItems=items;
+    shelfCapacity=size;
+    shelfCount++;
 }
 static void shelfAdd(void)
 {
@@ -91,45 +79,16 @@ int lx_shelf_destination(void)
     UndoStep check = {.kind = UN_MOVE, .current = cwd, .stamp = shelfDestination};
     return shelfHasDestination && (shelfDestination.dwFileAttributes & DIR) && undoUnchanged(&check);
 }
-void lx_shelf_warning(int bad, int reason)
-{
-    if (reason == 191 || reason == 192)
-    {
-        MessageBoxW(shelfWindow, reason == 191 ? UI(191) : UI(192), reason == 191 ? UI(120) : UI(193), MB_ICONWARNING);
-        return;
-    }
-    ListView_SetItemState(shelfList, -1, 0, LVIS_SELECTED);
-    ListView_SetItemState(shelfList, bad, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-    ListView_EnsureVisible(shelfList, bad, FALSE);
-    const WCHAR *why = reason == 184 ? UI(184) : reason == 185 ? UI(185) : reason == 186 ? UI(186) : UI(187);
-    MessageBoxW(shelfWindow, why, UI(188), MB_ICONWARNING);
-}
 int lx_shelf_confirm(void)
 {
     WCHAR prompt[N + 256];
     fmt(prompt, UI(189), shelfCount, cwd);
     return MessageBoxW(shelfWindow, prompt, UI(190), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
 }
-int lx_shelf_execute(BYTE *completed, int moving)
+int lx_shelf_execute(WCHAR **paths,BYTE *completed, int moving)
 {
-    WCHAR **paths = calloc(shelfCount, sizeof *paths);
-    if (!paths)
-    {
-        MessageBoxW(shelfWindow, UI(194), UI(120), MB_ICONWARNING);
-        return -1;
-    }
-    for (int i = 0; i < shelfCount; i++)
-        paths[i] = shelfItems[i].path;
-    int result = undoBatchDetailed(moving ? UN_MOVE : UN_COPY, paths, (UINT)shelfCount, 1, completed);
-    free(paths);
-    return result;
+    return undoBatchDetailed(moving ? UN_MOVE : UN_COPY, paths, (UINT)shelfCount, 1, completed);
 }
-int lx_shelf_marked(int row)
-{
-    return ListView_GetItemState(shelfList,row,LVIS_SELECTED)!=0;
-}
-void lx_shelf_drop(int row) { free(shelfItems[row].path); }
-void lx_shelf_retain(int row, int target) { shelfItems[target] = shelfItems[row]; }
 void lx_shelf_resize(int kept)
 {
     shelfCount = kept;
@@ -139,7 +98,8 @@ void lx_shelf_resize(int kept)
         shelfItems = NULL;
         shelfCapacity = 0;
     }
-    shelfRefresh();
+    lx_shelf_refresh();
+    shelfChanged();
 }
 void lx_shelf_report(int transferred, int result)
 {
@@ -157,35 +117,6 @@ void lx_shelf_report(int transferred, int result)
         MessageBoxW(shelfWindow, msg, UI(120), !result || undoMissingCount ? MB_ICONWARNING : MB_ICONINFORMATION);
     }
 }
-void lx_shelf_close(void) { DestroyWindow(shelfWindow); }
-
-enum
-{
-    SHELF_REMOVE = 401,
-    SHELF_CLEAR,
-    SHELF_COPY,
-    SHELF_MOVE,
-    SHELF_DONE
-};
-static void shelfUpdate(void)
-{
-    if (!shelfList || !shelfWindow)
-        return;
-    int chosen = ListView_GetNextItem(shelfList, -1, LVNI_SELECTED);
-    SetWindowTextW(shelfPath, chosen >= 0 && chosen < shelfCount ? shelfItems[chosen].path : cwd);
-    EnableWindow(GetDlgItem(shelfWindow, SHELF_REMOVE), chosen >= 0);
-    for (int i = SHELF_CLEAR; i <= SHELF_MOVE; i++)
-        EnableWindow(GetDlgItem(shelfWindow, i), shelfCount > 0);
-}
-static void shelfRefresh(void)
-{
-    ListView_SetItemState(shelfList, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
-    ListView_SetItemCount(shelfList, shelfCount);
-    InvalidateRect(shelfList, NULL, TRUE);
-    InvalidateRect(shelfWindow, NULL, TRUE);
-    shelfUpdate();
-    shelfChanged();
-}
 static int shelfDispatch(int command)
 {
     if (shelfRunning)
@@ -195,158 +126,41 @@ static int shelfDispatch(int command)
     shelfRunning = 0;
     return handled;
 }
-static void shelfPaint(HWND h, HDC dc)
+
+// Mirrors ShelfUi, DRAWITEMSTRUCT and LVITEMW in shelf_window.blood.
+typedef struct {
+    HWND hwnd,table,path;
+    const WCHAR *directory;
+    HFONT heading,smallFace;
+    int count,running;
+    COLORREF selected;
+    unsigned padding;
+} ShelfUi;
+_Static_assert(sizeof(ShelfUi)==64 && sizeof(LVITEMW)==88 &&
+    offsetof(DRAWITEMSTRUCT,hDC)==32 && offsetof(DRAWITEMSTRUCT,rcItem)==40,"Shelf layout");
+
+void lx_shelf_info(ShelfUi *v)
 {
-    RECT r;
-    GetClientRect(h, &r);
-    FillRect(dc, &r, white);
-    WCHAR heading[100];
-    fmt(heading, UI(198), shelfCount);
-    textAt(dc, (RECT){px(22), px(12), r.right - px(20), px(46)}, brand, heading, ink, 0);
-    textAt(dc, (RECT){px(22), px(46), r.right - px(20), px(70)}, font,
-           UI(199), muted, 0);
-    box(dc, (RECT){px(22), px(78), r.right - px(22), px(116)}, panelColor, 12);
-    textAt(dc, (RECT){px(35), px(78), px(85), px(116)}, bold, UI(200), teal, 0);
-    textAt(dc, (RECT){px(84), px(78), r.right - px(39), px(116)}, font, cwd, ink, DT_PATH_ELLIPSIS);
-    textAt(dc, (RECT){px(22), r.bottom - px(113), r.right - px(22), r.bottom - px(90)}, mini,
-           UI(201), muted, 0);
+    *v=(ShelfUi){shelfWindow,shelfList,shelfPath,cwd,brand,mini,shelfCount,shelfRunning,highlight,0};
 }
-static LRESULT CALLBACK shelfProc(HWND h, UINT m, WPARAM w, LPARAM l)
+int lx_shelf_folder(int row){return !!(shelfItems[row].stamp.dwFileAttributes & DIR);}
+void lx_shelf_heading(WCHAR *text){StringCchPrintfW(text,100,UI(198),shelfCount);}
+void lx_shelf_attach(HWND h,HWND table,HWND path)
 {
-    switch (m)
-    {
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        shelfPaint(h, dc);
-        EndPaint(h, &ps);
-        return 0;
-    }
-    case WM_PRINTCLIENT:
-        shelfPaint(h, (HDC)w);
-        return 0;
-    case WM_CTLCOLORSTATIC:
-        SetBkColor((HDC)w, surface);
-        SetTextColor((HDC)w, ink);
-        return (LRESULT)white;
-    case WM_DRAWITEM: {
-        DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)l;
-        RECT r = d->rcItem;
-        WCHAR label[72];
-        GetWindowTextW(d->hwndItem, label, ARRAYSIZE(label));
-        int dark = d->CtlID == SHELF_COPY && !(d->itemState & ODS_DISABLED);
-        FillRect(d->hDC, &r, white);
-        box(d->hDC, r, dark ? teal : (d->itemState & ODS_SELECTED) ? highlight : panelColor, 12);
-        textAt(d->hDC, r, bold, label,
-               dark                            ? surface
-               : (d->itemState & ODS_DISABLED) ? muted
-                                               : ink,
-               DT_CENTER);
-        if (d->itemState & ODS_FOCUS)
-            DrawFocusRect(d->hDC, &r);
-        return TRUE;
-    }
-    case WM_NOTIFY: {
-        NMHDR *nm = (void *)l;
-        if (nm->hwndFrom != shelfList)
-            break;
-        if (nm->code == LVN_GETDISPINFOW)
-        {
-            LVITEMW *item = &((NMLVDISPINFOW *)l)->item;
-            if ((item->mask & LVIF_TEXT) && item->iItem >= 0 && item->iItem < shelfCount)
-            {
-                ShelfItem *e = &shelfItems[item->iItem];
-                const WCHAR *name = wcsrchr(e->path, L'\\');
-                const WCHAR *value = item->iSubItem == 0   ? (name ? name + 1 : e->path)
-                                     : item->iSubItem == 1 ? (e->stamp.dwFileAttributes & DIR ? UI(19) : UI(177))
-                                                           : e->path;
-                StringCchCopyW(item->pszText, item->cchTextMax, value);
-            }
-            return 0;
-        }
-        if (nm->code == LVN_ITEMCHANGED || nm->code == LVN_ODSTATECHANGED)
-            shelfUpdate();
-        return 0;
-    }
-    case WM_COMMAND:
-        if (shelfDispatch(LOWORD(w)))
-            return 0;
-        break;
-    case WM_CLOSE:
-        if (!shelfRunning)
-            DestroyWindow(h);
-        return 0;
-    }
-    return DefWindowProcW(h, m, w, l);
+    shelfWindow=h;
+    shelfList=table;
+    shelfPath=path;
+    shelfHasDestination=undoStamp(cwd,&shelfDestination);
+    busy=1;
 }
-static HWND shelfControl(const WCHAR *type, const WCHAR *label, DWORD style, int id, int x, int y, int width,
-                         int height)
-{
-    HWND h = CreateWindowExW(0, type, label, WS_CHILD | WS_VISIBLE | WS_TABSTOP | style, x, y, width, height,
-                             shelfWindow, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
-    SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
-    return h;
-}
+extern LRESULT CALLBACK lx_win_shelf(HWND,UINT,WPARAM,LPARAM);
+extern void lx_shelf_open(HWND,HWND,const WCHAR *,WNDPROC);
 static void shelfOpen(void)
 {
-    if (busy || shelfWindow)
-        return;
-    WNDCLASSW cls = {.lpfnWndProc = shelfProc,
-                     .hInstance = GetModuleHandleW(NULL),
-                     .hCursor = LoadCursorW(NULL, IDC_ARROW),
-                     .hbrBackground = white,
-                     .lpszClassName = L"VeyndirShelf"};
-    RegisterClassW(&cls);
-    RECT owner;
-    GetWindowRect(win, &owner);
-    MONITORINFO mi = {.cbSize = sizeof mi};
-    GetMonitorInfoW(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST), &mi);
-    RECT work = mi.rcWork;
-    int width = min(px(862), work.right - work.left), height = min(px(575), work.bottom - work.top);
-    int x = max(work.left, min(work.right - width, (owner.left + owner.right - width) / 2));
-    int y = max(work.top, min(work.bottom - height, (owner.top + owner.bottom - height) / 2));
-    shelfWindow = CreateWindowExW(WS_EX_CONTROLPARENT, cls.lpszClassName, UI(203),
-                                  WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, x, y, width, height, win, NULL,
-                                  cls.hInstance, NULL);
-    if (!shelfWindow)
-        return;
-    shelfHasDestination = undoStamp(cwd, &shelfDestination);
-    RECT rc;
-    GetClientRect(shelfWindow, &rc);
-    int right = rc.right - px(22), bottom = rc.bottom;
-    shelfList = shelfControl(WC_LISTVIEWW, L"", LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS, 390, px(22), px(129),
-                             right - px(22), bottom - px(247));
-    ListView_SetExtendedListViewStyle(shelfList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
-    themeWindow(shelfWindow);
-    WCHAR *names[] = {UI(205), UI(206), UI(207)};
-    int widths[] = {px(202), px(84), max(px(180), right - px(332))};
-    for (int i = 0; i < 3; i++)
-    {
-        LVCOLUMNW c = {.mask = LVCF_TEXT | LVCF_WIDTH, .cx = widths[i], .pszText = names[i]};
-        ListView_InsertColumn(shelfList, i, &c);
-    }
-    shelfPath =
-        shelfControl(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY, 391, px(22), bottom - px(88), right - px(22), px(22));
-    int b = bottom - px(51);
-    shelfControl(L"BUTTON", UI(208), BS_OWNERDRAW, SHELF_REMOVE, px(22), b, px(96), px(34));
-    shelfControl(L"BUTTON", UI(209), BS_OWNERDRAW, SHELF_CLEAR, px(126), b, px(76), px(34));
-    shelfControl(L"BUTTON", UI(210), BS_OWNERDRAW, SHELF_DONE, right - px(435), b, px(97), px(34));
-    shelfControl(L"BUTTON", UI(211), BS_OWNERDRAW, SHELF_MOVE, right - px(329), b, px(166), px(34));
-    shelfControl(L"BUTTON", UI(212), BS_OWNERDRAW, SHELF_COPY, right - px(155), b, px(155), px(34));
-    shelfRefresh();
-    busy = 1;
-    EnableWindow(win, FALSE);
-    if (IsWindowVisible(win))
-        ShowWindow(shelfWindow, SW_SHOW);
-    SetFocus(shelfList);
-    lx_dialog(D_SHELF,shelfWindow,shelfList,NULL);
-    if (IsWindow(shelfWindow))
-        DestroyWindow(shelfWindow);
+    if (busy || shelfWindow) return;
+    lx_shelf_open(win,list,L"VeyndirShelf",lx_win_shelf);
     shelfList = shelfWindow = shelfPath = NULL;
     busy = 0;
-    EnableWindow(win, TRUE);
-    SetActiveWindow(win);
-    SetFocus(list);
     if (shelfNeedsRefresh)
     {
         shelfNeedsRefresh = 0;

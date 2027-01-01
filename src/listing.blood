@@ -19,7 +19,6 @@ fn listing_state(attr: u32, tag: u32, cloud: i32, flags: i32, local: i32) -> i32
 }
 
 extern service DirectoryPage {
-    fn append(@ptr data: [u16], state: i32, cloud: i32) -> i32 = "lx_listing_append"
     fn cloud(@ptr data: [u16]) -> i32 = "lx_listing_cloud"
     fn counter(mut value: i64) -> i32 = "QueryPerformanceCounter"
     fn frequency(mut value: i64) -> i32 = "QueryPerformanceFrequency"
@@ -56,7 +55,7 @@ fn find_dots(data: [u16]) -> bool {
 
 // The current entry belongs to FindFirstFile or to the previous slice.
 // Defer after advancing and before consuming, so no name is lost or repeated.
-fn read_page(hwnd: u64, handle: u64, mut data: [u16], limit: i32, flags: i32, local: i32) -> i32 needs { DirectoryPage, Directory } {
+fn read_page(hwnd: u64, handle: u64, mut data: [u16], limit: i32, flags: i32, local: i32, mut storage: ListingRows) -> i32 needs { std.Unsafe, RowMemory, DirectoryPage, Directory } {
     if data.len() != 296 || limit <= 0 { return -1 }
     let hz = 0i64
     let start = 0i64
@@ -74,14 +73,20 @@ fn read_page(hwnd: u64, handle: u64, mut data: [u16], limit: i32, flags: i32, lo
         let tag = data[18].to_u32() | (data[19].to_u32() << 16)
         let cloud = if (attr & 0x005c1400) != 0 { DirectoryPage.cloud(data) } else { 0 }
         let state = listing_state(attr,tag,cloud,flags,local)
-        if state >= 0 && DirectoryPage.append(data,state,cloud) == 0 { return -1 }
+        if state >= 0 && !listing_insert(mut storage,data,state,cloud) { return -1 }
     }
     0
 }
 
 @export("lx_read_page")
 pub fn listing_page(hwnd: u64, handle: u64, mut data: [u16], limit: i32, flags: i32, local: i32) -> i32 {
-    provide { DirectoryPage, Directory } { read_page(hwnd,handle,mut data,limit,flags,local) }
+    provide { std.Unsafe, RowMemory, DirectoryPage, Directory } {
+        let storage = ListingRows {}
+        RowMemory.borrow(mut storage)
+        let result = read_page(hwnd,handle,mut data,limit,flags,local,mut storage)
+        RowMemory.commit(storage)
+        result
+    }
 }
 
 test "listing excludes links and offline trees while allowing metadata searches" {

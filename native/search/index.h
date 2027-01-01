@@ -1,141 +1,93 @@
 #pragma once
-// Windows Search runs out of process. Only ask its existing index for directory
-// paths. The caller owns the MTA and may stop early on cancellation or a full UI.
 #include <oledb.h>
 #include <msdasc.h>
 
-// Blood builds a bounded LIKE operand. The callback validates every decoded
-// path and checks that the Windows index still points to a directory.
-extern int lx_quick_filter(const WCHAR *,size_t,WCHAR *,size_t);
+// Keep COM interface layouts and the caller's native callback in the ABI layer.
+// Blood owns the query text, resources, batch loop and URL decoding.
+typedef struct {
+    void *context;
+    int (*accept)(void *, const WCHAR *);
+} LxIndexTarget;
+extern int lx_folder_index(const WCHAR *,size_t,LxIndexTarget *);
+static int indexFolders(const WCHAR *query,void *ctx,int (*accept)(void *,const WCHAR *))
+{
+    if (!query || !*query || !accept) return 0;
+    LxIndexTarget target={ctx,accept};
+    return lx_folder_index(query,wcslen(query),&target);
+}
+int lx_index_accept(LxIndexTarget *target,const WCHAR *path)
+{
+    return target->accept(target->context,path);
+}
 int lx_quick_equal(WCHAR a,WCHAR b)
 {
     return CompareStringOrdinal(&a,1,&b,1,TRUE)==CSTR_EQUAL;
 }
 
 #define LX_OLE_IID(n) {(n), 0x2a1c, 0x11ce, {0xad, 0xe5, 0, 0xaa, 0, 0x44, 0x77, 0x3d}}
-static int indexFolders(const WCHAR *query, void *ctx, int (*accept)(void *, const WCHAR *))
+HRESULT lx_index_source(IDataInitialize *factory,const WCHAR *config,IDBInitialize **out)
 {
-    static const CLSID cls = {0x2206cdb0, 0x19c1, 0x11d1, {0x89, 0xe0, 0, 0xc0, 0x4f, 0xd7, 0xa8, 0x29}};
-    static const IID data = {0x2206ccb1, 0x19c1, 0x11d1, {0x89, 0xe0, 0, 0xc0, 0x4f, 0xd7, 0xa8, 0x29}};
-    static const GUID dialect = {0xc8b521fb, 0x5cf3, 0x11ce, {0xad, 0xe5, 0, 0xaa, 0, 0x44, 0x77, 0x3d}};
-    static const IID db = LX_OLE_IID(0x0c733a8b), session = LX_OLE_IID(0x0c733a5d), command = LX_OLE_IID(0x0c733a1d),
-                     txt = LX_OLE_IID(0x0c733a27), set = LX_OLE_IID(0x0c733a7c), accessor = LX_OLE_IID(0x0c733a8c);
-    if (!query || !*query || !accept)
-        return 0;
-    // Let Windows Search prefilter short abbreviations too. Validate all
-    // candidates against the decoded path before requesting their metadata.
-    WCHAR filterText[512], sql[800];
-    if (!lx_quick_filter(query,wcslen(query),filterText,ARRAYSIZE(filterText)))
-        return 0;
-    // Display paths can be localized, including their parent folders. The URL
-    // is the file-system identity; convert it before matching and opening.
-    StringCchPrintfW(sql, ARRAYSIZE(sql),
-                     L"SELECT System.ItemUrl FROM SYSTEMINDEX WHERE System.ItemType = 'Directory' "
-                     L"AND System.ItemUrl LIKE '%%%s%%'",
-                     filterText);
-    typedef struct
-    {
-        DBSTATUS status;
-        WCHAR url[32768], path[32768];
-    } LxSearchRow;
-    LxSearchRow *row = calloc(1, sizeof *row);
-    if (!row)
-        return -1;
-    IDataInitialize *factory = NULL;
-    IDBInitialize *source = NULL;
-    IDBCreateSession *creator = NULL;
-    IDBCreateCommand *builder = NULL;
-    ICommandText *stmt = NULL;
-    IRowset *rs = NULL;
-    IAccessor *acc = NULL;
-    HACCESSOR handle = 0;
-    int total = -1, ready = 0, stop = 0;
-    DBBINDING bind = {.iOrdinal = 1,
-                      .obStatus = offsetof(LxSearchRow, status),
-                      .obValue = offsetof(LxSearchRow, url),
-                      .dwPart = DBPART_VALUE | DBPART_STATUS,
-                      .dwMemOwner = DBMEMOWNER_CLIENTOWNED,
-                      .eParamIO = DBPARAMIO_NOTPARAM,
-                      .cbMaxLen = sizeof row->url,
-                      .wType = DBTYPE_WSTR};
-    DBBINDSTATUS status;
-    HRESULT hr;
-#define LX_QUERY(call)                                                                                                 \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        hr = (call);                                                                                                   \
-        if (FAILED(hr))                                                                                                \
-            goto cleanup;                                                                                              \
-    } while (0)
-    LX_QUERY(CoCreateInstance(&cls, NULL, CLSCTX_INPROC_SERVER, &data, (void **)&factory));
-    LX_QUERY(IDataInitialize_GetDataSource(factory, NULL, CLSCTX_INPROC_SERVER,
-                                           L"Provider=Search.CollatorDSO;Extended Properties='Application=Windows';",
-                                           &db, (IUnknown **)&source));
-    LX_QUERY(IDBInitialize_Initialize(source));
-    ready = 1;
-    LX_QUERY(IDBInitialize_QueryInterface(source, &session, (void **)&creator));
-    LX_QUERY(IDBCreateSession_CreateSession(creator, NULL, &command, (IUnknown **)&builder));
-    LX_QUERY(IDBCreateCommand_CreateCommand(builder, NULL, &txt, (IUnknown **)&stmt));
-    LX_QUERY(ICommandText_SetCommandText(stmt, &dialect, sql));
-    LX_QUERY(ICommandText_Execute(stmt, NULL, &set, NULL, NULL, (IUnknown **)&rs));
-    LX_QUERY(IRowset_QueryInterface(rs, &accessor, (void **)&acc));
-    LX_QUERY(IAccessor_CreateAccessor(acc, DBACCESSOR_ROWDATA, 1, &bind, sizeof *row, &handle, &status));
-    if (status != DBBINDSTATUS_OK)
-        goto cleanup;
-    total = 0;
-    while (!stop)
-    {
-        HROW *batch = NULL;
-        DBCOUNTITEM got = 0;
-        hr = IRowset_GetNextRows(rs, DB_NULL_HCHAPTER, 0, 32, &got, &batch);
-        if (FAILED(hr) || !got)
-        {
-            CoTaskMemFree(batch);
-            if (FAILED(hr))
-                total = -1;
-            break;
-        }
-        for (DBCOUNTITEM i = 0; i < got; i++)
-        {
-            if (FAILED(IRowset_GetData(rs, batch[i], handle, row)) || row->status != DBSTATUS_S_OK)
-                continue;
-            WCHAR *path = row->path;
-            DWORD length = ARRAYSIZE(row->path);
-            if (_wcsnicmp(row->url, L"file:", 5) || FAILED(PathCreateFromUrlW(row->url, path, &length, 0)))
-                continue;
-            if (length < 3 || path[1] != ':' || path[2] != '\\')
-                continue;
-            total++;
-            if (!accept(ctx, path))
-            {
-                stop = 1;
-                break;
-            }
-        }
-        IRowset_ReleaseRows(rs, got, batch, NULL, NULL, NULL);
-        CoTaskMemFree(batch);
-    }
-cleanup:
-    if (handle && acc)
-        IAccessor_ReleaseAccessor(acc, handle, NULL);
-    if (acc)
-        IAccessor_Release(acc);
-    if (rs)
-        IRowset_Release(rs);
-    if (stmt)
-        ICommandText_Release(stmt);
-    if (builder)
-        IDBCreateCommand_Release(builder);
-    if (creator)
-        IDBCreateSession_Release(creator);
-    if (ready)
-        IDBInitialize_Uninitialize(source);
-    if (source)
-        IDBInitialize_Release(source);
-    if (factory)
-        IDataInitialize_Release(factory);
-    free(row);
-    return total;
-#undef LX_QUERY
+    static const IID db=LX_OLE_IID(0x0c733a8b);
+    return IDataInitialize_GetDataSource(factory,NULL,CLSCTX_INPROC_SERVER,config,&db,(IUnknown **)out);
+}
+HRESULT lx_index_init(IDBInitialize *source){return IDBInitialize_Initialize(source);}
+void lx_index_uninit(IDBInitialize *source){IDBInitialize_Uninitialize(source);}
+void lx_index_release(IUnknown *object){IUnknown_Release(object);}
+HRESULT lx_index_session(IDBInitialize *source,IDBCreateSession **out)
+{
+    static const IID session=LX_OLE_IID(0x0c733a5d);
+    return IDBInitialize_QueryInterface(source,&session,(void **)out);
+}
+HRESULT lx_index_builder(IDBCreateSession *creator,IDBCreateCommand **out)
+{
+    static const IID command=LX_OLE_IID(0x0c733a1d);
+    return IDBCreateSession_CreateSession(creator,NULL,&command,(IUnknown **)out);
+}
+HRESULT lx_index_statement(IDBCreateCommand *builder,ICommandText **out)
+{
+    static const IID text=LX_OLE_IID(0x0c733a27);
+    return IDBCreateCommand_CreateCommand(builder,NULL,&text,(IUnknown **)out);
+}
+HRESULT lx_index_text(ICommandText *stmt,const WCHAR *sql)
+{
+    static const GUID dialect={0xc8b521fb,0x5cf3,0x11ce,{0xad,0xe5,0,0xaa,0,0x44,0x77,0x3d}};
+    return ICommandText_SetCommandText(stmt,&dialect,sql);
+}
+HRESULT lx_index_execute(ICommandText *stmt,IRowset **out)
+{
+    static const IID set=LX_OLE_IID(0x0c733a7c);
+    return ICommandText_Execute(stmt,NULL,&set,NULL,NULL,(IUnknown **)out);
+}
+HRESULT lx_index_accessor(IRowset *rs,IAccessor **out)
+{
+    static const IID accessor=LX_OLE_IID(0x0c733a8c);
+    return IRowset_QueryInterface(rs,&accessor,(void **)out);
 }
 #undef LX_OLE_IID
+
+// The first two UTF-16 slots hold the 32-bit OLE DB status. The remaining
+// slots are the null-terminated URL. No buffer is retained by the provider.
+_Static_assert(sizeof(DBSTATUS)==2*sizeof(WCHAR),"OLE DB row status layout");
+HRESULT lx_index_bind(IAccessor *acc,DBLENGTH chars,HACCESSOR *handle)
+{
+    DBBINDING bind={.iOrdinal=1,.obStatus=0,.obValue=sizeof(DBSTATUS),.dwPart=DBPART_VALUE|DBPART_STATUS,
+        .dwMemOwner=DBMEMOWNER_CLIENTOWNED,.eParamIO=DBPARAMIO_NOTPARAM,
+        .cbMaxLen=(chars-2)*sizeof(WCHAR),.wType=DBTYPE_WSTR};
+    DBBINDSTATUS status;
+    HRESULT hr=IAccessor_CreateAccessor(acc,DBACCESSOR_ROWDATA,1,&bind,chars*sizeof(WCHAR),handle,&status);
+    if (SUCCEEDED(hr) && status!=DBBINDSTATUS_OK) return E_FAIL;
+    return hr;
+}
+void lx_index_unbind(IAccessor *acc,HACCESSOR handle){IAccessor_ReleaseAccessor(acc,handle,NULL);}
+HRESULT lx_index_next(IRowset *rs,DBROWCOUNT limit,DBCOUNTITEM *countRows,HROW **batch)
+{
+    return IRowset_GetNextRows(rs,DB_NULL_HCHAPTER,0,limit,countRows,batch);
+}
+HRESULT lx_index_read(IRowset *rs,HROW *batch,size_t i,HACCESSOR handle,WCHAR *buffer)
+{
+    return IRowset_GetData(rs,batch[i],handle,buffer);
+}
+void lx_index_release_rows(IRowset *rs,DBCOUNTITEM n,HROW *batch)
+{
+    IRowset_ReleaseRows(rs,n,batch,NULL,NULL,NULL);
+}

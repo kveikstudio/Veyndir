@@ -1,0 +1,82 @@
+namespace veyndir
+
+// File rows are borrowed only during one UI-thread listing page. The
+// native window owns the two pointer arrays between calls. Always return
+// both current addresses even after a partially successful realloc.
+@repr(C)
+struct ListingRows {
+    rows: u64 = 0
+    view: u64 = 0
+    count: i32 = 0
+    capacity: i32 = 0
+    pending: i32 = 0
+    padding: i32 = 0
+}
+
+@derive(Copy)
+@repr(C)
+struct ListingRow {
+    bytes: u64
+    modified: u64
+    attr: u32
+    cloud: i32
+    bits: u32
+    name_start: u32 = 0
+}
+
+extern service RowMemory {
+    fn borrow(mut storage: ListingRows) = "lx_rows_borrow"
+    fn commit(storage: ListingRows) = "lx_rows_commit"
+    fn resize(block: u64, size: u64) -> u64 = "realloc"
+    fn allocate(size: u64) -> u64 = "malloc"
+    fn copy(dest: u64, @ptr source: [u16], bytes: u64) -> u64 = "memcpy"
+    fn release(ptr: u64) = "free"
+}
+
+fn row_time(data: [u16]) -> u64 {
+    data[10].to_u64() | (data[11].to_u64() << 16) | (data[12].to_u64() << 32) | (data[13].to_u64() << 48)
+}
+
+fn listing_insert(mut storage: ListingRows, data: [u16], state: i32, cloud: i32) -> bool needs { std.Unsafe, RowMemory } {
+    let n = find_leaf(data)
+    if n == 0 { return false }
+    if storage.count == storage.capacity {
+        // Row IDs occupy a signed 27-bit field alongside selection and state.
+        if storage.capacity >= 67108864 { return false }
+        let capacity = if storage.capacity == 0 { 128i32 } else { storage.capacity*2 }
+        let size = capacity.to_u64()*8
+        let rows = RowMemory.resize(storage.rows,size)
+        if rows == 0 { return false }
+        storage.rows = rows
+        let view = RowMemory.resize(storage.view,size)
+        if view == 0 { return false }
+        storage.view = view
+        storage.capacity = capacity
+    }
+    let item = RowMemory.allocate(32+n*2)
+    if item == 0 { return false }
+    let bits = state.to_u32()
+    if state == 1 {
+        bits = bits | (storage.count.to_u32() << 5)
+        storage.pending += 1
+    }
+    let bytes = if state == 0 { find_bytes(data) } else { 0u64 }
+    let row = ListingRow { bytes, modified: row_time(data), attr: find_attributes(data), cloud, bits }
+    std.ffi.MutPtr.from_raw<ListingRow>(item).write(row)
+    let _ = RowMemory.copy(item+28,data[find_name..],(n+1)*2)
+    std.ffi.MutPtr.from_raw<u64>(storage.rows).write_at(storage.count.to_u64(),item)
+    storage.count += 1
+    true
+}
+
+@export("lx_rows_free")
+pub fn rows_free(rows: u64, view: u64, count: i32) {
+    provide { std.Unsafe, RowMemory } {
+        if rows != 0 {
+            let array = std.ffi.Ptr.from_raw<u64>(rows)
+            for i in 0..count.to_u64() { RowMemory.release(array.read_at(i)) }
+            RowMemory.release(rows)
+        }
+        if view != 0 { RowMemory.release(view) }
+    }
+}

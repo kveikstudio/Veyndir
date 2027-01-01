@@ -13,17 +13,40 @@ typedef struct
     UINT width, height, sourceWidth, sourceHeight;
     DWORD attr;
     int index, count;
-    LONG serial;
+
 } PreviewData;
 static HWND previewWindow, previewText;
 static HFONT previewTitle, previewMono, previewGlyph;
 static HBRUSH previewPaper;
 static int previewReady, previewIndex, previewHover = -1;
-static SRWLOCK previewLock = SRWLOCK_INIT;
-static PreviewData *previewQueued, *previewResult, *previewCurrent;
-static LONG previewSerial;
-static int previewRunning;
-static void previewFree(PreviewData *d)
+typedef struct {
+    SRWLOCK lock;
+    PreviewData *waiting,*ready;
+    UINT serial;
+    int running;
+} PreviewQueue;
+static PreviewQueue previewQueue;
+static PreviewData *previewCurrent;
+typedef struct {
+    HFONT heading,mono,glyph;
+    HBRUSH paper;
+    HWND edit;
+    const WCHAR *title,*note;
+    const BYTE *pixels;
+    const WCHAR *text,*position,*meta;
+    int width,height,hover,page,pages;
+} PreviewScene;
+_Static_assert(sizeof(PreviewScene)==112 && offsetof(PreviewScene,width)==88,"Blood PreviewScene");
+_Static_assert(sizeof(PreviewQueue)==32 && offsetof(PreviewQueue,waiting)==8,"Blood PreviewQueue");
+extern void lx_preview_blend(BYTE *,size_t);
+extern DWORD WINAPI lx_preview_worker(void *);
+extern void lx_preview_clear(PreviewQueue *,HWND,HWND,PreviewData *);
+extern PreviewData *lx_preview_take(PreviewQueue *);
+extern int lx_preview_submit(PreviewQueue *,HWND,LPTHREAD_START_ROUTINE,PreviewData *);
+extern LRESULT CALLBACK lx_win_preview(HWND,UINT,WPARAM,LPARAM);
+extern HWND lx_preview_create(HWND,const WCHAR *,WNDPROC,PreviewScene *);
+extern int lx_preview_input(HWND,HWND,UINT,WPARAM,LPARAM,int);
+void lx_preview_free(PreviewData *d)
 {
     if (!d)
         return;
@@ -99,17 +122,7 @@ static void previewDecode(PreviewData *d)
         d->pixels = NULL;
         goto done;
     }
-    for (UINT i = 0; i < w * h; i++)
-    {
-        BYTE *p = d->pixels + i * 4;
-        unsigned t = 255 - p[3];
-        if (t)
-        {
-            p[0] += (t * 29) / 255;
-            p[1] += (t * 25) / 255;
-            p[2] += (t * 21) / 255;
-        }
-    }
+    lx_preview_blend(d->pixels,(size_t)w*h*4);
 done:
     if (meta)
         IWICMetadataQueryReader_Release(meta);
@@ -159,54 +172,18 @@ int lx_preview_media(PreviewData *d,int kind)
     }
     return d->pixels || d->text;
 }
-static void previewRead(PreviewData *d)
+void lx_preview_process(PreviewData *d)
 {
     int note=lx_preview_read(d,d->path,wcslen(d->path)+1,d->title,wcslen(d->title),d->attr);
     if(note<0)d->video=1;
     else if(note)cp(d->note,UI(note));
 }
-static DWORD WINAPI previewWorker(void *unused)
-{
-    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    for (;;)
-    {
-        AcquireSRWLockExclusive(&previewLock);
-        PreviewData *d = previewQueued;
-        previewQueued = NULL;
-        if (!d)
-            previewRunning = 0;
-        ReleaseSRWLockExclusive(&previewLock);
-        if (!d)
-            break;
-        previewRead(d);
-        AcquireSRWLockExclusive(&previewLock);
-        if (d->serial == previewSerial)
-        {
-            previewResult = d;
-            d = NULL;
-        }
-        ReleaseSRWLockExclusive(&previewLock);
-        previewFree(d);
-    }
-    if (SUCCEEDED(hr))
-        CoUninitialize();
-    return 0;
-}
 static void previewClear(void)
 {
     videoClose();
-    KillTimer(previewWindow, 1);
-    AcquireSRWLockExclusive(&previewLock);
-    previewSerial++;
-    previewFree(previewQueued);
-    previewQueued = NULL;
-    previewFree(previewResult);
-    previewResult = NULL;
-    ReleaseSRWLockExclusive(&previewLock);
-    if (previewText)
-        DestroyWindow(previewText);
+    lx_preview_clear(&previewQueue,previewWindow,previewText,previewCurrent);
     previewText = NULL;
-    previewFree(previewCurrent);
+
     previewCurrent = NULL;
     previewReady = 0;
 }
@@ -250,283 +227,65 @@ static void previewSelectPage(int i, UINT page)
     d->width = max(1, min(2400, client.right - px(36)));
     d->height = max(1, min(1800, client.bottom - px(126)));
     SetWindowTextW(previewWindow, d->title);
-    AcquireSRWLockExclusive(&previewLock);
-    d->serial = previewSerial;
-    previewQueued = d;
-    if (!previewRunning)
-    {
-        HANDLE thread = CreateThread(NULL, 0, previewWorker, NULL, 0, NULL);
-        if (thread)
-        {
-            previewRunning = 1;
-            CloseHandle(thread);
-        }
-        else
-        {
-            previewResult = d;
-            previewQueued = NULL;
-            cp(d->note, UI(31));
-        }
-    }
-    ReleaseSRWLockExclusive(&previewLock);
-    SetTimer(previewWindow, 1, 18, NULL);
-    InvalidateRect(previewWindow, NULL, FALSE);
+    if(!lx_preview_submit(&previewQueue,previewWindow,lx_preview_worker,d))
+        cp(d->note,UI(31));
 }
 static void previewSelect(int i) { previewSelectPage(i,0); }
-static RECT previewButton(int id, int width)
+void lx_preview_scene(PreviewScene *s)
 {
-    int x = width - px(52 + (2 - id) * 40);
-    return (RECT){x, px(10), x + px(34), px(44)};
+    static WCHAR position[64],meta[200];
+    *s=(PreviewScene){.heading=previewTitle,.mono=previewMono,.glyph=previewGlyph,.paper=previewPaper,
+        .edit=previewText,.hover=previewHover};
+    PreviewData *d=previewCurrent;
+    if(!d)return;
+    fmt(position,L"%d   /   %d",d->index+1,d->count);
+    if(d->pixels && d->pages)fmt(meta,L"%s     ·     %s",d->note,d->size);
+    else if(d->pixels)fmt(meta,L"%u × %u px     ·     %s     ·     %s",d->sourceWidth,d->sourceHeight,d->size,d->date);
+    else if(*d->note && d->text)fmt(meta,L"%s     ·     %s     ·     %s",d->note,d->size,d->date);
+    else fmt(meta,L"%s     ·     %s",d->size,d->date);
+    s->title=d->title; s->note=d->note; s->pixels=d->pixels; s->text=d->text;
+    s->position=position;s->meta=meta;
+    s->width=d->width; s->height=d->height;s->page=d->page;s->pages=d->pages;
 }
-static int previewHit(HWND h, LPARAM l)
+void lx_preview_hover(int id){previewHover=id;}
+void lx_preview_edit(HWND control){previewText=control;}
+int lx_preview_video(int key){return videoKey(key);}
+void lx_preview_destroy(void)
 {
-    POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-    RECT r;
-    GetClientRect(h, &r);
-    for (int i = 0; i < 3; i++)
-    {
-        RECT b = previewButton(i, r.right);
-        if (PtInRect(&b, p))
-            return i;
-    }
-    return -1;
+    previewClear();
+    previewWindow=NULL;
+    previewHover=-1;
+    previewTitle=previewMono=previewGlyph=NULL;
+    previewPaper=NULL;
 }
-static void previewLabel(HDC dc, RECT r, HFONT face, const WCHAR *s, COLORREF color, UINT align)
+void lx_preview_step(int delta,int page)
 {
-    SetTextColor(dc, color);
-    SelectObject(dc, face);
-    DrawTextW(dc, s, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align);
+    if(page>=0)previewSelectPage(previewIndex,(UINT)page);
+    else if(visible>1)previewSelect((previewIndex+visible+delta)%visible);
 }
-static void previewPaint(HWND h, HDC dc)
+UINT_PTR lx_preview_adopt(HWND h)
 {
-    RECT r;
-    GetClientRect(h, &r);
-    int w = r.right, b = r.bottom;
-    int a = px(54), z = b - px(42);
-    int save = SaveDC(dc);
-    SetBkMode(dc, TRANSPARENT);
-    const COLORREF ink = RGB(240, 245, 247), quietInk = RGB(163, 180, 190), mint = RGB(117, 220, 191),
-                   base = RGB(21, 25, 29);
-    HBRUSH bg = GetStockObject(DC_BRUSH);
-    SetDCBrushColor(dc, base);
-    FillRect(dc, &r, bg);
-    SetDCBrushColor(dc, RGB(31, 37, 43));
-    FillRect(dc, &(RECT){0, 0, w, a}, bg);
-    FillRect(dc, &(RECT){0, z, w, b}, bg);
-    SetDCBrushColor(dc, RGB(56, 65, 72));
-    FillRect(dc, &(RECT){0, a - 1, w, a}, bg);
-    FillRect(dc, &(RECT){0, z, w, z + 1}, bg);
-    FrameRect(dc, &r, bg);
-    if (previewCurrent)
-    {
-        PreviewData *d = previewCurrent;
-        WCHAR position[64], meta[200];
-        fmt(position, L"%d   /   %d", d->index + 1, d->count);
-        previewLabel(dc, (RECT){px(21), 0, w - px(264), a}, previewTitle, d->title, ink, DT_LEFT);
-        previewLabel(dc, (RECT){w - px(259), 0, w - px(150), a}, bold, position, mint, DT_RIGHT);
-        if (d->pixels)
-        {
-            BITMAPINFO bi = {0};
-            bi.bmiHeader =
-                (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), (LONG)d->width, -(LONG)d->height, 1, 32, BI_RGB};
-            int x = (w - (int)d->width) / 2, y = a + (z - a - (int)d->height) / 2;
-            SetDIBitsToDevice(dc, x, y, d->width, d->height, 0, 0, 0, d->height, d->pixels, &bi, DIB_RGB_COLORS);
-            if(d->pages) fmt(meta,L"%s     ·     %s",d->note,d->size);
-            else fmt(meta, L"%u × %u px     ·     %s     ·     %s", d->sourceWidth, d->sourceHeight, d->size, d->date);
-        }
-        else
-        {
-            if (!d->text)
-                previewLabel(dc, (RECT){px(20), a, w - px(20), z}, previewTitle, d->note, quietInk, DT_CENTER);
-            if (*d->note && d->text)
-                fmt(meta, L"%s     ·     %s     ·     %s", d->note, d->size, d->date);
-            else
-                fmt(meta, L"%s     ·     %s", d->size, d->date);
-        }
-        previewLabel(dc, (RECT){px(21), z, w - px(212), b}, font, meta, quietInk, DT_LEFT);
-        previewLabel(dc, (RECT){w - px(210), z, w - px(21), b}, font, UI(36), quietInk, DT_RIGHT);
-    }
-    else
-        previewLabel(dc, r, font, UI(37), quietInk, DT_CENTER);
-    SelectObject(dc, GetStockObject(NULL_PEN));
-    SelectObject(dc, bg);
-    for (int i = 0; i < 3; i++)
-    {
-        RECT pill = previewButton(i, w);
-        SetDCBrushColor(dc, previewHover == i ? RGB(64, 78, 87) : RGB(42, 50, 58));
-        RoundRect(dc, pill.left, pill.top, pill.right, pill.bottom, px(10), px(10));
-        previewLabel(dc, pill, previewGlyph, i == 0 ? L"\ue76b" : i == 1 ? L"\ue76c" : L"\ue711", ink, DT_CENTER);
-    }
-    RestoreDC(dc, save);
-}
-static void previewStep(int delta)
-{
-    if (visible > 1)
-        previewSelect((previewIndex + visible + delta) % visible);
-}
-static LRESULT CALLBACK previewProc(HWND h, UINT message, WPARAM w, LPARAM l)
-{
-    switch (message)
-    {
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        previewPaint(h, dc);
-        EndPaint(h, &ps);
-        return 0;
-    }
-    case WM_PRINTCLIENT:
-        previewPaint(h, (HDC)w);
-        return 0;
-    case WM_TIMER: {
-        AcquireSRWLockExclusive(&previewLock);
-        PreviewData *d = previewResult;
-        previewResult = NULL;
-        ReleaseSRWLockExclusive(&previewLock);
-        if (!d)
-            return 0;
-        KillTimer(h, 1);
-        previewCurrent = d;
-        if(d->video && !videoOpen(h,d->path)) cp(d->note,UI(41));
-        if (d->text)
-        {
-            RECT r;
-            GetClientRect(h, &r);
-            previewText = CreateWindowExW(0, L"EDIT", L"",
-                                          WS_VISIBLE | WS_CHILD | WS_VSCROLL | WS_HSCROLL | ES_NOHIDESEL | ES_READONLY |
-                                              ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL,
-                                          px(20), px(68), r.right - px(40), r.bottom - px(123), h, NULL,
-                                          GetModuleHandleW(NULL), NULL);
-            if (previewText)
-            {
-                SendMessageW(previewText, WM_SETFONT, (WPARAM)previewMono, 0);
-                SendMessageW(previewText, EM_SETLIMITTEXT, 1048576, 0);
-                SetWindowTextW(previewText, d->text);
-                SendMessageW(previewText, EM_SETSEL, 0, 0);
-                SetWindowTheme(previewText, L"DarkMode_Explorer", NULL);
-            }
-        }
-        previewReady = 1;
-        InvalidateRect(h, NULL, FALSE);
-        UpdateWindow(h);
-        return 0;
-    }
-    case WM_CTLCOLORSTATIC:
-    case WM_CTLCOLOREDIT:
-        SetTextColor((HDC)w, RGB(230, 239, 243));
-        SetBkColor((HDC)w, RGB(21, 25, 29));
-        return (LRESULT)previewPaper;
-    case WM_MOUSEMOVE: {
-        int target = previewHit(h, l);
-        if (previewHover != target)
-        {
-            previewHover = target;
-            InvalidateRect(h, NULL, FALSE);
-            TRACKMOUSEEVENT track = {sizeof track, TME_LEAVE, h, 0};
-            TrackMouseEvent(&track);
-        }
-        return 0;
-    }
-    case WM_MOUSELEAVE:
-        previewHover = -1;
-        InvalidateRect(h, NULL, FALSE);
-        return 0;
-    case WM_LBUTTONDOWN: {
-        int target = previewHit(h, l);
-        if (target == 2)
-            previewClose();
-        else if (target >= 0)
-            previewStep(target == 1 ? 1 : -1);
-        else if (GET_Y_LPARAM(l) < px(54))
-            SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION, l);
-        return 0;
-    }
-    case WM_MOUSEWHEEL:
-        if (previewText)
-            SendMessageW(previewText, EM_LINESCROLL, 0, GET_WHEEL_DELTA_WPARAM(w) > 0 ? -3 : 3);
-        else
-            previewStep(GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1);
-        return 0;
-    case WM_CLOSE:
-        previewClose();
-        return 0;
-    case WM_DESTROY:
-        previewClear();
-        previewWindow = NULL;
-        DeleteObject(previewTitle);
-        DeleteObject(previewMono);
-        DeleteObject(previewGlyph);
-        DeleteObject(previewPaper);
-        previewHover = -1;
-        return 0;
-    }
-    return DefWindowProcW(h, message, w, l);
+    PreviewData *d=lx_preview_take(&previewQueue);
+    if(!d)return 0;
+    previewCurrent=d;
+    if(d->video&&!videoOpen(h,d->path))cp(d->note,UI(41));
+    previewReady=1;
+    return d->text?(UINT_PTR)d->text:1;
 }
 static int previewKey(MSG *m)
 {
-    if (!previewWindow)
-        return 0;
-    if (m->message == WM_LBUTTONDOWN || m->message == WM_RBUTTONDOWN || m->message == WM_MBUTTONDOWN)
-    {
-        if (m->hwnd != previewWindow && !IsChild(previewWindow, m->hwnd))
-            previewClose();
-        return 0;
-    }
-    if (m->message != WM_KEYDOWN)
-        return 0;
-    if(videoKey((int)m->wParam)) return 1;
-    int page=previewCurrent?(int)previewCurrent->page:0;
-    int action=lx_preview_key((int)m->wParam,GetKeyState(VK_CONTROL)<0,
-                !!(m->lParam&(1L<<30)),!!previewText,page,previewCurrent?(int)previewCurrent->pages:0);
-    switch(action){
-    case 1:previewClose();break;
-    case 2:case 3:previewStep(action==2?-1:1);break;
-    case 4:case 5:case 6:case 7:SendMessageW(previewText,WM_VSCROLL,action-4,0);break;
-    case 8:SendMessageW(previewText,EM_SETSEL,0,-1);break;
-    case 9:SendMessageW(previewText,WM_COPY,0,0);break;
-    case 10:case 11:previewSelectPage(previewIndex,(UINT)(page+(action==10?-1:1)));break;
-    }
-    return 1;
+    if(!previewWindow)return 0;
+    return lx_preview_input(previewWindow,m->hwnd,m->message,m->wParam,m->lParam,GetKeyState(VK_CONTROL)<0);
 }
 static void previewOpen(void)
 {
-    if (previewWindow)
-    {
-        previewClose();
-        return;
-    }
-    int i = selected();
-    if (i < 0 || i >= visible)
-        return;
-    WNDCLASSW cls = {.lpfnWndProc = previewProc,
-                     .hInstance = GetModuleHandleW(NULL),
-                     .lpszClassName = L"VeyndirQuickLook",
-                     .hCursor = LoadCursorW(NULL, IDC_ARROW),
-                     .style = CS_DROPSHADOW};
-    RegisterClassW(&cls);
-    RECT client;
-    GetClientRect(win, &client);
-    POINT pt = {0, 0};
-    ClientToScreen(win, &pt);
-    int width = min(px(1200), max(px(580), client.right - px(112)));
-    int height = min(px(920), max(px(318), client.bottom - px(76)));
-    previewWindow = CreateWindowExW(WS_EX_TOOLWINDOW, cls.lpszClassName, UI(45), WS_POPUP | WS_CLIPCHILDREN,
-                                    pt.x + (client.right - width) / 2, pt.y + (client.bottom - height) / 2, width,
-                                    height, win, NULL, cls.hInstance, NULL);
-    if (!previewWindow)
-        return;
-    previewTitle =
-        CreateFontW(-px(16), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    previewGlyph =
-        CreateFontW(-px(14), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe MDL2 Assets");
-    previewMono = CreateFontW(-px(15), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
-    previewPaper = CreateSolidBrush(RGB(21, 25, 29));
+    if(previewWindow){previewClose();return;}
+    int i=selected();
+    if(i<0||i>=visible)return;
+    PreviewScene scene={0};
+    previewWindow=lx_preview_create(win,L"VeyndirQuickLook",lx_win_preview,&scene);
+    if(!previewWindow)return;
+    previewTitle=scene.heading;previewGlyph=scene.glyph;previewMono=scene.mono;previewPaper=scene.paper;
     previewSelect(i);
-    if (previewWindow && IsWindowVisible(win))
-    {
-        ShowWindow(previewWindow, SW_SHOW);
-        SetFocus(previewWindow);
-    }
+    if(previewWindow&&IsWindowVisible(win)){ShowWindow(previewWindow,SW_SHOW);SetFocus(previewWindow);}
 }

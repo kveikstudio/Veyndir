@@ -7,6 +7,7 @@ struct CandidateBudget {
     capacity: i32 = 0
     units: u64 = 0
     full: bool = false
+    position: u64 = 0
 }
 
 fn candidate_fits(files: i32, units: u64, length: u64) -> bool {
@@ -43,7 +44,7 @@ fn local_kind(data: [u16], duplicates: bool) -> i32 needs { DirectoryPage } {
     if (attr & 16) != 0 { 2 } else { 1 }
 }
 
-fn scan_local(ctx: u64, mut path: [u16], used: u64, depth: u32, duplicates: bool, mut budget: CandidateBudget) needs { GrepIO, DuplicateFiles, Directory, DirectoryPage } {
+fn scan_local(ctx: u64, mut path: [u16], used: u64, depth: u32, duplicates: bool, mut budget: CandidateBudget, exe: [u16], prefix: [u16], mut cmd: [u16]) needs { std.Unsafe, GrepProcessIO, GrepIO, DuplicateFiles, Directory, DirectoryPage } {
     if path.len() != 32768 || used == 0 || used > 32768-265 || depth >= 128 {
         local_skip(ctx,duplicates,false)
         return
@@ -67,9 +68,9 @@ fn scan_local(ctx: u64, mut path: [u16], used: u64, depth: u32, duplicates: bool
             let omit = if duplicates { bytes == 0 } else { bytes > 67108864 }
             let end = append_leaf(mut path,used,data[find_name..find_name+n])
             if end == 0 || kind == 3 || (kind == 1 && omit) { local_skip(ctx,duplicates,false) }
-            else if kind == 2 { scan_local(ctx,mut path,end,depth+1,duplicates,mut budget) }
+            else if kind == 2 { scan_local(ctx,mut path,end,depth+1,duplicates,mut budget,exe,prefix,mut cmd) }
             else if duplicates { remember_candidate(ctx,path,end,bytes,mut budget) }
-            else { grep_file(ctx,path,end.to_i32()) }
+            else { grep_file(ctx,path[..end],exe,prefix,mut cmd,mut budget) }
         }
         if budget.full { break }
         if Directory.next(handle,mut data) == 0 {
@@ -83,10 +84,11 @@ fn scan_local(ctx: u64, mut path: [u16], used: u64, depth: u32, duplicates: bool
 
 @export("lx_dup_paths")
 pub fn duplicate_paths(ctx: u64, mut path: [u16]) {
-    provide { GrepIO, DuplicateFiles, Directory, DirectoryPage } {
+    provide { std.Unsafe, GrepProcessIO, GrepIO, DuplicateFiles, Directory, DirectoryPage } {
         let budget = CandidateBudget {}
         let n = path_length(path)
-        scan_local(ctx,mut path,n,0,true,mut budget)
+        let unused = [0u16]
+        scan_local(ctx,mut path,n,0,true,mut budget,[0u16],[0u16],mut unused)
     }
 }
 

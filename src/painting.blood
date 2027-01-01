@@ -21,6 +21,10 @@ struct PaintStyle {
     surface: u32 = 0
     panel: u32 = 0
     dpi: i32 = 96
+    edge: u32 = 0
+    highlight: u32 = 0
+    hot: u32 = 0
+    mini: u64 = 0
 }
 
 @repr(C)

@@ -7,20 +7,19 @@ extern service ShelfPort {
     fn candidate(row: i32, @ptr mut path: [u16]) -> i32 = "lx_shelf_candidate"
     fn stored(index: i32) -> u64 = "lx_shelf_stored"
     fn compare(stored: u64, n: i32, @ptr path: [u16], m: i32, ignoreCase: i32) -> i32 = "CompareStringOrdinal"
-    fn append(@ptr path: [u16], capacity: i32) -> i32 = "lx_shelf_append"
+    fn items() -> u64 = "lx_shelf_items"
+    fn append(address: u64, capacity: i32) = "lx_shelf_append"
+    fn duplicate(@ptr path: [u16]) -> u64 = "_wcsdup"
+    fn reserve(address: u64, bytes: u64) -> u64 = "realloc"
+    fn free(address: u64) = "free"
     fn status(added: i32, duplicate: i32, skipped: i32) = "lx_shelf_status"
     fn probe(row: i32) -> i32 = "lx_shelf_probe"
     fn nested(parent: i32, row: i32) -> i32 = "lx_shelf_nested"
-    fn warning(row: i32, reason: i32) = "lx_shelf_warning"
     fn confirm() -> i32 = "lx_shelf_confirm"
     fn destination() -> i32 = "lx_shelf_destination"
-    fn execute(@ptr mut completed: [u8], moving: i32) -> i32 = "lx_shelf_execute"
-    fn marked(row: i32) -> i32 = "lx_shelf_marked"
-    fn drop(row: i32) = "lx_shelf_drop"
-    fn retain(row: i32, target: i32) = "lx_shelf_retain"
+    fn execute(@ptr paths: [u64], @ptr mut completed: [u8], moving: i32) -> i32 = "lx_shelf_execute"
     fn resize(kept: i32) = "lx_shelf_resize"
     fn report(done: i32, result: i32) = "lx_shelf_report"
-    fn close() = "lx_shelf_close"
 }
 
 fn shelf_capacity(count: i32, allocated: i32) -> i32 {
@@ -31,16 +30,41 @@ fn shelf_capacity(count: i32, allocated: i32) -> i32 {
     allocated*2
 }
 
-fn shelf_stage(row: i32, mut count: i32, mut allocated: i32) -> i32 needs { ShelfPort } {
+@derive(Copy)
+@repr(C)
+struct ShelfEntry {
+    path: u64
+    stamp: UndoStamp
+    padding: u32 = 0
+}
+
+fn shelf_stage(row: i32, mut count: i32, mut allocated: i32) -> i32 needs { std.Unsafe, ShelfPort, FileIdentity, FileBytes } {
     let path = [0u16;32768]
     if ShelfPort.candidate(row,mut path) == 0 { return -1 }
+    shelf_stage_path(path,mut count,mut allocated)
+}
+
+fn shelf_stage_path(path: [u16], mut count: i32, mut allocated: i32) -> i32 needs { std.Unsafe, ShelfPort, FileIdentity, FileBytes } {
     for i in 0..count.to_u64() {
         let cmp = ShelfPort.compare(ShelfPort.stored(i.to_i32()),-1,path,-1,1)
         if cmp == 0 { return -1 }
         if cmp == 2 { return 0 }
     }
     let size = shelf_capacity(count,allocated)
-    if size == 0 || ShelfPort.append(path,size) == 0 { return -1 }
+    if size == 0 { return -1 }
+    let stamp = UndoStamp {}
+    let end = 0u64
+    while end < path.len() && path[end] != 0 { end += 1 }
+    if end == path.len() || !path_stamp(path[0..end+1],mut stamp) { return -1 }
+    let copy = ShelfPort.duplicate(path)
+    if copy == 0 { return -1 }
+    let entries = ShelfPort.items()
+    if size != allocated {
+        entries = ShelfPort.reserve(entries,size.to_u64()*64)
+        if entries == 0 { ShelfPort.free(copy); return -1 }
+    }
+    std.ffi.MutPtr.from_raw<ShelfEntry>(entries+count.to_u64()*64).write(ShelfEntry { path: copy, stamp })
+    ShelfPort.append(entries,size)
     count += 1
     allocated = size
     1
@@ -82,7 +106,7 @@ pub fn shelf_relation(address: u64, path: [u16], other: [u16], folder: i32) -> i
 
 @export("lx_shelf_add")
 pub fn shelfAddRows(visible: i32, initial: i32, capacity: i32) {
-    provide { ShelfPort } {
+    provide { std.Unsafe, ShelfPort, FileIdentity, FileBytes } {
         if initial < 0 || capacity < initial { return }
         let count = initial
         let allocated = capacity
@@ -110,20 +134,20 @@ fn shelfProblem(bits: i32, moving: i32) -> i32 {
     0
 }
 
-fn shelfReady(count: i32, moving: i32, repeated: bool) -> bool needs { ShelfPort } {
+fn shelfReady(count: i32, moving: i32, repeated: bool) -> bool needs { ShelfPort, Windows, Drawing, ShelfWindow } {
     let i = 0i32
     while i < count {
         let bits = ShelfPort.probe(i)
         let problem = shelfProblem(bits, moving)
         if problem != 0 {
-            ShelfPort.warning(i, if repeated { 191 } else { problem })
+            shelfWarning(i, if repeated { 191 } else { problem })
             return false
         }
         if (bits & 4) != 0 {
             let j = 0i32
             while j < count {
                 if i != j && ShelfPort.nested(i, j) != 0 {
-                    ShelfPort.warning(j, if repeated { 191 } else { 187 })
+                    shelfWarning(j, if repeated { 191 } else { 187 })
                     return false
                 }
                 j += 1
@@ -136,17 +160,21 @@ fn shelfReady(count: i32, moving: i32, repeated: bool) -> bool needs { ShelfPort
 
 // Stable in-place compaction. A cancelled shell operation can already
 // have completed some rows. Only the completion mask authorizes removal.
-fn shelfCompact(count: i32, completed: [u8], clearAll: bool) -> i32 needs { ShelfPort } {
+fn shelfCompact(count: i32, completed: [u8], clearAll: bool) -> i32 needs { std.Unsafe, ShelfPort, Drawing, ShelfWindow } {
+    if count <= 0 { return 0 }
+    let view = ShelfUi {}
+    ShelfWindow.info(mut view)
+    let entries = std.ffi.MutPtr.from_raw<ShelfEntry>(ShelfPort.items())
     let kept = 0i32
     let row = 0i32
     while row < count {
         let discard = if clearAll { true } else if completed.len() == 0 {
-            ShelfPort.marked(row) != 0
+            Drawing.send(view.table,0x102c,row.to_u64(),2) != 0
         } else { completed[row.to_u64()] != 0 }
         if discard {
-            ShelfPort.drop(row)
+            ShelfPort.free(entries.read_at(row.to_u64()).path)
         } else {
-            if kept != row { ShelfPort.retain(row, kept) }
+            if kept != row { entries.write_at(kept.to_u64(),entries.read_at(row.to_u64())) }
             kept += 1
         }
         row += 1
@@ -155,33 +183,35 @@ fn shelfCompact(count: i32, completed: [u8], clearAll: bool) -> i32 needs { Shel
     count - kept
 }
 
-fn shelfTransferRows(count: i32, moving: i32) needs { ShelfPort } {
+fn shelfTransferRows(count: i32, moving: i32) needs { std.Unsafe, ShelfPort, Windows, Drawing, ShelfWindow } {
     if count <= 0 || !shelfReady(count, moving, false) { return }
     if moving != 0 {
         if ShelfPort.confirm() == 0 || !shelfReady(count, moving, true) { return }
     }
     if ShelfPort.destination() == 0 {
-        ShelfPort.warning(-1, 192)
+        shelfWarning(-1, 192)
         return
     }
     let completed = Vec.filled<u8>(count.to_u64(),0)
-    let result = ShelfPort.execute(mut completed,moving)
+    let paths = Vec.with_capacity<u64>(count.to_u64())
+    for i in 0..count.to_u64() { paths.push(ShelfPort.stored(i.to_i32())) }
+    let result = ShelfPort.execute(paths,mut completed,moving)
     let done = shelfCompact(count,completed,false)
     if result < 0 && done == 0 { return }
     ShelfPort.report(done, result)
-    if done == count { ShelfPort.close() }
+    if done == count { shelfClose() }
 }
 
 @export("lx_shelf_action")
 pub fn shelfAction(command: i32, count: i32) -> i32 {
-    provide { ShelfPort } {
+    provide { std.Unsafe, ShelfPort, Windows, Drawing, ShelfWindow } {
         if command == 401 || command == 402 {
             let empty = Vec.new<u8>()
             let _ = shelfCompact(count, empty, command == 402)
         } else if command == 403 || command == 404 {
             shelfTransferRows(count, if command == 404 { 1 } else { 0 })
         } else if command == 405 || command == 2 {
-            ShelfPort.close()
+            shelfClose()
         } else { return 0 }
         1
     }

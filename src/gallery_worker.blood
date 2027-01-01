@@ -1,0 +1,36 @@
+namespace veyndir
+
+extern service ThumbnailQueue {
+    fn take() -> u64 = "lx_gallery_take"
+    fn retire() = "lx_gallery_retire"
+    fn decode(factory: u64, job: u64) -> u64 = "lx_gallery_work"
+    fn discard(job: u64) = "lx_gallery_discard"
+    fn post(hwnd: u64, message: u32, word: u64, detail: u64) -> i32 = "PostMessageW"
+}
+
+// Only take/retire touch shared state. An idle worker must atomically
+// leave the pool under the same lock as the producer's running check.
+@export("lx_gallery_loop")
+pub fn gallery_loop(lock: u64, wake: u64, factory: u64, ready: u32) {
+    provide { ThumbnailQueue, JobSystem } {
+        let _ = JobSystem.priority(JobSystem.current(),-1)
+        while true {
+            JobSystem.lock(lock)
+            let job = ThumbnailQueue.take()
+            while job == 0 {
+                let signaled = JobSystem.sleep(wake,lock,4000,0)
+                job = ThumbnailQueue.take()
+                if signaled == 0 && job == 0 {
+                    ThumbnailQueue.retire()
+                    JobSystem.unlock(lock)
+                    return
+                }
+            }
+            JobSystem.unlock(lock)
+            let recipient = ThumbnailQueue.decode(factory,job)
+            if ThumbnailQueue.post(recipient,ready,0,job) == 0 {
+                ThumbnailQueue.discard(job)
+            }
+        }
+    }
+}

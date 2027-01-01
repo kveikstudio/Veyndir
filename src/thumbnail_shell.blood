@@ -1,0 +1,66 @@
+namespace veyndir
+
+extern service ThumbShell {
+    fn object(bitmap: u64, size: i32, @ptr mut out: [i32]) -> i32 = "GetObjectW"
+    fn dc(source: u64) -> u64 = "CreateCompatibleDC"
+    fn bits(dc: u64, bitmap: u64, first: u32, rows: u32, data: u64, @ptr mut info: [i32], mode: u32) -> i32 = "GetDIBits"
+    fn close(dc: u64) -> i32 = "DeleteDC"
+    fn alloc(size: u64) -> u64 = "malloc"
+    fn free(addr: u64) = "free"
+}
+
+fn thumb_sample(source: u64, sw: i32, sh: i32, dw: i32, dh: i32, alpha: i32) -> u64 needs { std.Unsafe, ThumbShell } {
+    let dst = ThumbShell.alloc((dw*dh*4).to_u64())
+    if dst == 0 { return 0 }
+    for y in 0..dh.to_u64() {
+        let sy = (2*y.to_i32()+1)*sh/(2*dh)
+        let row = source+(sy*sw*4).to_u64()
+        for x in 0..dw.to_u64() {
+            let sx = (2*x.to_i32()+1)*sw/(2*dw)
+            let src = std.ffi.Ptr.from_raw<u8>(row+sx.to_u64()*4)
+            let out = std.ffi.MutPtr.from_raw<u8>(dst+(y*dw.to_u64()+x)*4)
+            let bg = if alpha != 0 { 255i32-src.read_at(3).to_i32() } else { 0i32 }
+            for c in 0..3 {
+                let v = src.read_at(c).to_i32()+bg
+                out.write_at(c,if v > 255 { 255u8 } else { v.to_u8() })
+            }
+            out.write_at(3,255)
+        }
+    }
+    dst
+}
+
+// The shell owns the HBITMAP throughout. Explicit top-down 32-bit DIB rows
+// avoid the ambiguous height sign reported by GetObject for DIB sections.
+@export("lx_thumb_bitmap")
+pub fn thumbnail_bitmap(bitmap: u64, alpha: i32, mx: i32, my: i32, mut w: i32, mut h: i32) -> u64 {
+    provide { std.Unsafe, ThumbShell } {
+        let bm = [0i32;8]
+        if ThumbShell.object(bitmap,32,mut bm) != 32 { return 0 }
+        let sw = bm[1]
+        let sh = bm[2]
+        let limit = if mx > my { mx } else { my }
+        if sw < 1 || sh < 1 || sw > limit || sh > limit || limit > 1024 { return 0 }
+        let plan = RasterPlan {}
+        if raster_plan(sw,sh,mx,my,1,1,mut plan) == 0 { return 0 }
+        let info = [0i32;11]
+        info[0] = 40
+        info[1] = sw
+        info[2] = -sh
+        info[3] = 0x00200001
+        let source = ThumbShell.alloc((sw*sh*4).to_u64())
+        if source == 0 { return 0 }
+        let dc = ThumbShell.dc(0)
+        let result = 0u64
+        if dc != 0 {
+            let lines = ThumbShell.bits(dc,bitmap,0,sh.to_u32(),source,mut info,0)
+            let _ = ThumbShell.close(dc)
+            if lines == sh {
+                result = thumb_sample(source,sw,sh,plan.width,plan.height,alpha)
+                if result != 0 { w = plan.width; h = plan.height }
+            }
+        }
+        ThumbShell.free(source)
+        result
+    }
+}

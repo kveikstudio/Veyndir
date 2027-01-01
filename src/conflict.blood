@@ -26,12 +26,37 @@ struct ConflictItem {
 }
 
 extern service TransferNames {
-    fn copy(source: u64, mut out: [u16]) -> i32 = "lx_cf_copy"
+    fn length(source: u64) -> u64 = "wcslen"
+    fn copy(@ptr mut out: [u16], source: u64, bytes: u64) -> u64 = "memcpy"
+    fn duplicate(@ptr name: [u16]) -> u64 = "_wcsdup"
     fn ordinal(first: u64, n: i32, second: u64, m: i32, fold: i32) -> i32 = "CompareStringOrdinal"
     fn compare(first: u64, n: i32, @ptr second: [u16], m: i32, fold: i32) -> i32 = "CompareStringOrdinal"
     fn metadata(@ptr path: [u16], level: u32, mut info: ConflictMetadata) -> i32 = "GetFileAttributesExW"
-    fn used(ctx: u64, @ptr name: [u16]) -> i32 = "lx_cf_used"
-    fn record(ctx: u64, index: u32, @ptr name: [u16]) -> i32 = "lx_cf_record"
+}
+
+fn cf_copy(source: u64, mut out: [u16]) -> bool needs { TransferNames } {
+    if source == 0 { return false }
+    let len = TransferNames.length(source)
+    if len >= out.len() { return false }
+    let _ = TransferNames.copy(mut out,source,(len+1)*2)
+    true
+}
+
+// The sorted conflict list borrows addresses in the fixed original array.
+// Keep the allocation paired with the existing C batch destructor.
+fn cf_used(ctx: u64, candidate: [u16]) -> bool needs { std.Unsafe, TransferNames } {
+    let list = std.ffi.Ptr.from_raw<u64>(cf_handle(ctx+8))
+    for k in 0..cf_count(ctx) {
+        if TransferNames.compare(cf_handle(list.read_at(k)+16),-1,candidate,-1,1) == 2 { return true }
+    }
+    false
+}
+
+fn cf_record(ctx: u64, item: u64) needs { std.Unsafe } {
+    let count = cf_count(ctx)
+    let list = std.ffi.MutPtr.from_raw<u64>(cf_handle(ctx+8))
+    list.write_at(count,cf_handle(ctx)+item*120)
+    std.ffi.MutPtr.from_raw<u32>(ctx+72).write((count+1).to_u32())
 }
 
 // Offset zero is impossible for a path with a backslash. Reject alternate
@@ -138,7 +163,7 @@ fn transfer_reserved(items: [ConflictItem], order: [u32], candidate: [u16]) -> b
 fn transfer_sources(paths: [u64], dest: [u16], mut items: [ConflictItem], mut order: [u32], mut work: [u16]) -> bool needs { TransferNames, FileBytes, FileIdentity } {
     for k in 0..paths.len() {
         let src = paths[k]
-        if src == 0 || TransferNames.copy(src,mut work) == 0 { return false }
+        if src == 0 || !cf_copy(src,mut work) { return false }
         let n = path_length(work)
         let info = UndoStamp {}
         if !path_stamp(work[..n+1],mut info) { return false }
@@ -156,14 +181,14 @@ fn transfer_sources(paths: [u64], dest: [u16], mut items: [ConflictItem], mut or
     true
 }
 
-fn transfer_plan(ctx: u64, dest: [u16], mut items: [ConflictItem], order: [u32], moving: bool, mut work: [u16]) -> i32 needs { TransferNames, Directory } {
+fn transfer_plan(ctx: u64, dest: [u16], mut items: [ConflictItem], order: [u32], moving: bool, mut work: [u16]) -> i32 needs { std.Unsafe, TransferNames, Directory } {
     let leaf = [0u16;256]
     let candidate = [0u16;256]
     for k in 0..dest.len() { work[k] = dest[k] }
     let i = 0u64
     while i < order.len() {
         let first = order[i].to_u64()
-        if TransferNames.copy(items[first].leaf,mut leaf) == 0 { return 0 }
+        if !cf_copy(items[first].leaf,mut leaf) { return 0 }
         if append_leaf(mut work,dest.len(),leaf[..path_length(leaf)]) == 0 { return 0 }
         let existing = ConflictMetadata {}
         let occupied = TransferNames.metadata(work,0,mut existing) != 0
@@ -182,7 +207,7 @@ fn transfer_plan(ctx: u64, dest: [u16], mut items: [ConflictItem], order: [u32],
             let item = order[i].to_u64()
             i += 1
             if !occupied && item == first { continue }
-            if TransferNames.copy(items[item].leaf,mut leaf) == 0 { return 0 }
+            if !cf_copy(items[item].leaf,mut leaf) { return 0 }
             let length = path_length(leaf)
             let folder = (items[item].stamp.attrs & 16) != 0
             while true {
@@ -193,7 +218,7 @@ fn transfer_plan(ctx: u64, dest: [u16], mut items: [ConflictItem], order: [u32],
                 if append_leaf(mut work,dest.len(),candidate[..size]) == 0 { return 0 }
                 if Directory.attributes(work) != 0xffffffff { continue }
                 if Directory.error() != 2 { return 0 }
-                if size >= 254 && TransferNames.used(ctx,candidate) != 0 { continue }
+                if size >= 254 && cf_used(ctx,candidate) { continue }
                 if occupied { items[item].existing = existing.clone() }
                 else {
                     let info = items[first].stamp
@@ -203,7 +228,10 @@ fn transfer_plan(ctx: u64, dest: [u16], mut items: [ConflictItem], order: [u32],
                         written_low: info.written_low, written_high: info.written_high
                     }
                 }
-                if TransferNames.record(ctx,item.to_u32(),candidate) == 0 { return 0 }
+                let name = TransferNames.duplicate(candidate)
+                if name == 0 { return 0 }
+                items[item].alternate = name
+                cf_record(ctx,item)
                 break
             }
         }
@@ -216,7 +244,7 @@ pub fn plan_transfer(ctx: u64, paths: [u64], dest: [u16], mut items: [ConflictIt
     if paths.len() == 0 || paths.len() != items.len() || paths.len() != order.len() { return 0 }
     if dest.len() == 0 || dest.len() >= 32768 { return 0 }
     let work = [0u16;32768]
-    provide { TransferNames, FileIdentity, FileBytes, Directory } {
+    provide { std.Unsafe, TransferNames, FileIdentity, FileBytes, Directory } {
         if !transfer_sources(paths,dest,mut items,mut order,mut work) { return 0 }
         conflict_sort(items,mut order)
         transfer_plan(ctx,dest,mut items,order,moving != 0,mut work)

@@ -1,0 +1,174 @@
+namespace veyndir
+
+@repr(C)
+struct GalleryBitmap {
+    data: u64 = 0
+    seconds: u32 = 0
+    width: u16 = 0
+    height: u16 = 0
+}
+
+extern service GalleryGdi {
+    fn image(item: i32, mut bitmap: GalleryBitmap) = "lx_gallery_bitmap"
+    fn tag(dc: u64, item: i32, rect: WinRect) = "lx_gallery_tag"
+    fn visible(dc: u64, rect: WinRect) -> i32 = "RectVisible"
+    fn draw(icons: u64, index: i32, dc: u64, x: i32, y: i32, flags: u32) -> i32 = "ImageList_Draw"
+    fn pen(dc: u64, color: u32) -> u32 = "SetDCPenColor"
+    fn extent(dc: u64, @ptr s: [u16], count: i32, @ptr mut size: [i32]) -> i32 = "GetTextExtentPoint32W"
+    fn stretch(dc: u64, mode: i32) -> i32 = "SetStretchBltMode"
+    fn origin(dc: u64, x: i32, y: i32, old: u64) -> i32 = "SetBrushOrgEx"
+    fn copy(dc: u64, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32,
+            data: u64, @ptr header: [i32], mode: u32, op: u32) -> i32 = "StretchDIBits"
+}
+
+fn gallery_time(seconds: u32, mut dest: [u16]) -> i32 {
+    // At most seven hour digits for a uint32 duration.
+    if dest.len() < 14 { return 0 }
+    let first = if seconds >= 3600 { seconds/3600 } else { seconds/60 }
+    let i = 0u64
+    while true {
+        dest[i] = 48 + (first%10).to_u16()
+        i += 1
+        first /= 10
+        if first == 0 { break }
+    }
+    for j in 0..(i/2) {
+        let c = dest[j]
+        dest[j] = dest[i-1-j]
+        dest[i-1-j] = c
+    }
+    if seconds >= 3600 {
+        dest[i] = 58
+        dest[i+1] = 48 + (seconds/600%6).to_u16()
+        dest[i+2] = 48 + (seconds/60%10).to_u16()
+        i += 3
+    }
+    dest[i] = 58
+    dest[i+1] = 48 + (seconds/10%6).to_u16()
+    dest[i+2] = 48 + (seconds%10).to_u16()
+    dest[i+3] = 0
+    (i+3).to_i32()
+}
+
+fn gallery_badge(dc: u64, seconds: u32, font: u64, right: i32, bottom: i32, dpi: i32) needs { Drawing, GalleryGdi } {
+    let text = [0u16;14]
+    let n = gallery_time(seconds,mut text)
+    let size = [0i32;2]
+    let _ = Drawing.select(dc,font)
+    if GalleryGdi.extent(dc,text,n,mut size) == 0 { return }
+    let r = WinRect { left: right-gallery_px(15,dpi)-size[0], top: bottom-gallery_px(10,dpi)-size[1],
+                      right: right-gallery_px(5,dpi), bottom: bottom-gallery_px(6,dpi) }
+    let radius = gallery_px(6,dpi)
+    let _ = Drawing.brush(dc,0x2d1f17)
+    let _ = GalleryGdi.pen(dc,0x2d1f17)
+    let _ = Drawing.round(dc,r.left,r.top,r.right,r.bottom,radius,radius)
+    let _ = Drawing.mode(dc,1)
+    let _ = Drawing.ink(dc,0xffffff)
+    let _ = Drawing.text(dc,text,n,mut r,0x25)
+}
+
+fn gallery_blit(dc: u64, image: GalleryBitmap, x: i32, y: i32, w: i32, h: i32) needs { GalleryGdi } {
+    // BITMAPINFOHEADER for top-down 32-bit BI_RGB. The cache owns the pixels.
+    let header = [0i32;11]
+    let sw = image.width.to_i32()
+    let sh = image.height.to_i32()
+    header[0] = 40
+    header[1] = sw
+    header[2] = -sh
+    header[3] = 0x200001
+    let _ = GalleryGdi.stretch(dc,4)
+    let _ = GalleryGdi.origin(dc,0,0,0)
+    let _ = GalleryGdi.copy(dc,x,y,w,h,0,0,sw,sh,image.data,header,0,0xcc0020)
+}
+
+fn gallery_detail(list: u64, dc: u64, row: i32, rect: WinRect, highlight: u32) needs { Drawing, GalleryGdi } {
+    if GalleryGdi.visible(dc,rect) == 0 { return }
+    let image = GalleryBitmap {}
+    GalleryGdi.image(row,mut image)
+    if image.data == 0 { return }
+    let w = rect.right-rect.left
+    let h = rect.bottom-rect.top
+    let size = (if w < h { w } else { h })-2
+    let sw = image.width.to_i32()
+    let sh = image.height.to_i32()
+    let side = if sw > sh { sw } else { sh }
+    if size <= 0 || side <= 0 { return }
+    let dw = (size*sw+side/2)/side
+    let dh = (size*sh+side/2)/side
+    if dw < 1 { dw = 1 }
+    if dh < 1 { dh = 1 }
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let saved = Drawing.save(dc)
+    if saved == 0 { return }
+    let chosen = Drawing.send(list,0x102c,row.to_u64(),2) != 0
+    let _ = Drawing.brush(dc,if chosen { highlight } else { style.surface })
+    let _ = Drawing.fill(dc,rect,Drawing.stock(18))
+    gallery_blit(dc,image,rect.left+(w-dw)/2,rect.top+(h-dh)/2,dw,dh)
+    let _ = Drawing.restore(dc,saved)
+}
+
+@export("lx_gallery_paint")
+pub fn gallery_paint(list: u64, dc: u64, row: i32, detail: i32, name: u64, folder: i32,
+                     zoom: i32, icons: u64, edge: u32, highlight: u32) -> i32 {
+    if row < 0 { return 0 }
+    provide { Drawing, GalleryGdi } {
+        let icon = WinRect { left: 1 }
+        if Drawing.tabRect(list,0x100e,row.to_u64(),mut icon) == 0 { return 0 }
+        if detail != 0 {
+            gallery_detail(list,dc,row,icon,highlight)
+            return 0
+        }
+        let style = PaintStyle {}
+        Drawing.style(mut style)
+        let dpi = style.dpi
+        let cx = (icon.left+icon.right)/2
+        let cy = (icon.top+icon.bottom)/2
+        let half = gallery_px(zoom_px(62,zoom),dpi)
+        let wide = gallery_px(zoom_px(90,zoom),dpi)
+        let tile = WinRect { left: cx-wide, top: cy-half, right: cx+wide, bottom: cy+half+gallery_px(25,dpi) }
+        if GalleryGdi.visible(dc,tile) == 0 { return 4 }
+        let chosen = Drawing.send(list,0x102c,row.to_u64(),2) != 0
+        let hot = Drawing.send(list,0x103d,0,0) == row.to_i64()
+        let saved = Drawing.save(dc)
+        if saved == 0 { return 0 }
+        let _ = Drawing.select(dc,Drawing.stock(19))
+        let _ = Drawing.select(dc,Drawing.stock(18))
+        let _ = GalleryGdi.pen(dc,if chosen { style.accent } else { edge })
+        let _ = Drawing.brush(dc,if chosen { highlight } else if hot { style.panel } else { style.surface })
+        let radius = gallery_px(14,dpi)
+        let _ = Drawing.round(dc,tile.left,tile.top,tile.right,tile.bottom,radius,radius)
+        let image = GalleryBitmap {}
+        GalleryGdi.image(row,mut image)
+        if image.data != 0 {
+            let w = gallery_px(zoom_px(image.width.to_i32(),zoom),dpi)
+            let h = gallery_px(zoom_px(image.height.to_i32(),zoom),dpi)
+            if w < 1 { w = 1 }
+            if h < 1 { h = 1 }
+            gallery_blit(dc,image,cx-w/2,cy-h/2,w,h)
+            if image.seconds != 0 { gallery_badge(dc,image.seconds,style.heavy,tile.right,cy+half,dpi) }
+        } else if icons != 0 {
+            let offset = gallery_px(52,dpi)/2
+            let _ = GalleryGdi.draw(icons,if folder != 0 { 0 } else { 1 },dc,cx-offset,cy-offset,1)
+        }
+        let label = WinRect { left: tile.left+gallery_px(6,dpi), top: cy+half-gallery_px(3,dpi),
+                              right: tile.right-gallery_px(6,dpi), bottom: tile.bottom-gallery_px(3,dpi) }
+        let _ = Drawing.mode(dc,1)
+        let _ = Drawing.ink(dc,if chosen { style.accent } else { style.ink })
+        let _ = Drawing.select(dc,if chosen { style.heavy } else { style.face })
+        let _ = Drawing.raw(dc,name,-1,mut label,paint_line | 1)
+        GalleryGdi.tag(dc,row,tile)
+        let _ = Drawing.restore(dc,saved)
+        4
+    }
+}
+
+test "gallery duration preserves zero padding and multi-digit hours" {
+    let out = [0u16;14]
+    assert gallery_time(3,mut out) == 4
+    assert out[0] == 48 && out[1] == 58 && out[2] == 48 && out[3] == 51 && out[4] == 0
+    assert gallery_time(3723,mut out) == 7
+    assert out[0] == 49 && out[2] == 48 && out[3] == 50 && out[6] == 51
+    assert gallery_time(444345,mut out) == 9
+    assert out[0] == 49 && out[1] == 50 && out[2] == 51 && out[9] == 0
+}

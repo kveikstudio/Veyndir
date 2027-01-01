@@ -495,11 +495,13 @@ static int transferTest(void)
     MUST(ReadFile(file,data,sizeof data,&written,NULL) && written==6 && !memcmp(data,"sample",6));
     CloseHandle(file);
     // Real shell copy plus a deterministic partial-completion mask.
+    extern int lx_test_append(const WCHAR *,size_t,int,int);
+    enum { SHELF_CLEAR=402,SHELF_COPY=403 };
     extern int lx_test_keep(const BYTE *,size_t);
     shelfWindow=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,300,120,NULL,NULL,GetModuleHandleW(NULL),NULL);
     MUST(shelfWindow);
     shelfList=control;
-    MUST(lx_shelf_append(original,16) && lx_shelf_append(destination,16));
+    MUST(lx_test_append(original,wcslen(original)+1,shelfCount,shelfCapacity)==1 && lx_test_append(destination,wcslen(destination)+1,shelfCount,shelfCapacity)==1);
     MUST(lx_shelf_probe(0)==3);
     MUST(lx_test_keep((BYTE[]){1,0},2)==1 && shelfCount==1 && !wcscmp(shelfItems[0].path,destination));
     WCHAR saved[N];
@@ -507,7 +509,7 @@ static int transferTest(void)
     cp(cwd,destination);
     MUST((lx_shelf_probe(0)&12)==12);
     MUST(shelfDispatch(SHELF_CLEAR) && !shelfCount && !shelfCapacity);
-    MUST(lx_shelf_append(original,16));
+    MUST(lx_test_append(original,wcslen(original)+1,shelfCount,shelfCapacity)==1);
     shelfHasDestination=undoStamp(cwd,&shelfDestination);
     MUST(shelfHasDestination && shelfDispatch(SHELF_COPY));
     MUST(!shelfCount && !shelfItems && PathFileExistsW(copied) && canUndo());
@@ -586,11 +588,11 @@ static int pageTest(const WCHAR *path,int showHidden)
     MUST(lx_pane_path(L"relative",9,pane->path,N)==411);
     MUST(lx_pane_path(path,wcslen(path)+1,pane->path,N)==0);
     pane->serial=dualSerial+1;
-    dualRead(pane);
+    lx_pane_scan_native(pane);
     MUST(pane->failed && !pane->count && !pane->watch);
     pane->serial=dualSerial;
     pane->hidden=showHidden;
-    dualRead(pane);
+    lx_pane_scan_native(pane);
     MUST(!pane->failed && pane->count==count && (pane->rows[0]->attr & DIR));
     for(int i=1;i<count;i++){
         WCHAR expected[32];
@@ -688,10 +690,10 @@ static int directoryTest(void)
     cp(job->base,path);
     job->query.source=2;
     job->query.id=qVersion;
-    lx_quick_tree(job,0);
+    lx_quick_tree(job,0,job->base,wcslen(job->base)+1,job->home,wcslen(job->home)+1);
     MUST(qTotal==1 && qNew && !wcscmp(PathFindFileNameW(qNew->path),L"\u65e5\u672c"));
     qClear();
-    lx_quick_tree(job,0);
+    lx_quick_tree(job,0,job->base,wcslen(job->base)+1,job->home,wcslen(job->home)+1);
     MUST(!qTotal);
     free(job);
     free(p);
@@ -888,6 +890,7 @@ static int treeTest(void)
 }
 
 // Optional: run with a local two-to-five-second MP4 fixture.
+extern void lx_test_movie(void *,int,int);
 static int videoTest(void)
 {
     if(!PathFileExistsW(L"sample.mp4"))return 0;
@@ -901,8 +904,8 @@ static int videoTest(void)
     HANDLE worker=CreateThread(NULL,0,videoWorker,v,0,NULL);
     MUST(worker);
     for(int stage=0;stage<5;stage++){
-        if(stage==1)videoControl(v,0,500);
-        if(stage==2 || stage==3 || stage==4)videoControl(v,0,-1);
+        if(stage==1)lx_test_movie(v,0,500);
+        if(stage==2 || stage==3 || stage==4)lx_test_movie(v,0,-1);
         int ready=0;
         for(int i=0;i<500 && !ready;i++){
             Sleep(20);
@@ -960,7 +963,7 @@ static int textTest(void)
             if(i==3)MUST(!*d->text);
             if(i>=4)MUST(wcslen(d->text)==131072);
         }
-        previewFree(d);
+        lx_preview_free(d);
     }
     free(large);
     puts("PASS text preview UTF-8 BOM, odd UTF-16LE, binary, empty, exact limit and truncation");

@@ -1,0 +1,59 @@
+namespace veyndir
+
+extern service ThumbMenu {
+    fn create() -> u64 = "CreatePopupMenu"
+    fn add(menu: u64, flags: u32, id: u64, text: u64) -> i32 = "AppendMenuW"
+    fn destroy(menu: u64) -> i32 = "DestroyMenu"
+    fn ui(index: i32) -> u64 = "lx_ui_string"
+    fn save(value: u32) -> i32 = "lx_thumb_save"
+    fn error(owner: u64, message: u64, @ptr caption: [u16], style: u32) -> i32 = "MessageBoxW"
+}
+
+// Bit 6 distinguishes an explicit all-off choice from a missing preference.
+@export("lx_thumb_defaults")
+pub fn thumbnail_defaults(stored: u32) -> u32 {
+    if stored >= 64 && stored < 128 { stored & 63 } else { 62 }
+}
+
+fn thumb_option(menu: u64, options: u32, bit: u32) needs { ThumbMenu } {
+    let checked = if (options & (1u32 << bit)) != 0 { 8u32 } else { 0u32 }
+    let _ = ThumbMenu.add(menu,checked,250+bit.to_u64(),ThumbMenu.ui(791+bit.to_i32()))
+}
+
+@export("lx_thumb_menu")
+pub fn thumbnail_menu(settings: u64, options: u32) {
+    provide { ThumbMenu } {
+        let menu = ThumbMenu.create()
+        if menu == 0 { return }
+        thumb_option(menu,options,0)
+        thumb_option(menu,options,4)
+        let _ = ThumbMenu.add(menu,0x800,0,0)
+        let _ = ThumbMenu.add(menu,1,0,ThumbMenu.ui(798))
+        for i in 1..4 { thumb_option(menu,options,i.to_u32()) }
+        thumb_option(menu,options,5)
+        let _ = ThumbMenu.add(menu,0,256,ThumbMenu.ui(797))
+        if ThumbMenu.add(settings,16,menu,ThumbMenu.ui(790)) == 0 { let _ = ThumbMenu.destroy(menu) }
+    }
+}
+
+@export("lx_thumb_setting")
+pub fn thumbnail_setting(id: i32, mut options: u32, owner: u64) -> i32 {
+    if id == 256 { return 1 }
+    if id < 250 || id > 255 { return -1 }
+    let next = options ^ (1u32 << (id-250).to_u32())
+    provide { ThumbMenu } {
+        if ThumbMenu.save(64 | next) == 0 {
+            let _ = ThumbMenu.error(owner,ThumbMenu.ui(799),[86u16,101,121,110,100,105,114,0],16)
+            return -1
+        }
+        options = next
+        0
+    }
+}
+
+test "thumbnail defaults preserve explicit all-off and reject unknown bits" {
+    assert thumbnail_defaults(0) == 62
+    assert thumbnail_defaults(64) == 0
+    assert thumbnail_defaults(127) == 63
+    assert thumbnail_defaults(128) == 62
+}

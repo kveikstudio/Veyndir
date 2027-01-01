@@ -1,0 +1,266 @@
+namespace veyndir
+
+// These seven handles are UI-thread-only. Worker state stays inaccessible
+// until the native acquire operation observes the ready flag.
+@derive(Copy)
+@repr(C)
+struct ArchiveControls {
+    window: u64 = 0
+    table: u64 = 0
+    address: u64 = 0
+    info: u64 = 0
+    up: u64 = 0
+    extract: u64 = 0
+    all: u64 = 0
+}
+
+@derive(Copy)
+@repr(C)
+struct ArchivePrompt {
+    edit: u64
+    job: u64
+    accepted: i32
+    padding: i32
+}
+
+extern service ArchiveUI {
+    fn place(hwnd: u64,x: i32,y: i32,width: i32,height: i32,redraw: i32) -> i32 = "MoveWindow"
+    fn ask(hwnd: u64,question: u64,title: u64,flags: u32) -> i32 = "MessageBoxW"
+    fn beep(flags: u32) -> i32 = "MessageBeep"
+    fn adjust(mut rect: WinRect,style: u32,menu: i32) -> i32 = "AdjustWindowRect"
+    fn leaf(path: u64) -> u64 = "PathFindFileNameW"
+    fn secret(ctx: u64) -> i32 = "lx_ar_secret"
+    fn ready(ctx: u64) -> i32 = "lx_ab_ready"
+    fn source(ctx: u64) -> u64 = "lx_ab_source"
+    fn external(ctx: u64) -> i32 = "lx_ab_external"
+    fn rows(ctx: u64) -> i32 = "lx_ab_rows"
+    fn describe(ctx: u64) = "lx_ab_summary"
+    fn navigate(ctx: u64,index: i32,command: i32) -> i32 = "lx_ab_navigate"
+    fn extract(ctx: u64,index: i32) -> i32 = "lx_ab_extract"
+    fn cell(ctx: u64,row: i32,column: i32,dest: u64,capacity: i32) = "lx_ab_cell"
+    fn selectRow(hwnd: u64,msg: u32,word: u64,@ptr fields: [u32]) -> i64 = "SendMessageW"
+    fn text(hwnd: u64,@ptr value: [u16]) -> i32 = "SetWindowTextW"
+}
+
+fn archive_erase(hwnd: u64, dc: u64) -> i64 needs { Drawing } {
+    let area = WinRect {}
+    let paint = PaintStyle {}
+    Drawing.style(mut paint)
+    let _ = Drawing.client(hwnd,mut area)
+    let _ = Drawing.fill(dc,area,paint.background)
+    1
+}
+
+fn archive_clear(edit: u64) needs { Drawing, ArchiveUI } {
+    let _ = ArchiveUI.text(edit,[0u16])
+    let _ = Drawing.send(edit,0xcd,0,0)
+}
+
+@export("lx_win_ar_prompt")
+pub fn archive_prompt_proc(hwnd: u64,msg: u32,w: u64,l: u64) -> i64 {
+    provide { Windows, Drawing, std.Unsafe, ArchiveUI, Popup, Dialog } {
+        if msg == 0x138 || msg == 0x133 { return window_static(w) }
+        if msg == 0x14 { return archive_erase(hwnd,w) }
+        let ctx = Windows.get(hwnd,-21)
+        if ctx != 0 && (msg == 16 || (msg == 273 && ((w & 65535) == 1 || (w & 65535) == 2))) {
+            let edit = std.ffi.Ptr.from_raw<ArchivePrompt>(ctx).read().edit
+            if msg == 273 && (w & 65535) == 1 && ArchiveUI.secret(ctx) == 0 {
+                let _ = ArchiveUI.beep(48)
+                let _ = Dialog.select(edit)
+                return 0
+            }
+            archive_clear(edit)
+            let _ = Popup.show(hwnd,0)
+            return 0
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}
+
+fn archive_frame(owner: u64, cls: u64, proc: u64, title: u64, ctx: u64, prompt: bool) -> u64
+        needs { Windows, Popup, Drawing, ArchiveUI } {
+    let paint = PaintStyle {}
+    Drawing.style(mut paint)
+    let module = Windows.module(0)
+    let desc = WindowClass { proc, instance: module, cursor: Popup.cursor(0,32512),
+        brush: if prompt { 0u64 } else { paint.background }, name: cls }
+    let _ = Popup.register(desc)
+    let style = if prompt { 0x80c80000u32 } else { 0xcf0000u32 }
+    let ex = if prompt { 1u32 } else { 0x10000u32 }
+    let origin = WinRect {}
+    let _ = Popup.bounds(owner,mut origin)
+    let rect = WinRect { right: paint_px(if prompt { 448 } else { 840 },paint.dpi),
+        bottom: paint_px(if prompt { 160 } else { 544 },paint.dpi) }
+    if prompt { let _ = ArchiveUI.adjust(mut rect,style,0) }
+    let width = rect.right-rect.left
+    let height = rect.bottom-rect.top
+    Popup.create(ex,cls,title,style,(origin.left+origin.right-width)/2,(origin.top+origin.bottom-height)/2,
+        width,height,owner,0,module,ctx)
+}
+
+@export("lx_ar_prompt")
+pub fn archive_prompt(owner: u64, focus: u64, cls: u64, proc: u64, ctx: u64, source: u64) -> i32 {
+    provide { Windows, Drawing, ArchiveUI, Popup, Dialog, std.Unsafe } {
+        let h = archive_frame(owner,cls,proc,Windows.string(690),0,true)
+        if h == 0 { return 0 }
+        let style = PaintStyle {}
+        Drawing.style(mut style)
+        let d = style.dpi
+        let label = window_label(h,ArchiveUI.leaf(source),0x8080,paint_px(18,d),paint_px(16,d),
+            paint_px(408,d),paint_px(26,d),style.face)
+        let edit = window_control(h,[69u16,68,73,84,0],0,0x100a0,paint_px(18,d),paint_px(49,d),
+            paint_px(408,d),paint_px(32,d),10,style.face,0x200)
+        let cancel = window_button(h,Windows.string(396),0,paint_px(142,d),paint_px(104,d),
+            paint_px(134,d),paint_px(34,d),2,style.face)
+        let ok = window_button(h,Windows.string(691),1,paint_px(286,d),paint_px(104,d),
+            paint_px(140,d),paint_px(34,d),1,style.face)
+        if edit == 0 || label == 0 || cancel == 0 || ok == 0 { let _ = Windows.destroy(h); return 0 }
+        std.ffi.MutPtr.from_raw<u64>(ctx).write(edit)
+        let _ = Windows.set(h,-21,ctx)
+        let _ = Drawing.send(edit,0xc5,255,0)
+        Windows.theme(h)
+        modal_begin(owner,h,edit)
+        dialog_loop(dialog_password,h,cancel,0)
+        if Dialog.alive(h) != 0 { archive_clear(edit) }
+        modal_end(owner,h,focus)
+        std.ffi.Ptr.from_raw<ArchivePrompt>(ctx).read().accepted
+    }
+}
+
+@export("lx_ab_frame")
+pub fn archive_browser_frame(owner: u64,cls: u64,proc: u64,title: u64,ctx: u64) -> u64 {
+    provide { Windows, Drawing, ArchiveUI, Popup } { archive_frame(owner,cls,proc,title,ctx,false) }
+}
+
+fn archive_controls(ctx: u64,h: u64) -> i64 needs { std.Unsafe, Drawing, Windows, ArchiveUI } {
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let face = style.face
+    let ui = ArchiveControls { window: h }
+    ui.up = window_button(h,Windows.string(483),0x8000000,0,0,0,0,1,face)
+    ui.address = window_label(h,ArchiveUI.leaf(ArchiveUI.source(ctx)),0x8280,0,0,0,0,face)
+    ui.info = window_label(h,Windows.string(484),0x4200,0,0,0,0,face)
+    ui.extract = window_button(h,Windows.string(485),0x8000000,0,0,0,0,2,face)
+    ui.all = window_button(h,Windows.string(486),0x8000000,0,0,0,0,3,face)
+    ui.table = window_list(h,0x100c,0,0,0,0,4,face,0)
+    if ui.table == 0 { return -1 }
+    std.ffi.MutPtr.from_raw<ArchiveControls>(ctx).write(ui)
+    Windows.theme(h)
+    let _ = Drawing.send(ui.table,0x1036,0,0x10020)
+    let width = paint_px(126,style.dpi)
+    window_column(ui.table,0,205,width)
+    window_column(ui.table,1,206,width)
+    window_column(ui.table,2,289,width)
+    0
+}
+
+fn archive_layout(ui: ArchiveControls, x: i32, y: i32) needs { Drawing, ArchiveUI } {
+    let style = PaintStyle {}
+    Drawing.style(mut style)
+    let d = style.dpi
+    let pad = paint_px(12,d)
+    let top = paint_px(10,d)
+    let foot = y-paint_px(43,d)
+    let _ = ArchiveUI.place(ui.up,pad,top,paint_px(99,d),paint_px(30,d),1)
+    let _ = ArchiveUI.place(ui.address,paint_px(124,d),top,x-paint_px(136,d),paint_px(30,d),1)
+    let _ = ArchiveUI.place(ui.table,pad,paint_px(50,d),x-paint_px(24,d),y-paint_px(103,d),1)
+    let width = x-paint_px(300,d)
+    let min_width = paint_px(120,d)
+    let _ = Drawing.send(ui.table,0x101e,0,if width > min_width { width.to_u64() } else { min_width.to_u64() })
+    let _ = ArchiveUI.place(ui.info,pad,foot,x-paint_px(352,d),paint_px(32,d),1)
+    let _ = ArchiveUI.place(ui.extract,x-paint_px(330,d),foot,paint_px(167,d),paint_px(32,d),1)
+    let _ = ArchiveUI.place(ui.all,x-paint_px(155,d),foot,paint_px(143,d),paint_px(32,d),1)
+}
+
+fn archive_refresh(ctx: u64,ui: ArchiveControls) needs { Drawing, ArchiveUI, Dialog, Popup } {
+    let _ = Drawing.send(ui.table,0x102f,0,0)
+    let count = ArchiveUI.rows(ctx)
+    let _ = Popup.enable(ui.extract,if count > 0 { 1 } else { 0 })
+    let _ = Popup.enable(ui.all,if count > 0 { 1 } else { 0 })
+    let _ = Drawing.send(ui.table,0x102f,count.to_u64(),0)
+    if count > 0 {
+        let _ = ArchiveUI.selectRow(ui.table,0x102b,0,[0u32,0,0,3,3,0])
+        let _ = Drawing.send(ui.table,0x1013,0,0)
+    }
+    ArchiveUI.describe(ctx)
+    let _ = Dialog.select(ui.table)
+}
+
+@export("lx_ab_action")
+pub fn archive_browser_action(ctx: u64,command: i32) {
+    provide { Dialog, Drawing, ArchiveUI, Windows, Popup, std.Unsafe } {
+        let status = ArchiveUI.ready(ctx)
+        if status == 0 { return }
+        let ui = std.ffi.Ptr.from_raw<ArchiveControls>(ctx).read()
+        if status < 0 {
+            if command == 3 && ArchiveUI.external(ctx) != 0 { let _ = Windows.destroy(ui.window) }
+            return
+        }
+        let index = Drawing.send(ui.table,0x100c,0xffffffffffffffff,2).to_i32()
+        let action = ArchiveUI.navigate(ctx,index,command)
+        if action == 1 { archive_refresh(ctx,ui); return }
+        if action != 2 { return }
+        let question = Windows.string(if command == 3 { 480 } else { 481 })
+        if ArchiveUI.ask(ui.window,question,Windows.string(482),0x124) != 6 { return }
+        if ArchiveUI.extract(ctx,if command == 3 { -1 } else { index }) != 0 {
+            let _ = Windows.destroy(ui.window)
+        }
+    }
+}
+
+@export("lx_win_ar_browser")
+pub fn archive_browser_proc(hwnd: u64,msg: u32,w: u64,l: u64) -> i64 {
+    provide { Dialog, Drawing, ArchiveUI, Windows, Popup, std.Unsafe } {
+        if msg == 0x138 || msg == 0x133 { return window_static(w) }
+        if msg == 0x14 { return archive_erase(hwnd,w) }
+        let ctx = window_context(hwnd,msg,l)
+        if ctx == 0 { return Windows.defaultProc(hwnd,msg,w,l) }
+        if msg == 1 { return archive_controls(ctx,hwnd) }
+        let ui = std.ffi.Ptr.from_raw<ArchiveControls>(ctx).read()
+        if msg == 0x24 && l != 0 {
+            let style = PaintStyle {}
+            Drawing.style(mut style)
+            std.ffi.MutPtr.from_raw<i32>(l+24).write(paint_px(600,style.dpi))
+            std.ffi.MutPtr.from_raw<i32>(l+28).write(paint_px(300,style.dpi))
+            return 0
+        }
+        if msg == 5 {
+            archive_layout(ui,(l & 65535).to_i32(),((l >> 16) & 65535).to_i32())
+            return 0
+        }
+        if msg == 0x113 {
+            let status = ArchiveUI.ready(ctx)
+            if status != 0 {
+                let _ = Windows.stop(hwnd,1)
+                if status < 0 {
+                    let _ = Windows.title(ui.info,Windows.string(487))
+                    if status == -2 {
+                        let _ = Popup.enable(ui.all,1)
+                        let _ = ArchiveUI.text(ui.all,[55u16,45,90,105,112,8230,0])
+                    }
+                } else { archive_refresh(ctx,ui) }
+            }
+            return 0
+        }
+        if msg == 273 {
+            if w >= 1 && w <= 3 { archive_browser_action(ctx,w.to_i32()) }
+            return 0
+        }
+        if msg == 0x4e && l != 0 {
+            let header = std.ffi.Ptr.from_raw<NotifyHeader>(l).read()
+            if header.source == ui.table {
+                if header.code == 0xfffffffd && std.ffi.Ptr.from_raw<i32>(l+24).read() >= 0 {
+                    archive_browser_action(ctx,0)
+                }
+                if header.code == 0xffffff4f {
+                    let item = std.ffi.Ptr.from_raw<ListText>(l+24).read()
+                    if (item.mask & 1) != 0 && item.capacity > 0 && item.text != 0 {
+                        ArchiveUI.cell(ctx,item.row,item.column,item.text,item.capacity)
+                    }
+                }
+                return 0
+            }
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}

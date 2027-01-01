@@ -9,92 +9,28 @@ typedef struct
     BOOL hovering;
 } PinTarget;
 
-typedef struct
-{
-    WCHAR folders[10][MAX_PATH];
-    UINT used, duplicates, ignored, overflow;
-    int last;
-} PinBatch;
+typedef struct { IDataObject *data; STGMEDIUM medium; } PinData;
 
-static int pinIndex(const WCHAR *path)
+HDROP lx_pin_acquire(PinData *ctx)
 {
-    for (int i = 0; i < placeCount; i++)
-        if (!lstrcmpiW(places[i], path))
-            return i;
-    return -1;
-}
-
-static void pinCandidates(IDataObject *data, PinBatch *batch)
-{
-    batch->last = -1;
     FORMATETC type = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-    STGMEDIUM stg = {0};
-    if (!data || FAILED(IDataObject_GetData(data, &type, &stg)))
-        return;
-    HDROP drop = (HDROP)stg.hGlobal;
-    UINT countPaths = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0);
-    for (UINT i = 0; i < countPaths; i++)
-    {
-        WCHAR raw[MAX_PATH], path[MAX_PATH];
-        UINT size = DragQueryFileW(drop, i, NULL, 0);
-        if (!size || size >= MAX_PATH || DragQueryFileW(drop, i, raw, MAX_PATH) != size ||
-            PathIsRelativeW(raw) || wcspbrk(raw, L"\r\n"))
-        {
-            batch->ignored++;
-            continue;
-        }
-        DWORD length = GetFullPathNameW(raw, MAX_PATH, path, NULL);
-        if (!length || length >= MAX_PATH)
-        {
-            batch->ignored++;
-            continue;
-        }
-        PathRemoveBackslashW(path);
-        int idx = pinIndex(path);
-        if (idx >= 0)
-        {
-            batch->duplicates++;
-            batch->last = idx;
-            continue;
-        }
-        UINT k = 0;
-        while (k < batch->used && lstrcmpiW(batch->folders[k], path))
-            k++;
-        if (k < batch->used)
-        {
-            batch->duplicates++;
-            continue;
-        }
-        DWORD attr = GetFileAttributesW(path);
-        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
-        {
-            batch->ignored++;
-            continue;
-        }
-        if (batch->used >= ARRAYSIZE(batch->folders))
-        {
-            batch->overflow++;
-            continue;
-        }
-        StringCchCopyW(batch->folders[batch->used++], MAX_PATH, path);
-    }
-    ReleaseStgMedium(&stg);
+    if (!ctx->data || FAILED(IDataObject_GetData(ctx->data, &type, &ctx->medium))) return NULL;
+    if (!ctx->medium.hGlobal) { ReleaseStgMedium(&ctx->medium); return NULL; }
+    return (HDROP)ctx->medium.hGlobal;
 }
-
-// Re-read the current INI before inserting. Another Veyndir window might have
-// made changes since this one was opened. Only unoccupied keys are eligible.
-static UINT pinCommit(PinBatch *batch)
+void lx_pin_release(PinData *ctx) { ReleaseStgMedium(&ctx->medium); }
+const WCHAR *lx_pin_place(int i) { return i >= 0 && i < placeCount ? places[i] : NULL; }
+void lx_pin_reload(void) { pins(); }
+void lx_pin_format(WCHAR *text, int added, int full, int skipped)
 {
-    int last=-1;
-    UINT added=applyPins(batch->folders,batch->used,&batch->duplicates,&batch->overflow,&last);
-    if (added)
-    {
-        pins();
-        int current = pinIndex(cwd);
-        SendMessageW(side, LB_SETCURSEL, current, 0);
-        batch->last = pinIndex(batch->folders[last]);
-    }
-    return added;
+    StringCchPrintfW(text, 240, UI(520), (UINT)added, full ? UI(full) : L"", skipped ? UI(skipped) : L"");
+}
+extern DWORD lx_pin_drop(PinData *, int, DWORD, HWND, HWND, const WCHAR *, size_t, const WCHAR *, size_t, int);
+static DWORD pinDispatch(IDataObject *data, int hover, DWORD allowed)
+{
+    PinData ctx = {.data=data};
+    return lx_pin_drop(&ctx, hover, allowed, side, status, pinFile, wcslen(pinFile)+1,
+                       cwd, wcslen(cwd)+1, (int)ARRAYSIZE(places)-basePlaces);
 }
 
 static ULONG STDMETHODCALLTYPE pinAddRef(IDropTarget *p)
@@ -126,11 +62,7 @@ static HRESULT STDMETHODCALLTYPE pinOver(IDropTarget *p, DWORD keys, POINTL pt, 
 }
 static HRESULT STDMETHODCALLTYPE pinEnter(IDropTarget *p, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect)
 {
-    PinBatch batch = {0};
-    if (effect && (*effect & DROPEFFECT_LINK) && *pinFile)
-        pinCandidates(data, &batch);
-    ((PinTarget *)p)->hovering = batch.used > 0;
-    SetWindowTextW(status,UI(lx_pin_notice(1,batch.used,batch.duplicates,batch.overflow)));
+    ((PinTarget *)p)->hovering = pinDispatch(data, 1, effect ? *effect : 0) != 0;
     return pinOver(p, keys, pt, effect);
 }
 static HRESULT STDMETHODCALLTYPE pinLeave(IDropTarget *p)
@@ -141,38 +73,16 @@ static HRESULT STDMETHODCALLTYPE pinLeave(IDropTarget *p)
 }
 static HRESULT STDMETHODCALLTYPE pinDrop(IDropTarget *p, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect)
 {
-    if (!effect)
-        return E_POINTER;
-    PinBatch batch = {0};
-    batch.last = -1;
-    if ((*effect & DROPEFFECT_LINK) && *pinFile)
-        pinCandidates(data, &batch);
+    if (!effect) return E_POINTER;
     ((PinTarget *)p)->hovering = FALSE;
-    UINT added = pinCommit(&batch);
-    *effect = added ? DROPEFFECT_LINK : DROPEFFECT_NONE;
-    if (batch.last >= 0)
-    {
-        RECT row, client;
-        GetClientRect(side, &client);
-        if (SendMessageW(side, LB_GETITEMRECT, batch.last, (LPARAM)&row) != LB_ERR &&
-            (row.top < 0 || row.bottom > client.bottom))
-            SendMessageW(side, LB_SETTOPINDEX, batch.last, 0);
-    }
-    WCHAR text[240];
-    if (added)
-        fmt(text, UI(520), added,
-            batch.overflow ? UI(521) : L"",
-            (batch.ignored || batch.duplicates) ? UI(522) : L"");
-    else
-        cp(text,UI(lx_pin_notice(0,batch.used,batch.duplicates,batch.overflow)));
-    SetWindowTextW(status, text);
+    *effect = pinDispatch(data, 0, *effect);
     return S_OK;
 }
 extern LRESULT CALLBACK lx_win_pin(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+extern void lx_register_pin_drop(HWND, IDropTarget *, SUBCLASSPROC);
 static void registerPinDrop(void)
 {
     static IDropTargetVtbl methods = {pinQuery, pinAddRef, pinRelease, pinEnter, pinOver, pinLeave, pinDrop};
     static PinTarget target = {{&methods}, 1, FALSE};
-    if (SUCCEEDED(RegisterDragDrop(side, &target.iface)))
-        SetWindowSubclass(side, lx_win_pin, 1, (DWORD_PTR)lx_win_pin);
+    lx_register_pin_drop(side, &target.iface, lx_win_pin);
 }

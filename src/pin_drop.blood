@@ -1,0 +1,151 @@
+namespace veyndir
+
+// The sidebar represents links, never a file operation on the destination.
+// Borrow the HDROP only for enumeration, then release it before changing the UI.
+extern service PinDrop {
+    fn register(side: u64, target: u64) -> i32 = "RegisterDragDrop"
+    fn trim(@ptr mut path: [u16]) -> u64 = "PathRemoveBackslashW"
+    fn length(drop: u64, index: u32, buffer: u64, limit: u32) -> u32 = "DragQueryFileW"
+    fn acquire(ctx: u64) -> u64 = "lx_pin_acquire"
+    fn release(ctx: u64) = "lx_pin_release"
+    fn place(index: i32) -> u64 = "lx_pin_place"
+    fn reload() = "lx_pin_reload"
+    fn format(@ptr mut text: [u16], added: i32, full: i32, skipped: i32) = "lx_pin_format"
+    fn title(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+}
+
+@export("lx_register_pin_drop")
+pub fn register_pin_drop(side: u64, target: u64, callback: u64) {
+    provide { PinDrop, FrameGdi } {
+        if PinDrop.register(side,target) >= 0 {
+            let _ = FrameGdi.subclass(side,callback,1,callback)
+        }
+    }
+}
+
+fn sidebar_index(path: [u16]) -> i32 needs { PinDrop, Locale } {
+    let i = 0i32
+    loop {
+        let current = PinDrop.place(i)
+        if current == 0 { return -1 }
+        if Locale.compare(path,current) == 0 { return i }
+        i += 1
+    }
+}
+
+fn pin_raw_valid(raw: [u16]) -> bool {
+    for ch in raw {
+        if ch == 10 || ch == 13 { return false }
+    }
+    true
+}
+
+struct PinCandidates {
+    used: i32 = 0
+    duplicates: i32 = 0
+    overflow: i32 = 0
+    ignored: bool = false
+    last: i32 = -1
+}
+
+fn collect_pin_paths(drop: u64, mut folders: [u16]) -> PinCandidates
+    needs { PinDrop, Selection, Ui, Directory, PinStore, Locale } {
+    let batch = PinCandidates {}
+    let raw = [0u16;260]
+    let path = [0u16;260]
+    let count = PinDrop.length(drop,0xffffffff,0,0)
+    for k in 0..count.to_u64() {
+        let i = k.to_u32()
+        let size = PinDrop.length(drop,i,0,0)
+        if size == 0 || size >= 260 || Selection.dropFile(drop,i,mut raw,260) != size ||
+           Ui.relative(raw) != 0 || !pin_raw_valid(raw[0..size.to_u64()]) {
+            batch.ignored = true
+            continue
+        }
+        let n = Ui.fullPath(raw,260,mut path,0)
+        if n == 0 || n >= 260 { batch.ignored = true; continue }
+        let _ = PinDrop.trim(mut path)
+        let index = sidebar_index(path)
+        if index >= 0 {
+            batch.duplicates += 1
+            batch.last = index
+            continue
+        }
+        let duplicate = false
+        for j in 0..batch.used.to_u64() {
+            if PinStore.compare(folders[j*260..],path) == 0 { duplicate = true; break }
+        }
+        if duplicate { batch.duplicates += 1; continue }
+        let attr = Directory.attributes(path)
+        if attr == 0xffffffff || (attr & 16) == 0 { batch.ignored = true; continue }
+        if batch.used == 10 { batch.overflow += 1; continue }
+        let start = batch.used.to_u64()*260
+        for j in 0..n.to_u64()+1 {
+            folders[start+j] = path[j]
+            if path[j] == 0 { break }
+        }
+        batch.used += 1
+    }
+    batch
+}
+
+fn pin_reveal(side: u64, last: i32) needs { Drawing } {
+    if last < 0 { return }
+    let row = WinRect {}
+    let client = WinRect {}
+    let _ = Drawing.client(side,mut client)
+    // LB_GETITEMRECT and LB_SETTOPINDEX
+    if Drawing.tabRect(side,0x0198,last.to_u64(),mut row) != -1 &&
+       (row.top < 0 || row.bottom > client.bottom) {
+        let _ = Drawing.send(side,0x0197,last.to_u64(),0)
+    }
+}
+
+@export("lx_pin_drop")
+pub fn pin_drop(ctx: u64, hover: i32, allowed: u32, side: u64, status: u64,
+                file: [u16], cwd: [u16], capacity: i32) -> u32 {
+    let paths = [0u16;2600]
+    let batch = PinCandidates {}
+    if (allowed & 4) != 0 && file.len() > 1 {
+        provide { PinDrop, Selection, Ui, Directory, PinStore, Locale } {
+            let drop = PinDrop.acquire(ctx)
+            if drop != 0 {
+                batch = collect_pin_paths(drop,mut paths)
+                PinDrop.release(ctx)
+            }
+        }
+    }
+    let added = 0i32
+    let last = -1i32
+    let duplicates = batch.duplicates
+    let overflow = batch.overflow
+    if hover == 0 && batch.used != 0 {
+        added = pins_apply(file,paths,batch.used,capacity,0,mut duplicates,mut overflow,mut last)
+    }
+    let notice = pin_notice(hover,batch.used,duplicates,overflow)
+    provide { PinDrop, FrameGdi, Drawing, Locale } {
+        if added > 0 {
+            PinDrop.reload()
+            let index = sidebar_index(cwd)
+            let word = if index < 0 { 0xffffffffffffffffu64 } else { index.to_u64() }
+            let _ = Drawing.send(side,0x0186,word,0)
+            batch.last = sidebar_index(paths[last.to_u64()*260..])
+        }
+        if hover == 0 { pin_reveal(side,batch.last) }
+        if added > 0 {
+            let text = [0u16;240]
+            let skipped = if batch.ignored || duplicates != 0 { 522i32 } else { 0i32 }
+            PinDrop.format(mut text,added,if overflow != 0 { 521 } else { 0 },skipped)
+            let _ = PinDrop.title(status,text)
+        } else {
+            let _ = FrameGdi.title(status,FrameGdi.ui(notice))
+        }
+    }
+    if added > 0 || (hover != 0 && batch.used > 0) { 4 } else { 0 }
+}
+
+test "sidebar drag paths cannot introduce another line into the favorites profile" {
+    assert pin_raw_valid([67u16,58,92,196])
+    assert !pin_raw_valid([67u16,58,92,13])
+    assert !pin_raw_valid([67u16,58,92,10])
+}

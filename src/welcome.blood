@@ -1,0 +1,303 @@
+namespace veyndir
+
+// Native storage is kept by the owner throughout the modal loop. Changes
+// must be published before calling APIs which synchronously send messages.
+@derive(Copy)
+@repr(C)
+struct TourState {
+    page: i32
+    selected: i32
+    matches: i32
+    added: i32
+    enable: i32
+    offer: i32
+    done: i32
+    preview: i32
+}
+
+@derive(Copy)
+@repr(C)
+struct TourItem {
+    kind: u32
+    id: u32
+    index: u32
+    action: u32
+    state: u32
+    pad: u32
+    control: u64
+    dc: u64
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+    data: u64
+}
+
+extern service Welcome {
+    fn runDialog(ctx: u64) = "lx_welcome_dialog"
+    fn icon() -> u64 = "lx_welcome_icon"
+    fn mode() -> i32 = "lx_welcome_mode"
+    fn color(selected: i32) -> u32 = "lx_welcome_color"
+    fn preview(index: i32, window: u64) = "lx_welcome_preview"
+    fn moveControl(h: u64, x: i32, y: i32, width: i32, height: i32, draw: i32) -> i32 = "MoveWindow"
+    fn read(h: u64, @ptr mut out: [u16], capacity: i32) -> i32 = "GetWindowTextW"
+    fn contains(label: u64, @ptr term: [u16]) -> u64 = "StrStrIW"
+    fn post(h: u64, code: u32, w: u64, l: u64) -> i32 = "PostMessageW"
+    fn adjust(mut r: WinRect, flags: u32, menu: i32) -> i32 = "AdjustWindowRect"
+    fn dropObject(value: u64) -> i32 = "DeleteObject"
+    fn focus(dc: u64, rect: WinRect) -> i32 = "DrawFocusRect"
+    fn drawIcon(dc: u64, x: i32, y: i32, icon: u64, width: i32, height: i32, step: u32, brush: u64, flags: u32) -> i32 = "DrawIconEx"
+    fn heading(height: i32, width: i32, angle: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, pitch: u32, @ptr name: [u16]) -> u64 = "CreateFontW"
+}
+
+fn tour_handle(ctx: u64, offset: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(ctx+offset).read()
+}
+
+fn tour_rect(d: i32, x: i32, y: i32, width: i32, height: i32) -> WinRect {
+    WinRect { left: paint_px(x,d), top: paint_px(y,d), right: paint_px(x+width,d), bottom: paint_px(y+height,d) }
+}
+
+fn tour_label(dc: u64, rect: WinRect, face: u64, text: u64, color: u32, align: u32) needs { Drawing } {
+    let saved = paint_font(dc,face,color)
+    if saved != 0 {
+        let r = rect.clone()
+        let _ = Drawing.raw(dc,text,-1,mut r,paint_line | align)
+        let _ = Drawing.restore(dc,saved)
+    }
+}
+
+fn tour_note(dc: u64, rect: WinRect, style: PaintStyle, id: i32) needs { Drawing, Windows } {
+    let saved = paint_font(dc,style.face,style.muted)
+    if saved != 0 {
+        let r = rect.clone()
+        let _ = Drawing.raw(dc,Windows.string(id),-1,mut r,0x810)
+        let _ = Drawing.restore(dc,saved)
+    }
+}
+
+fn tour_logo(dc: u64, d: i32, x: i32, y: i32, size: i32) needs { Welcome } {
+    let w = paint_px(size,d)
+    let _ = Welcome.drawIcon(dc,paint_px(x,d),paint_px(y,d),Welcome.icon(),w,w,0,0,3)
+}
+
+fn tour_paint(ctx: u64, h: u64, dc: u64) needs { std.Unsafe, Windows, Drawing, Welcome } {
+    let s = PaintStyle {}
+    Drawing.style(mut s)
+    let d = s.dpi
+    let t = std.ffi.Ptr.from_raw<TourState>(ctx+100).read()
+    let r = WinRect {}
+    let _ = Drawing.client(h,mut r)
+    let _ = Drawing.fill(dc,r,s.background)
+    tour_logo(dc,d,30,24,38)
+    let title = if t.page == 0 { 610i32 } else if t.page == 1 { 120i32 } else { 571i32 }
+    tour_label(dc,tour_rect(d,80,19,420,46),tour_handle(ctx,136),Windows.string(title),s.ink,0)
+    paint_text(dc,tour_rect(d,530,23,78,32),s.heavy,[(49+t.page).to_u16(),32,47,32,51,0],s.accent,2)
+    let edge = Welcome.color(0)
+    for i in 0..3 {
+        let n = i.to_i32()
+        rounded_box(dc,tour_rect(d,32+194*n,78,188,4),if n <= t.page { s.accent } else { edge },paint_px(4,d))
+    }
+    if t.page == 0 {
+        tour_note(dc,tour_rect(d,32,98,576,46),s,611)
+        rounded_box(dc,tour_rect(d,32,145,576,42),s.panel,paint_px(10,d))
+        paint_text(dc,tour_rect(d,39,146,34,40),s.icon,[0xe721u16,0],s.accent,1)
+        if t.matches == 0 { tour_label(dc,tour_rect(d,46,195,530,42),s.face,Windows.string(468),s.muted,0) }
+        tour_label(dc,tour_rect(d,32,339,576,36),s.face,Windows.string(613),s.muted,0)
+    } else if t.page == 1 {
+        tour_note(dc,tour_rect(d,32,100,576,80),s,614)
+        rounded_box(dc,tour_rect(d,32,190,576,98),s.panel,paint_px(13,d))
+        let symbol = if t.preview != 0 { 0xe8a5u16 } else { 0xe8b9u16 }
+        paint_text(dc,tour_rect(d,46,214,44,48),s.icon,[symbol,0],s.accent,1)
+        paint_text(dc,tour_rect(d,96,198,294,40),s.heavy,[86u16,101,121,110,100,105,114,46,105,99,111,0],s.ink,0)
+        if t.preview != 0 { tour_logo(dc,d,124,231,48) }
+        else { tour_label(dc,tour_rect(d,96,234,300,32),s.face,Windows.string(612),s.muted,0) }
+        tour_label(dc,tour_rect(d,32,306,576,32),s.heavy,Windows.string(if t.added != 0 { 622 } else { 621 }),s.accent,0)
+        tour_label(dc,tour_rect(d,32,341,576,36),s.face,Windows.string(623),s.muted,0)
+    } else {
+        tour_label(dc,tour_rect(d,32,99,576,32),s.heavy,Windows.string(605),s.ink,0)
+        tour_label(dc,tour_rect(d,32,213,576,34),s.heavy,Windows.string(84),s.ink,0)
+        if t.offer == 0 { tour_label(dc,tour_rect(d,32,253,576,50),s.face,Windows.string(568),s.accent,0) }
+        tour_note(dc,tour_rect(d,32,328,576,52),s,624)
+    }
+    rounded_box(dc,tour_rect(d,32,389,576,1),edge,0)
+}
+
+fn tour_button(ctx: u64, d: i32, index: i32, id: i32, x: i32, y: i32, width: i32) needs { std.Unsafe, Welcome, Windows, Popup, Drawing } {
+    let b = tour_handle(ctx,16+index.to_u64()*8)
+    let _ = Windows.title(b,Windows.string(id))
+    let _ = Welcome.moveControl(b,paint_px(x,d),paint_px(y,d),paint_px(width,d),paint_px(40,d),0)
+    let _ = Popup.show(b,8)
+    let _ = Drawing.invalidate(b,0,0)
+}
+
+fn tour_results(ctx: u64, d: i32) needs { std.Unsafe, Welcome, Windows, Popup, Drawing } {
+    let term = [0u16;96]
+    let len = Welcome.read(tour_handle(ctx,8),mut term,96)
+    let n = 0i32
+    for id in [278i32,279,281] {
+        if len == 0 || Welcome.contains(Windows.string(id),term) != 0 {
+            tour_button(ctx,d,n,id,32,195+n*46,576)
+            n += 1
+        }
+    }
+    for i in n.to_u64()..3 { let _ = Popup.show(tour_handle(ctx,16+i*8),0) }
+    std.ffi.MutPtr.from_raw<i32>(ctx+108).write(n)
+    std.ffi.MutPtr.from_raw<i32>(ctx+104).write(0)
+    let _ = Drawing.invalidate(tour_handle(ctx,0),0,0)
+}
+
+fn tour_page(ctx: u64) needs { std.Unsafe, Welcome, Windows, Popup, Drawing, Dialog } {
+    let t = std.ffi.Ptr.from_raw<TourState>(ctx+100).read()
+    let s = PaintStyle {}
+    Drawing.style(mut s)
+    let d = s.dpi
+    for i in 0..10 { let _ = Popup.show(tour_handle(ctx,16+i*8),0) }
+    let edit = tour_handle(ctx,8)
+    let _ = Popup.show(edit,if t.page == 0 { 8 } else { 0 })
+    if t.page == 0 { tour_results(ctx,d) }
+    if t.page == 1 { tour_button(ctx,d,3,if t.added != 0 { 208 } else { 620 },382,218,206) }
+    if t.page == 2 {
+        for i in 0..3 { tour_button(ctx,d,4+i.to_i32(),606+i.to_i32(),32+i.to_i32()*194,146,188) }
+        if t.offer != 0 { tour_button(ctx,d,7,615,32,258,576) }
+    }
+    tour_button(ctx,d,8,if t.page == 0 { 618 } else { 106 },32,407,168)
+    tour_button(ctx,d,9,if t.page == 2 { 616 } else { 619 },422,407,186)
+    let _ = Dialog.select(if t.page == 0 { edit } else { tour_handle(ctx,88) })
+    let _ = Drawing.invalidate(tour_handle(ctx,0),0,0)
+}
+
+@export("lx_welcome_action")
+pub fn welcome_action(ctx: u64, i: i32) {
+    provide { std.Unsafe, Welcome, Windows, Popup, Drawing, Dialog } {
+        tour_dispatch(ctx,i)
+    }
+}
+
+fn tour_dispatch(ctx: u64, i: i32) needs { std.Unsafe, Welcome, Windows, Popup, Drawing, Dialog } {
+        let ptr = std.ffi.MutPtr.from_raw<TourState>(ctx+100)
+        let t = ptr.read()
+        let h = tour_handle(ctx,0)
+        if i == 8 && t.page == 0 { let _ = Welcome.post(h,16,0,0); return }
+        if i == 9 && t.page == 2 { t.done = 1; ptr.write(t); let _ = Popup.show(h,0); return }
+        if i == 8 { t.page -= 1 }
+        else if i == 9 || i < 3 { t.page += 1 }
+        else if i == 3 { t.added = 1-t.added }
+        else if i == 7 { t.enable = 1-t.enable }
+        else if i >= 4 && i <= 6 { Welcome.preview(i-4,h) }
+        ptr.write(t)
+        tour_page(ctx)
+}
+
+fn tour_item(ctx: u64, item: TourItem) needs { std.Unsafe, Windows, Drawing, Welcome } {
+    let i = item.id.to_i32()-100
+    let t = std.ffi.Ptr.from_raw<TourState>(ctx+100).read()
+    let on = (i < 3 && i == t.selected) || (i >= 4 && i <= 6 && i-4 == Welcome.mode()) || (i == 7 && t.enable != 0)
+    let s = PaintStyle {}
+    Drawing.style(mut s)
+    let dc = item.dc
+    let r = WinRect { left: item.left, right: item.right, top: item.top, bottom: item.bottom }
+    let _ = Drawing.fill(dc,r,s.background)
+    let color = if i == 9 { s.accent } else if on { Welcome.color(1) } else if (item.state & 1) != 0 { Welcome.color(0) } else { s.panel }
+    rounded_box(dc,r,color,paint_px(12,s.dpi))
+    let label = [0u16;200]
+    let _ = Welcome.read(item.control,mut label,200)
+    let icon = i < 3 || i == 7
+    if icon {
+        let symbol = if i != 7 { 0xe8b7u16 } else if on { 0xe73du16 } else { 0xe739u16 }
+        paint_text(dc,tour_rect(s.dpi,8,0,38,40),s.icon,[symbol,0],s.accent,1)
+        r.left += paint_px(52,s.dpi)
+    }
+    paint_text(dc,r,if on || i == 9 { s.heavy } else { s.face },label,
+        if i == 9 { s.surface } else if on { s.accent } else { s.ink },if icon { 0 } else { 1 })
+    if (item.state & 16) != 0 {
+        r.left += 4
+        r.top += 4
+        r.right -= 4
+        r.bottom -= 4
+        let _ = Welcome.focus(dc,r)
+    }
+}
+
+@export("lx_win_tour")
+pub fn tour_proc(h: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, Welcome, Windows, Popup, Drawing, Dialog } {
+        let ctx = Windows.get(h,-21)
+        if ctx == 0 { return Windows.defaultProc(h,msg,w,l) }
+        if msg == 20 { return 1 }
+        if msg == 16 { let _ = Popup.show(h,0); return 0 }
+        if msg == 0x318 { tour_paint(ctx,h,w); return 0 }
+        if msg == 15 {
+            let paint = [0u64;9]
+            let dc = Drawing.begin(h,mut paint)
+            if dc != 0 { tour_paint(ctx,h,dc) }
+            let _ = Drawing.end(h,paint)
+            return 0
+        }
+        if msg == 0x133 {
+            let s = PaintStyle {}
+            Drawing.style(mut s)
+            let _ = Drawing.ink(w,s.ink)
+            let _ = Drawing.background(w,s.panel)
+            return s.bar.to_i64()
+        }
+        if msg == 0x111 {
+            let code = (w >> 16) & 65535
+            let id = (w & 65535).to_i32()
+            if l == tour_handle(ctx,8) && code == 0x300 {
+                let s = PaintStyle {}
+                Drawing.style(mut s)
+                tour_results(ctx,s.dpi)
+            }
+            if code == 0 && id >= 100 && id < 110 { tour_dispatch(ctx,id-100) }
+            return 0
+        }
+        if msg == 0x2b && l != 0 { tour_item(ctx,std.ffi.Ptr.from_raw<TourItem>(l).read()); return 1 }
+        Windows.defaultProc(h,msg,w,l)
+    }
+}
+
+@export("lx_welcome")
+pub fn welcome_run(ctx: u64, owner: u64, name: u64, proc: u64) {
+    provide { std.Unsafe, Welcome, Windows, Popup, Drawing, Dialog } {
+        let s = PaintStyle {}
+        Drawing.style(mut s)
+        let d = s.dpi
+        let module = Windows.module(0)
+        let desc = WindowClass { proc, instance: module, icon: Welcome.icon(), cursor: Popup.cursor(0,32512), name }
+        let _ = Popup.register(desc)
+        let r = tour_rect(d,0,0,640,470)
+        let bounds = WinRect {}
+        let _ = Popup.bounds(owner,mut bounds)
+        let flags = 0x82c80000u32
+        let _ = Welcome.adjust(mut r,flags,0)
+        let width = r.right-r.left
+        let height = r.bottom-r.top
+        let h = Popup.create(0x02000001,name,Windows.string(609),flags,(bounds.left+bounds.right-width)/2,
+            (bounds.top+bounds.bottom-height)/2,width,height,owner,0,module,0)
+        if h == 0 { return }
+        std.ffi.MutPtr.from_raw<u64>(ctx).write(h)
+        let heading = Welcome.heading(-paint_px(23,d),0,0,0,650,0,0,0,1,0,0,5,0,[83u16,101,103,111,101,32,85,73,0])
+        std.ffi.MutPtr.from_raw<u64>(ctx+136).write(heading)
+        let edit = Windows.child(0,[69u16,68,73,84,0],0,0x40010080,paint_px(80,d),paint_px(156,d),
+            paint_px(510,d),paint_px(24,d),h,15,module,0)
+        std.ffi.MutPtr.from_raw<u64>(ctx+8).write(edit)
+        let _ = Drawing.send(edit,0x30,s.face,0)
+        let _ = Drawing.send(edit,0x1501,1,Windows.string(119))
+        let _ = Drawing.send(edit,0xc5,95,0)
+        for i in 0..10 {
+            let button = Windows.child(0,[66u16,85,84,84,79,78,0],0,0x4001000b,0,0,1,1,h,100+i,module,0)
+            std.ffi.MutPtr.from_raw<u64>(ctx+16+i*8).write(button)
+        }
+        let _ = Windows.set(h,-21,ctx)
+        Windows.theme(h)
+        let _ = Popup.enable(owner,0)
+        let _ = Popup.show(h,5)
+        tour_page(ctx)
+        Welcome.runDialog(ctx)
+        let _ = Popup.enable(owner,1)
+        let _ = Windows.destroy(h)
+        let _ = Welcome.dropObject(heading)
+        let _ = Popup.activate(owner)
+    }
+}

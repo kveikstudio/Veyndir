@@ -2,6 +2,35 @@
 
 Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
 
+## Development build after 0.18.0
+
+Blood now calls Win32 directly for window messages, keyboard focus, list selection, directory enumeration, process creation and thumbnail decoding. The application still builds as one executable. Some features use separate processes, including bgrep for text search and a short-lived instance of Veyndir for thumbnail codecs.
+
+| Area | Blood entry points | C responsibilities that remain |
+| --- | --- | --- |
+| Desktop UI | [Startup](../src/startup.blood), [main window](../src/main_window.blood), [input](../src/events.blood), [onboarding](../src/welcome.blood) | Shared handles, control state, parts of layout, menus and painting |
+| Browsing | [Navigation](../src/navigation.blood), [row allocation](../src/rows.blood), [listing](../src/listing.blood), [Quick Path](../src/quick_window.blood), [Windows index](../src/folder_index.blood) | List callbacks, sort and view state, typed COM calls |
+| File operations | [Shelf](../src/shelf_window.blood), [conflicts](../src/conflict_window.blood), [archives](../src/archive_job.blood), [undo](../src/undo.blood) | Shell operations, Recycle Bin callbacks, undo records, archive codecs |
+| Preview | [Preview window](../src/preview_window.blood), [video](../src/video_window.blood), [PDF](../src/pdf.blood), [thumbnail worker](../src/thumbnail_worker.blood) | Media Foundation, WinRT, WIC and Shell interface adapters, parts of bitmap and cache management |
+| Windows integration | [Folder association](../src/folder_option.blood), [dialog button](../src/dialog_button.blood), [sidebar drops](../src/pin_drop.blood) | COM vtables, native resource ownership, registration strings and callbacks |
+
+### Local comparison with 8b730c4
+
+Each cell shows the previous build followed by the development build. Both ran on the same Windows host with alternating order. Medians exclude pass zero. The [21-round startup run](../metrics/blood-start.csv) measures time from process launch to the first visible window and the first reply to WM_NULL. The [five-round memory run](../metrics/blood-pair.csv) samples the main process after a further 1.2 seconds. It excludes on-demand helper processes.
+
+| Files | Visible (ms) | Responsive (ms) | Private (MiB) | Working set (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 50.1 → 47.8 | 78.5 → 73.3 | 3.56 → 3.58 | 22.60 → 22.70 |
+| 2,000 | 52.3 → 48.0 | 80.5 → 76.7 | 3.72 → 3.70 | 22.76 → 22.82 |
+
+Startup varied substantially. The shorter memory run had slower median starts for the development build at both sizes. These measurements do not establish a consistent speedup.
+
+In the [five-round 20,000-file test](../metrics/blood-large.csv), time to the full list count increased from 133.35 to 147.63 ms. Private memory stayed at 5.641 MiB. The working set rose from 24.504 to 24.574 MiB. Filtering to 1,000 matches took 5.46 → 4.88 ms and clearing the filter took 9.01 → 7.82 ms. The unsigned executable grew from 798 to 873 KiB.
+
+Reproduce with scripts/compare.ps1 using -PairOnly -StartupOnly -Rounds 21, then -PairOnly -Rounds 5. Run scripts/benchmark-large.ps1 with -Rounds 5. Supply -Baseline, -Veyndir and a unique -Out path for each run.
+
+The tables below describe earlier releases. Their remaining work columns refer to the corresponding release.
+
 ## What moved in 0.18.0
 
 | Area | Blood | Remaining native work |
@@ -134,6 +163,8 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.16.0 | 3,547 | 11,167 | 24.1% |
 | 0.17.0 | 4,030 | 10,805 | 27.2% |
 | 0.18.0 | 4,605 | 10,556 | 30.4% |
+| 8b730c4 | 5,809 | 10,066 | 36.6% |
+| Development | 12,180 | 6,122 | 66.6% |
 
 Run [`./scripts/source-lines.ps1`](../scripts/source-lines.ps1) in a Git checkout to repeat the count.
 

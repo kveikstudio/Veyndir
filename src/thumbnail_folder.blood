@@ -1,0 +1,43 @@
+namespace veyndir
+
+@derive(Copy)
+@repr(C)
+struct ThumbPhotos {
+    factory: u64
+    left: u64
+    right: u64
+    lw: i32
+    rw: i32
+    lh: i32
+    rh: i32
+    count: i32
+}
+
+extern service ThumbCover {
+    fn draw(dst: u64, w: i32, h: i32, left: u64, lw: i32, lh: i32, right: u64, rw: i32, rh: i32) = "lx_thumb_slices"
+}
+
+@export("lx_thumb_folder")
+pub fn thumbnail_folder(ctx: u64, folder: [u16], mx: i32, my: i32, mut w: i32, mut h: i32) -> u64 {
+    let width = cover_dimensions(mx,my)
+    let height = width*3/4
+    if width == 0 || ctx == 0 { return 0 }
+    provide { std.Unsafe, Directory, GalleryJobs, ThumbCover, ThumbShell } {
+        cover_read(ctx,folder,width)
+        let photos = std.ffi.Ptr.from_raw<ThumbPhotos>(ctx).read()
+        if photos.count == 0 { return 0 }
+        let pixels = ThumbShell.alloc((width*height*4).to_u64())
+        if pixels != 0 {
+            if photos.count == 1 {
+                ThumbCover.draw(pixels,width,height,photos.left,photos.lw,photos.lh,photos.left,photos.lw,0)
+            } else {
+                ThumbCover.draw(pixels,width,height,photos.left,photos.lw,photos.lh,photos.right,photos.rw,photos.rh)
+            }
+            w = width
+            h = height
+        }
+        ThumbShell.free(photos.left)
+        if photos.count > 1 { ThumbShell.free(photos.right) }
+        pixels
+    }
+}

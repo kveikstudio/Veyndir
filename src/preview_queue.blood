@@ -1,0 +1,100 @@
+namespace veyndir
+
+// The native lock occupies the first eight bytes. No mutable state is
+// duplicated outside the lock. A new request evicts the waiting request
+// and invalidates results still being decoded on the worker.
+@derive(Copy)
+@repr(C)
+struct PreviewQueue {
+    waiting: u64 = 0
+    ready: u64 = 0
+    serial: u32 = 0
+    running: i32 = 0
+}
+
+extern service PreviewJobs {
+    fn init(reserved:u64,mode:u32) -> i32 = "CoInitializeEx"
+    fn leave() = "CoUninitialize"
+    fn read(data:u64) = "lx_preview_process"
+    fn drop(data:u64) = "lx_preview_free"
+    fn timer(hwnd:u64,id:u64,ms:u32,callback:u64) -> u64 = "SetTimer"
+}
+
+@export("lx_preview_worker")
+pub fn preview_worker(base:u64) -> u32 {
+    provide { std.Unsafe,JobSystem,PreviewJobs } {
+        let hr = PreviewJobs.init(0,0)
+        let ptr = std.ffi.MutPtr.from_raw<PreviewQueue>(base+8)
+        while true {
+            JobSystem.lock(base)
+            let q = ptr.read()
+            let data = q.waiting
+            let serial = q.serial
+            q.waiting = 0
+            if data == 0 { q.running = 0 }
+            ptr.write(q)
+            JobSystem.unlock(base)
+            if data == 0 { break }
+            PreviewJobs.read(data)
+            JobSystem.lock(base)
+            q = ptr.read()
+            let stale = q.serial != serial
+            if !stale { q.ready = data; ptr.write(q) }
+            JobSystem.unlock(base)
+            if stale { PreviewJobs.drop(data) }
+        }
+        if hr >= 0 { PreviewJobs.leave() }
+        0
+    }
+}
+
+@export("lx_preview_clear")
+pub fn preview_clear(base:u64,hwnd:u64,edit:u64,current:u64) {
+    provide { std.Unsafe,JobSystem,PreviewJobs,Windows } {
+        let _ = Windows.stop(hwnd,1)
+        let ptr = std.ffi.MutPtr.from_raw<PreviewQueue>(base+8)
+        JobSystem.lock(base)
+        let q = ptr.read()
+        let serial = if q.serial == 0xffffffff { 0u32 } else { q.serial+1 }
+        ptr.write(PreviewQueue {serial,running:q.running})
+        JobSystem.unlock(base)
+        PreviewJobs.drop(q.waiting)
+        PreviewJobs.drop(q.ready)
+        if edit != 0 { let _ = Windows.destroy(edit) }
+        PreviewJobs.drop(current)
+    }
+}
+
+@export("lx_preview_take")
+pub fn preview_take(base:u64) -> u64 {
+    provide { std.Unsafe,JobSystem } {
+        let ptr = std.ffi.MutPtr.from_raw<PreviewQueue>(base+8)
+        JobSystem.lock(base)
+        let q = ptr.read()
+        let result = q.ready
+        q.ready = 0
+        ptr.write(q)
+        JobSystem.unlock(base)
+        result
+    }
+}
+
+@export("lx_preview_submit")
+pub fn preview_submit(base:u64,hwnd:u64,worker:u64,data:u64) -> i32 {
+    provide { std.Unsafe,JobSystem,PreviewJobs,Drawing } {
+        let ptr = std.ffi.MutPtr.from_raw<PreviewQueue>(base+8)
+        JobSystem.lock(base)
+        let q = ptr.read()
+        q.waiting = data
+        if q.running == 0 {
+            let thread = JobSystem.create(0,0,worker,base,0,0)
+            if thread == 0 { q.ready = data; q.waiting = 0 }
+            else { q.running = 1; let _ = JobSystem.close(thread) }
+        }
+        ptr.write(q)
+        JobSystem.unlock(base)
+        let _ = PreviewJobs.timer(hwnd,1,18,0)
+        let _ = Drawing.invalidate(hwnd,0,0)
+        q.running
+    }
+}

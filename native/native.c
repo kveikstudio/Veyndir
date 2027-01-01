@@ -12,6 +12,7 @@
 #include <strsafe.h>
 #include <uxtheme.h>
 #include <wchar.h>
+#define VEYNDIR_BLOOD 1
 #include "language.h"
 #include "search/regex.h"
 
@@ -367,31 +368,15 @@ static void stopListing(void)
 extern HANDLE lx_listing_open(const WCHAR *,size_t,WIN32_FIND_DATAW *,size_t);
 extern int lx_read_page(HWND,HANDLE,WIN32_FIND_DATAW *,size_t,int,int,int);
 int lx_listing_cloud(const WIN32_FIND_DATAW *d){return cloudState(d);}
-int lx_listing_append(const WIN32_FIND_DATAW *d,int state,int cloud)
+typedef struct { Row **rows,**view; int count,capacity,pending,padding; } ListingRows;
+_Static_assert(sizeof(ListingRows)==32 && sizeof(Row)==32 && offsetof(Row,time)==8 &&
+    offsetof(Row,name)==28 && sizeof(WIN32_FIND_DATAW)==592,"Blood row storage ABI");
+void lx_rows_borrow(ListingRows *out){*out=(ListingRows){rows,view,count,cap,pending,0};}
+void lx_rows_commit(const ListingRows *s)
 {
-    if(count==cap){
-        if(cap>INT_MAX/2) return 0;
-        int n=cap?cap*2:128;
-        Row **p=realloc(rows,n*sizeof *p);
-        if(!p) return 0;
-        rows=p;
-        Row **v=realloc(view,n*sizeof *v);
-        if(!v) return 0;
-        view=v;
-        cap=n;
-    }
-    Row *r=calloc(1,sizeof *r+wcslen(d->cFileName)*2);
-    if(!r) return 0;
-    wcscpy(r->name,d->cFileName);
-    r->time=d->ftLastWriteTime;
-    r->attr=d->dwFileAttributes;
-    r->cloud=cloud;
-    r->state=state;
-    if(state==1){r->rowId=count;pending++;}
-    if(!state) r->bytes=bytes(d);
-    rows[count++]=r;
-    return 1;
+    rows=s->rows;view=s->view;count=s->count;cap=s->capacity;pending=s->pending;
 }
+extern void lx_rows_free(Row **,Row **,int);
 static void readPage(int limit)
 {
     if(listing==INVALID_HANDLE_VALUE) return;
@@ -432,41 +417,22 @@ static void moreRows(void)
     if(!keep && *deferredName) selectName(deferredName,deferredEdit);
     schedule();
 }
-int lx_load(const WCHAR *path, int options)
+void lx_nav_failed(void){issue(UI(239));SetWindowTextW(addr,cwd);}
+HWND lx_nav_reset(void)
 {
-    WIN32_FIND_DATAW d;
-    HANDLE h=lx_listing_open(path,wcslen(path),&d,sizeof d/sizeof(WCHAR));
-    if (!h)
-    {
-        issue(UI(239));
-        SetWindowTextW(addr, cwd);
-        return 0;
-    }
-    int same = !lstrcmpiW(cwd, path);
-    WCHAR highlight[260] = L"";
-    if (!same && *cwd && PathIsPrefixW(path, cwd) && wcslen(cwd) < MAX_PATH)
-    {
-        WCHAR parent[MAX_PATH];
-        cp(parent, cwd);
-        PathRemoveFileSpecW(parent);
-        if (!lstrcmpiW(path, parent))
-            cp(highlight, PathFindFileNameW(cwd));
-    }
     previewClose();
     galleryReset();
     stopListing();
     resetJobs();
     nextRow = pending = 0;
     quiet = 1;
-    if (change && change != INVALID_HANDLE_VALUE)
-        FindCloseChangeNotification(change);
-    change = NULL;
-    ListView_SetItemCount(list, 0);
+    return win;
+}
+void lx_nav_install(const WCHAR *path,int options)
+{
+    change=NULL;
     visible = 0;
-    for (int i = 0; i < count; i++)
-        free(rows[i]);
-    free(rows);
-    free(view);
+    lx_rows_free(rows,view,count);
     rows = view = NULL;
     count = cap = 0;
     tagsReset();
@@ -475,25 +441,26 @@ int lx_load(const WCHAR *path, int options)
     flags = options & 3;
     SetWindowTextW(addr, path);
     pathSync();
-    if (!same || searchMode)
-        SetWindowTextW(filter, L"");
     searchMode = 0;
     InvalidateRect(buttons[12], NULL, TRUE);
-    SendMessageW(filter, EM_SETREADONLY, FALSE, 0);
     WCHAR title[600];
     fmt(title, L"%s  —  Veyndir%s", PathFindFileNameW(path),vDialog?UI(241):vDesktop?UI(242):L"");
     SetWindowTextW(win, title);
-    int local = path[1] == ':' && GetDriveTypeW((WCHAR[]){path[0], ':', '\\', 0}) == DRIVE_FIXED;
+}
+void lx_nav_page(HANDLE h,const WIN32_FIND_DATAW *data,int local,int force)
+{
     listing=h;
-    if(h!=INVALID_HANDLE_VALUE) entry=d;
+    if(h!=INVALID_HANDLE_VALUE) entry=*data;
     listingLocal=local;
-    listingForce=options&4;
+    listingForce=force;
     listingError=0;
     readPage(4096);
-    int deferSizes = loading || (generation == 1 && pending && SetTimer(win, 5, 16, NULL));
-    if (!deferSizes) reuseSizes(options & 4);
-    if (local)
-        change = FindFirstChangeNotificationW(path, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+}
+void lx_nav_reuse(int force){reuseSizes(force);}
+void lx_nav_schedule(void){schedule();}
+void lx_nav_sidebar(const WCHAR *path,HANDLE watch)
+{
+    change=watch;
     for (int i = 0; i < placeCount; i++)
         if (!lstrcmpiW(path, places[i]))
         {
@@ -502,9 +469,9 @@ int lx_load(const WCHAR *path, int options)
         }
         else
             SendMessageW(side, LB_SETCURSEL, -1, 0);
-    rebuild();
-    SetFocus(list);
-    if (!deferSizes) schedule();
+}
+int lx_nav_select(const WCHAR *highlight)
+{
     InvalidateRect(buttons[8], NULL, TRUE);
     InvalidateRect(buttons[9], NULL, TRUE);
     if(loading) {
@@ -519,18 +486,9 @@ int lx_load(const WCHAR *path, int options)
     }
     else if (*highlight)
         selectName(highlight, 0);
-    if (!same || !dropReady)
-    {
-        if (dropReady)
-        {
-            RevokeDragDrop(list);
-            dropReady = 0;
-        }
-        SetTimer(win, 3, 200, NULL);
-    }
-    return 1;
+    return dropReady;
 }
-
+void lx_nav_unregistered(void){dropReady=0;}
 static void shell(const char *verb)
 {
     IShellFolder *folder = NULL;
@@ -738,7 +696,6 @@ static void searchTree(void)
         SendMessageW(win,DONE,0,(LPARAM)j);
     }
 }
-extern int lx_toolbar(unsigned button,int searching);
 static void toolsAction(int code);
 int lx_folder_name(int k,WCHAR *path)
 {
@@ -978,231 +935,87 @@ static void renameItem(NMLVDISPINFOW *info)
     else issue(UI(269));
 }
 
-static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
+typedef struct {
+    HWND list,tabs,address,filter,side,status,pick,bar;
+    HANDLE watch;
+    Row **rows;
+    int visible,desktop,search,quiet,theme,bench,busy,dirty,pending,loading,first,resort;
+} MainState;
+_Static_assert(sizeof(MainState)==128 && offsetof(MINMAXINFO,ptMinTrackSize)==24 &&
+    offsetof(NMLVFINDITEMW,iStart)==24 && offsetof(NMLVFINDITEMW,lvfi)==32 &&
+    offsetof(LVFINDINFOW,psz)==8 && offsetof(NMLISTVIEW,iSubItem)==28 &&
+    TCN_SELCHANGE==0xfffffdd9 && LVN_ODFINDITEMW==0xffffff4d && LVN_ODSTATECHANGED==0xffffff8d &&
+    LVN_BEGINLABELEDITW==0xffffff51 && LVN_ENDLABELEDITW==0xffffff50 &&
+    LVN_COLUMNCLICK==0xffffff94 && LVN_BEGINDRAG==0xffffff93,"Blood main window ABI");
+extern LRESULT CALLBACK lx_win_main(HWND,UINT,WPARAM,LPARAM);
+void lx_main_state(MainState *s)
 {
-    switch (m)
-    {
-    case WM_GETMINMAXINFO:
-        ((MINMAXINFO *)l)->ptMinTrackSize = (POINT){px(990), px(350)};
-        return 0;
-    case WM_APP + 86:
-        return qReceive((QPeek *)l);
-    case WM_APP + 42:
-        return galleryReady((void *)l);
-    case WM_APP + 73:
-        finishArchive((void *)l);
-        return 0;
-    case WM_HOTKEY:
-        if(vDesktop && w==9){
-            if(GetForegroundWindow()==win) ShowWindow(win,SW_MINIMIZE);
-            else {ShowWindow(win,SW_RESTORE);SetForegroundWindow(win);}
-        }
-        return 0;
-    case WM_DWMCOLORIZATIONCOLORCHANGED:
-    case WM_DISPLAYCHANGE:
-    case WM_SETTINGCHANGE:
-        if((!appearance || themeAccent==1) && list && win) themeRefresh();
-        if(vDesktop && win) vDesktopBounds();
-        break;
-    case WM_CLOSE:
-        if (archiveRunning())
-        {
-            issue(UI(270));
-            return 0;
-        }
-        if(vDesktop)UnregisterHotKey(win,9);
-        qClose();
-        RevokeDragDrop(side);
-        previewClose();
-        PostQuitMessage(0);
-        return 0;
-    case WM_SIZE:
-        if (status && w != SIZE_MINIMIZED)
-            layout();
-        return 0;
-    case WM_ERASEBKGND:
-        paintBase(h, (HDC)w);
-        return 1;
-    case WM_CTLCOLOREDIT:
-        SetTextColor((HDC)w, ink);
-        SetBkColor((HDC)w, panelColor);
-        return (LRESULT)pale;
-    case WM_CTLCOLORLISTBOX:
-        return (LRESULT)pale;
-    case WM_CTLCOLORSTATIC:
-        SetTextColor((HDC)w, muted);
-        SetBkMode((HDC)w, TRANSPARENT);
-        return (LRESULT)white;
-    case WM_DRAWITEM:
-        draw((DRAWITEMSTRUCT *)l);
-        return TRUE;
-    case WM_COMMAND:
-        if(vPick && (HWND)l==vPick && HIWORD(w)==BN_CLICKED){vTransfer();return 0;}
-        if (LOWORD(w) >= 100 && LOWORD(w) < 118 && HIWORD(w) == BN_CLICKED)
-            post(lx_toolbar(LOWORD(w) - 100, searchMode));
-        if (LOWORD(w) == 120)
-        {
-            pathClick();
-            return 0;
-        }
-        if ((HWND)l == addr && HIWORD(w) == EN_SETFOCUS)
-            ShowWindow(pathBar, SW_HIDE);
-        if ((HWND)l == addr && HIWORD(w) == EN_KILLFOCUS)
-            pathSync();
-        if ((HWND)l == filter && HIWORD(w) == EN_CHANGE && !quiet)
-            rebuild();
-        if ((HWND)l == side && HIWORD(w) == LBN_SELCHANGE)
-            post(7);
-        return 0;
-    case WM_NOTIFY: {
-        NMHDR *nm = (NMHDR *)l;
-        if (nm->hwndFrom == tabs && nm->code == TCN_SELCHANGE)
-            post(1000 + TabCtrl_GetCurSel(tabs));
-        if (nm->hwndFrom != list)
-            break;
-        switch (nm->code)
-        {
-        case NM_CUSTOMDRAW:
-            return gallery ? galleryNotify(nm) : detailNotify(nm);
-        case LVN_GETDISPINFOW:
-            cell((void *)l);
-            return 0;
-        case LVN_BEGINDRAG:
-            post(45);
-            return 0;
-        case LVN_ODFINDITEMW: {
-            NMLVFINDITEMW *q = (void *)l;
-            if ((q->lvfi.flags & LVFI_STRING) && q->lvfi.psz)
-                for (int k = 0; k < visible; k++)
-                {
-                    int idx = (max(q->iStart, 0) + k) % visible;
-                    if (StrStrIW(view[idx]->name, q->lvfi.psz) == view[idx]->name)
-                        return idx;
-                }
-            return -1;
-        }
-        case LVN_BEGINLABELEDITW:
-            return searchMode != 0;
-        case LVN_ENDLABELEDITW:
-            if (!searchMode)
-                renameItem((void *)l);
-            return FALSE;
-        case LVN_COLUMNCLICK:
-            post(40 + ((NMLISTVIEW *)l)->iSubItem);
-            return 0;
-        case NM_DBLCLK:
-            if (((NMITEMACTIVATE *)l)->iItem >= 0)
-                post(5);
-            return 0;
-        case NM_RCLICK:
-            if (((NMITEMACTIVATE *)l)->iItem >= 0)
-                post(31);
-            else
-                post(57);
-            return 0;
-        case LVN_ITEMCHANGED:
-        case LVN_ODSTATECHANGED:
-            if (!quiet)
-                SetTimer(h, 2, 50, NULL);
-            break;
-        }
-        break;
-    }
-    case DONE: {
-        Job *j = (Job *)l;
-        if (j->hits && j->generation == generation)
-        {
-            ListView_SetItemCount(list, 0);
-            for (int i = 0; i < count; i++)
-                free(rows[i]);
-            free(rows);
-            free(view);
-            rows = j->hits;
-            j->hits = NULL;
-            count = j->found;
-            view = calloc(count + 1, sizeof *view);
-            if (!view)
-                ExitProcess(8);
-            active=0;
-            partialSearch = j->partial || count == 4096;
-            searchMode = 2;
-            rebuild();
-        }
-        else if (!lx_stale(j))
-        {
-            Row *r = rows[j->id];
-            r->bytes = j->total;
-            if (r->bytes > largest)
-                largest = r->bytes;
-            r->state = j->partial ? 2 : 0;
-            rememberSize(r);
-            active--;
-            pending--;
-            dirty = 1;
-            schedule();
-        }
-        discard(j);
-        return 0;
-    }
-    case WM_TIMER:
-        if(w==88){KillTimer(win,88);welcome();return 0;}
-        if(w==7) {KillTimer(win,7);loadPlaces();return 0;}
-        if(w==6) {moreRows();return 0;}
-        if (w == 5) {
-            KillTimer(h, 5);
-            if (generation == 1 && pending && !loading) {
-                reuseSizes(0);
-                schedule();
-            }
-            return 0;
-        }
-        if (w == 3)
-        {
-            KillTimer(h, 3);
-            registerFolder();
-            return 0;
-        }
-        if (bench && w == 4)
-        {
-            diagnostics();
-            return 0;
-        }
-        if (busy || searchMode || previewWindow)
-            return 0;
-        if (w == 2)
-        {
-            KillTimer(h, 2);
-            summary();
-            return 0;
-        }
-        if (dirty && !ListView_GetEditControl(list))
-        {
-            dirty = 0;
-            if (!pending && (column == 1 || threshold) && selected() < 0)
-                rebuild();
-            else
-            {
-                InvalidateRect(list, NULL, FALSE);
-                summary();
-            }
-        }
-        if (change && change != INVALID_HANDLE_VALUE && GetFocus() != addr && GetFocus() != filter &&
-            !ListView_GetEditControl(list) && WaitForSingleObject(change, 0) == WAIT_OBJECT_0)
-        {
-            FindNextChangeNotification(change);
-            post(4);
-        }
-        else if (w == 1 && !loading && !pending && !ListView_GetEditControl(list)) refreshChangedSizes();
-        return 0;
-    }
-    return DefWindowProcW(h, m, w, l);
+    *s=(MainState){list,tabs,addr,filter,side,status,vPick,pathBar,change,view,
+        visible,vDesktop,searchMode,quiet,!appearance||themeAccent==1,bench,busy||previewWindow,
+        dirty,pending,loading,generation==1,column==1||threshold};
 }
-static HWND child(Bounds b, const WCHAR *cls, DWORD style, int id, const WCHAR *label)
+void lx_main_refresh(void){themeRefresh();}
+void lx_main_bounds(void){if(win)vDesktopBounds();}
+void lx_main_resize(void){layout();}
+int lx_main_quit(void)
 {
-    HWND c = CreateWindowExW(0, cls, label, WS_CHILD | (id==12 ? 0 : WS_VISIBLE) | style, b.x,b.y,b.w,b.h, win, (HMENU)(INT_PTR)id,
-                             GetModuleHandleW(NULL), NULL);
-    SendMessageW(c, WM_SETFONT, (WPARAM)font, FALSE);
-    return c;
+    if(archiveRunning()){issue(UI(270));return 0;}
+    qClose();
+    previewClose();
+    return 1;
+}
+void lx_main_base(HWND h,HDC dc){paintBase(h,dc);}
+void lx_main_draw(DRAWITEMSTRUCT *d){draw(d);}
+void lx_main_transfer(void){vTransfer();}
+void lx_main_path(void){pathClick();}
+void lx_main_sync(void){pathSync();}
+void lx_main_rebuild(void){rebuild();}
+LRESULT lx_main_custom(NMHDR *n){return gallery?galleryNotify(n):detailNotify(n);}
+void lx_main_cell(NMLVDISPINFOW *data){cell(data);}
+void lx_main_rename(NMLVDISPINFOW *data){renameItem(data);}
+LRESULT lx_main_peek(QPeek *data){return qReceive(data);}
+LRESULT lx_main_tile(void *data){return galleryReady(data);}
+void lx_main_archive(void *data){finishArchive(data);}
+void lx_main_welcome(void){welcome();}
+void lx_main_places(void){loadPlaces();}
+void lx_main_more(void){moreRows();}
+void lx_main_sizes(void){reuseSizes(0);schedule();}
+void lx_main_register(void){registerFolder();}
+void lx_main_diagnostics(void){diagnostics();}
+void lx_main_summary(void){summary();}
+void lx_main_clean(void){dirty=0;}
+void lx_main_changed(void){refreshChangedSizes();}
+void lx_main_ready(Job *j)
+{
+    if (j->hits && j->generation == generation)
+    {
+        ListView_SetItemCount(list, 0);
+        lx_rows_free(rows,view,count);
+        rows = j->hits;
+        j->hits = NULL;
+        count = j->found;
+        view = calloc(count + 1, sizeof *view);
+        if (!view)
+            ExitProcess(8);
+        active=0;
+        partialSearch = j->partial || count == 4096;
+        searchMode = 2;
+        rebuild();
+    }
+    else if (!lx_stale(j))
+    {
+        Row *r = rows[j->id];
+        r->bytes = j->total;
+        if (r->bytes > largest)
+            largest = r->bytes;
+        r->state = j->partial ? 2 : 0;
+        rememberSize(r);
+        active--;
+        pending--;
+        dirty = 1;
+        schedule();
+    }
+    discard(j);
 }
 static void place(const WCHAR *name, const WCHAR *path)
 {
@@ -1284,49 +1097,38 @@ static void loadPlaces(void)
     SendMessageW(side,WM_SETREDRAW,TRUE,0);
     InvalidateRect(side,NULL,TRUE);
 }
+_Static_assert((ICC_LISTVIEW_CLASSES|ICC_TAB_CLASSES|ICC_STANDARD_CLASSES)==0x4009 &&
+    (TCS_SINGLELINE|TCS_FIXEDWIDTH|TCS_FOCUSNEVER)==0x8400 &&
+    (LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|LBS_NOINTEGRALHEIGHT|WS_VSCROLL)==0x200151 &&
+    (LVS_REPORT|LVS_OWNERDATA|LVS_SHOWSELALWAYS|LVS_EDITLABELS)==0x1209 &&
+    (LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_HEADERDRAGDROP)==0x10030 &&
+    LB_SETITEMHEIGHT==0x1a0 && EM_SETMARGINS==0xd3,"Blood startup ABI");
+extern int lx_main_initialize(void);
+extern HWND lx_main_create(WNDPROC,const WCHAR *,const WCHAR *,HICON,int,int);
+extern int lx_main_children(HWND,HFONT,int,int,const WCHAR *const *,size_t,const WCHAR *const *,size_t,HWND *,size_t);
 int lx_start(void)
 {
     thumbChild();
     languageInit();
     if(vMode())return 2;
     exposeCloudMetadata();
-    SetProcessDPIAware();
-    dpi = GetDpiForSystem();
-    INITCOMMONCONTROLSEX init = {sizeof init, ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_STANDARD_CLASSES};
-    InitCommonControlsEx(&init);
-    OleInitialize(NULL);
-    font = CreateFontW(-px(14), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    bold = CreateFontW(-px(14), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    dpi=lx_main_initialize();
     initDesign();
     themeInit();
     thumbSettingsInit();
-    WNDCLASSW cls = {.lpfnWndProc = proc,
-                     .hInstance = GetModuleHandleW(NULL),
-                     .hCursor = LoadCursorW(NULL, IDC_ARROW),
-                     .lpszClassName = vDesktop ? vDeskClass : L"VeyndirFiles",
-                     .hIcon = vIcon()};
-    RegisterClassW(&cls);
-    win = CreateWindowW(cls.lpszClassName, L"Veyndir", (vDesktop ? WS_POPUP : WS_OVERLAPPEDWINDOW) | WS_CLIPCHILDREN, CW_USEDEFAULT,
-                        CW_USEDEFAULT, min(px(1220), GetSystemMetrics(SM_CXSCREEN)),
-                        min(px(790), GetSystemMetrics(SM_CYSCREEN) - px(60)), NULL, NULL, cls.hInstance, NULL);
-    if (!win)
+    win=lx_main_create(lx_win_main,vDesktop?vDeskClass:L"VeyndirFiles",L"Veyndir",vIcon(),vDesktop,dpi);
+    if(!win)return 0;
+    const WCHAR *classes[]={WC_TABCONTROLW,L"LISTBOX",L"BUTTON",L"EDIT",WC_LISTVIEWW,L"STATIC"};
+    const WCHAR *titles[18];
+    for(int i=0;i<18;i++)titles[i]=labels(i);
+    HWND handles[26]={0};
+    if(!lx_main_children(win,font,dpi,!!vDialog,classes,ARRAYSIZE(classes),titles,18,handles,26)){
+        DestroyWindow(win);
         return 0;
-    FrameLayout frame;
-    measureFrame(&frame);
-    tabs = child(frame.tabs, WC_TABCONTROLW, TCS_SINGLELINE | TCS_FIXEDWIDTH | TCS_FOCUSNEVER, 10, L"");
-    side = child(frame.side, L"LISTBOX", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, 11,
-                 L"");
-    SendMessageW(side, LB_SETITEMHEIGHT, 0, px(36));
-    for (int i = 0; i < 18; i++)
-        buttons[i] = child(frame.buttons[i], L"BUTTON", BS_OWNERDRAW, 100 + i, labels(i));
-    addr = child(frame.addr, L"EDIT", ES_AUTOHSCROLL | 0, 12, L"");
-    filter = child(frame.filter, L"EDIT", ES_AUTOHSCROLL | 0, 13, L"");
-    SendMessageW(addr, EM_SETMARGINS, EC_LEFTMARGIN, px(7));
-    SendMessageW(filter, EM_SETMARGINS, EC_LEFTMARGIN, px(7));
-    SendMessageW(filter, EM_SETLIMITTEXT, ARRAYSIZE(query)-1, 0);
-    SendMessageW(filter, EM_SETCUEBANNER, TRUE, (LPARAM)UI(286));
-    list = child(frame.list, WC_LISTVIEWW, LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_EDITLABELS, 14, L"");
-    ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP);
+    }
+    tabs=handles[0];side=handles[1];addr=handles[2];pathBar=handles[3];
+    filter=handles[4];list=handles[5];status=handles[6];vPick=handles[7];
+    memcpy(buttons,handles+8,sizeof buttons);
     if(night || appearance>2) {
         // Buttons and tabs are painted by Veyndir. Theme only native controls.
         DwmSetWindowAttribute(win,20,&night,sizeof night);
@@ -1337,19 +1139,8 @@ int lx_start(void)
     }
     else SetWindowTheme(list,L"Explorer",NULL);
     addListIcons(list);
-    WCHAR *names[] = {UI(205), UI(289), UI(206), UI(290), UI(291)};
-    int widths[] = {355, 118, 100, 158, 124};
-    for (int i = 0; i < 5; i++)
-    {
-        LVCOLUMNW c = {.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT,
-                       .fmt = i == 1 ? LVCFMT_RIGHT : LVCFMT_LEFT,
-                       .cx = i ? px(widths[i]) : max(px(194),frame.width-px(198)-px(550)),
-                       .pszText = names[i]};
-        ListView_InsertColumn(list, i, &c);
-    }
-    status = child(frame.status, L"STATIC", SS_LEFT, 15, L"");
-    if(vDialog)vPick = child(frame.vPick, L"BUTTON",BS_DEFPUSHBUTTON,231,UI(292));
-    setupDesign(frame.pathBar);
+    lx_frame_bind(tabs,lx_win_tabs,lx_win_hover,dpi,buttons,ARRAYSIZE(buttons));
+    pathSync();
     if(vDesktop){
         vDesktopBounds();
         ShowWindow(win,SW_SHOWNOACTIVATE);
@@ -1382,64 +1173,14 @@ int lx_event_filter(MSG *m)
     if (previewWindow && previewKey(m)) return 1;
     return !previewWindow && !qp && dualKey(m);
 }
-int lx_event_middle(MSG *m, int *index)
-{
-    if (m->hwnd == tabs)
-    {
-        TCHITTESTINFO hit = {.pt = m->pt};
-        ScreenToClient(tabs, &hit.pt);
-        *index = TabCtrl_HitTest(tabs, &hit);
-        return 1;
-    }
-    if (m->hwnd != list) return 0;
-    LVHITTESTINFO hit = {.pt = m->pt};
-    ScreenToClient(list, &hit.pt);
-    int idx = ListView_HitTest(list, &hit);
-    *index = idx >= 0 && idx < visible && (view[idx]->attr & DIR) ? idx : -1;
-    return 2;
-}
-void lx_event_select(int idx)
-{
-    ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
-    ListView_SetItemState(list, idx, LVIS_SELECTED, LVIS_SELECTED);
-}
 void lx_event_close(void) { post(21); }
 int lx_event_zoom(HWND window)
 {
     return gallery && (thumbFlags & 32) && (window == list || window == win) ? galZoom : 0;
 }
 void lx_event_scale(int zoom) { galleryZoom(zoom); }
-int lx_event_focus(HWND window, int key, int *searching, int *busy)
-{
-    if (key == VK_F6 && GetFocus() == list) ShowWindow(pathBar, SW_HIDE);
-    if (ListView_GetEditControl(list)) return -1;
-    *searching = searchMode;
-    *busy = loading;
-    return window == addr ? 1 : window == filter ? 2 : 0;
-}
-void lx_event_control(int action, HWND window)
-{
-    switch(action)
-    {
-    case -1: break;
-    case -2: focusEdit(addr); break;
-    case -3: focusEdit(filter); break;
-    case -4: SetFocus(list); break;
-    case -5:
-        SetWindowTextW(filter, L"");
-        SetWindowTextW(addr, cwd);
-        SetFocus(list);
-        break;
-    case -6:
-        SetFocus(list);
-        if (visible)
-            ListView_SetItemState(list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
-        break;
-    case -7: focusEdit(window); break;
-    case -8: ListView_SetItemState(list,-1,LVIS_SELECTED,LVIS_SELECTED); break;
-    case -9: SetWindowTextW(status,UI(295)); break;
-    }
-}
+void lx_event_reset_text(void){SetWindowTextW(filter,L"");SetWindowTextW(addr,cwd);}
+void lx_event_wait_status(void){SetWindowTextW(status,UI(295));}
 void lx_event_stop(void)
 {
     stopListing();

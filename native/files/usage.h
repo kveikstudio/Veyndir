@@ -35,160 +35,38 @@ static void usageRank(UsagePanel *p)
     p->n=lx_usage_rank(p->items,ARRAYSIZE(p->items),count,prev,&p->current,
                        &p->incomplete,&p->nboxes,&p->total);
 }
-static void usageLabel(HDC dc,RECT r,const WCHAR *s,HFONT face,COLORREF color,UINT align)
-{
-    SelectObject(dc,face);
-    SetTextColor(dc,color);
-    DrawTextW(dc,s,-1,&r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX|align);
-}
-static void usagePaint(HWND h, HDC dc, UsagePanel *p)
-{
-    static const COLORREF shades[]={
-        RGB(0,104,97),RGB(24,92,139),RGB(95,75,142),RGB(146,75,51),RGB(50,102,75),
-        RGB(36,116,132),RGB(79,94,152),RGB(129,72,111),RGB(139,96,39),RGB(72,106,108),RGB(96,105,116)};
-    COLORREF paper=surface;
-    RECT rc;
-    GetClientRect(h,&rc);
-    int w=rc.right,y=rc.bottom,g=px(20),split=w*54/100,top=px(92),bottom=y-px(81);
-    HBRUSH brush=GetStockObject(DC_BRUSH);
-    int saved=SaveDC(dc);
-    SetBkMode(dc,TRANSPARENT);
-    SetDCBrushColor(dc,paper);
-    FillRect(dc,&rc,brush);
-    WCHAR size[64],text[512];
-    pretty(p->total,size);
-    fmt(text,UI(0), (p->left||p->loadingNow||p->incomplete)?L"≥ ":L"",size,p->seen);
-    usageLabel(dc,(RECT){g,px(12),split,px(45)},text,bold,ink,DT_LEFT);
-    usageLabel(dc,(RECT){split,px(12),w-g,px(45)},UI(3),font,muted,DT_RIGHT);
-    usageLabel(dc,(RECT){g,px(45),w-g,top-px(12)},cwd,font,muted,DT_PATH_ELLIPSIS);
-    RECT map={g,top,split-px(12),bottom};
-    lx_usage_tiles(p->items,p->nboxes,p->total,map.left,map.top,map.right,map.bottom);
-    if(!p->n)
-        usageLabel(dc,map,p->loadingNow||p->left ? UI(4) : UI(5),font,muted,DT_CENTER);
-    for(int i=0;i<p->nboxes;i++)
-    {
-        UsageBox *item=&p->items[i];
-        RECT t=item->tile;
-        const WCHAR *name=item->id<0 ? UI(6) : rows[item->id]->name;
-        COLORREF color=item->id<0 ? shades[USAGE_TOP]:shades[i];
-        pretty(item->value,size);
-        unsigned per=(unsigned)((double)item->value*1000/(double)p->total+0.5);
-        fmt(text,L"%s%s  ·  %u,%u %%",item->partial?L"≥ ":L"",size,per/10,per%10);
-        InflateRect(&t,-px(1),-px(1));
-        if(!IsRectEmpty(&t))
-        {
-            SetDCBrushColor(dc,color);
-            FillRect(dc,&t,brush);
-            if(i==p->current)
-            {
-                InflateRect(&t,-px(3),-px(3));
-                SetDCBrushColor(dc,paper);
-                FrameRect(dc,&t,brush);
-            }
-            InflateRect(&t,-px(8),-px(6));
-            if(t.right-t.left>px(44) && t.bottom-t.top>=px(18))
-            {
-                SIZE measure={0};
-                SelectObject(dc,bold);
-                GetTextExtentPoint32W(dc,name,(int)wcslen(name),&measure);
-                if(measure.cx<=t.right-t.left || t.right-t.left>=px(90))
-                    usageLabel(dc,(RECT){t.left,t.top,t.right,t.top+px(20)},name,bold,RGB(255,255,255),DT_LEFT);
-                if(t.bottom-t.top>=px(43))
-                {
-                    SelectObject(dc,font);
-                    GetTextExtentPoint32W(dc,text,(int)wcslen(text),&measure);
-                    const WCHAR *detail=text;
-                    if(measure.cx>t.right-t.left) {
-                        detail=size;
-                        GetTextExtentPoint32W(dc,size,(int)wcslen(size),&measure);
-                    }
-                    if(measure.cx<=t.right-t.left)
-                        usageLabel(dc,(RECT){t.left,t.top+px(22),t.right,t.top+px(43)},detail,font,RGB(255,255,255),DT_LEFT);
-                }
-            }
-        }
-        int step=(bottom-top)/(USAGE_TOP+1);
-        RECT line={split,top+step*i,w-g,top+step*(i+1)};
-        item->line=line;
-        if(i==p->current)
-        {
-            SetDCBrushColor(dc,highlight);
-            FillRect(dc,&line,brush);
-        }
-        int mid=(line.top+line.bottom)/2;
-        SetDCBrushColor(dc,color);
-        FillRect(dc,&(RECT){split+px(8),mid-px(5),split+px(18),mid+px(5)},brush);
-        usageLabel(dc,(RECT){split+px(25),line.top,w-g-px(162),line.bottom},name,i==p->current?bold:font,ink,DT_LEFT);
-        usageLabel(dc,(RECT){w-g-px(162),line.top,w-g-px(6),line.bottom},text,font,muted,DT_RIGHT);
-    }
-    fmt(text,UI(8),
-        p->loadingNow?UI(9):L"",p->left,p->incomplete,
-        (flags&1)?L"":UI(10));
-    usageLabel(dc,(RECT){g,bottom+px(7),w-g,y-px(41)},text,font,muted,DT_LEFT);
-    usageLabel(dc,(RECT){g,y-px(41),w-g,y-px(10)},
-        UI(11),font,ink,DT_LEFT);
-    RestoreDC(dc,saved);
-}
-static LRESULT CALLBACK usageProc(HWND h, UINT m, WPARAM w, LPARAM l)
-{
-    UsagePanel *p=(UsagePanel *)GetWindowLongPtrW(h,GWLP_USERDATA);
-    if(m==WM_NCCREATE)
-    {
-        p=((CREATESTRUCTW *)l)->lpCreateParams;
-        SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)p);
-    }
-    if(!p) return DefWindowProcW(h,m,w,l);
-    if(p->serial!=generation && m!=WM_NCDESTROY && m!=WM_DESTROY && m!=WM_CLOSE)
-    {
-        PostMessageW(h,WM_CLOSE,0,0);
-        return DefWindowProcW(h,m,w,l);
-    }
-    switch(m)
-    {
-    case WM_TIMER:
-        if(p->seen!=count || p->left!=pending || p->loadingNow!=loading)
-        {
-            usageRank(p);
-            RedrawWindow(h,NULL,NULL,RDW_INVALIDATE|RDW_UPDATENOW);
-        }
-        return 0;
-    case WM_ERASEBKGND: return 1;
-    case WM_PRINTCLIENT: usagePaint(h,(HDC)w,p); return 0;
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc=BeginPaint(h,&ps);
-        usagePaint(h,dc,p);
-        EndPaint(h,&ps);
-        return 0;
-    }
-    case WM_LBUTTONDOWN:
-    case WM_LBUTTONDBLCLK: {
-        POINT q={(short)LOWORD(l),(short)HIWORD(l)};
-        for(int i=0;i<p->n;i++)
-            if(PtInRect(&p->items[i].tile,q) || PtInRect(&p->items[i].line,q))
-            {
-                if(m==WM_LBUTTONDBLCLK && p->current==i) { p->action=1; DestroyWindow(h); }
-                else { p->current=i; InvalidateRect(h,NULL,FALSE); }
-                break;
-            }
-        return 0;
-    }
-    case WM_KEYDOWN:
-        if(w==VK_ESCAPE || w==VK_BACK || (w==VK_RETURN && p->n))
-        {
-            p->action=w==VK_BACK?2:w==VK_RETURN?1:0;
-            DestroyWindow(h);
-        }
-        else if(p->n && (w==VK_DOWN || w==VK_UP))
-        {
-            p->current=(p->current+p->n+(w==VK_DOWN?1:-1))%p->n;
-            InvalidateRect(h,NULL,FALSE);
-        }
-        return 0;
-    }
-    return DefWindowProcW(h,m,w,l);
-}
+_Static_assert(offsetof(UsagePanel,serial)==528 && offsetof(UsagePanel,total)==568 &&
+               sizeof(UsagePanel)==576, "Blood UsageState layout");
+extern LRESULT CALLBACK lx_win_usage(HWND,UINT,WPARAM,LPARAM);
+extern void lx_usage_modal(HWND,HWND,HWND);
+#define usageProc lx_win_usage
 
+int lx_usage_refresh(UsagePanel *p,int timer)
+{
+    if(p->serial!=generation) return -1;
+    if(!timer || (p->seen==count && p->left==pending && p->loadingNow==loading)) return 0;
+    usageRank(p);
+    return 1;
+}
+COLORREF lx_usage_highlight(void) { return highlight; }
+
+// Text formatting uses the active native locale and the shared size formatter.
+const WCHAR *lx_usage_caption(UsagePanel *p,int index,unsigned per,WCHAR *size,WCHAR *text)
+{
+    if(index==-1) {
+        pretty(p->total,size);
+        StringCchPrintfW(text,512,UI(0),(p->left||p->loadingNow||p->incomplete)?L"≥ ":L"",size,p->seen);
+        return cwd;
+    }
+    if(index==-2) {
+        StringCchPrintfW(text,512,UI(8),p->loadingNow?UI(9):L"",p->left,p->incomplete,(flags&1)?L"":UI(10));
+        return NULL;
+    }
+    const UsageBox *item=&p->items[index];
+    pretty(item->value,size);
+    StringCchPrintfW(text,512,L"%s%s  ·  %u,%u %%",item->partial?L"≥ ":L"",size,per/10,per%10);
+    return item->id<0 ? UI(6) : rows[item->id]->name;
+}
 static void usageOpen(void)
 {
     if(busy) return;
@@ -205,18 +83,9 @@ static void usageOpen(void)
     if(!h) return;
     usageWindow=h;
     busy=1;
-    EnableWindow(win,FALSE);
-    SetTimer(h,1,300,NULL);
-    themeWindow(h);
-    if(IsWindowVisible(win)) ShowWindow(h,SW_SHOW);
-    SetFocus(h);
-    lx_dialog(D_RAW,h,NULL,NULL);
-    if(IsWindow(h)) DestroyWindow(h);
+    lx_usage_modal(win,h,list);
     usageWindow=NULL;
     busy=0;
-    EnableWindow(win,TRUE);
-    SetActiveWindow(win);
-    SetFocus(list);
     if(!panel.action || panel.serial!=generation) return;
     if(panel.action==2)
     {

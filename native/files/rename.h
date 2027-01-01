@@ -9,7 +9,6 @@ typedef struct {
 typedef struct {
     RnItem *items, **order;
     int n, changed, errors, close;
-    HWND pattern, find, replace, grid, summary, apply;
     WCHAR folder[N];
 } RnPlan;
 
@@ -82,96 +81,31 @@ static int rnCommit(RnPlan *p)
     undoPush(batch);
     return done;
 }
-static void rnRefresh(RnPlan *p)
+// Blood builds the controls and handles the modal loop. Keep the native
+// ABI for the virtual list, localized format strings and filesystem plan.
+extern LRESULT CALLBACK lx_rename_proc(HWND,UINT,WPARAM,LPARAM);
+extern int lx_rename_dialog(HWND,const WCHAR *,WNDPROC,RnPlan *,int *,int);
+int lx_rename_preview(RnPlan *p,const WCHAR *pattern,const WCHAR *find,const WCHAR *replace,WCHAR *label)
 {
-    WCHAR pattern[256],find[256],replace[256],label[128];
-    GetWindowTextW(p->pattern,pattern,256);
-    GetWindowTextW(p->find,find,256);
-    GetWindowTextW(p->replace,replace,256);
     rnBuild(p,pattern,find,replace);
-    if(p->errors) fmt(label,UI(446),p->errors,p->n);
-    else fmt(label,UI(447),p->changed,p->n);
-    SetWindowTextW(p->summary,label);
-    EnableWindow(p->apply,p->changed && !p->errors);
-    InvalidateRect(p->grid,NULL,TRUE);
+    if(p->errors) StringCchPrintfW(label,128,UI(446),p->errors,p->n);
+    else StringCchPrintfW(label,128,UI(447),p->changed,p->n);
+    return p->changed && !p->errors;
 }
-static LRESULT CALLBACK rnProc(HWND h,UINT msg,WPARAM w,LPARAM l)
+void lx_rename_finish(RnPlan *p,int result)
 {
-    if(msg==WM_CTLCOLORSTATIC || msg==WM_CTLCOLOREDIT){
-        SetTextColor((HDC)w,ink);SetBkColor((HDC)w,surface);return (LRESULT)white;
-    }
-    if(msg==WM_ERASEBKGND){RECT r;GetClientRect(h,&r);FillRect((HDC)w,&r,white);return 1;}
-    RnPlan *p=(RnPlan*)GetWindowLongPtrW(h,GWLP_USERDATA);
-    if(p) {
-        if(msg==WM_CLOSE) {p->close=-1;return 0;}
-        if(msg==WM_TIMER && w==1) {KillTimer(h,1);rnRefresh(p);return 0;}
-        if(msg==WM_COMMAND) {
-            if(HIWORD(w)==EN_CHANGE && p->apply) {
-                EnableWindow(p->apply,FALSE);
-                SetTimer(h,1,100,NULL);
-            } else if(LOWORD(w)==IDCANCEL) p->close=-1;
-            else if(LOWORD(w)==IDOK && IsWindowEnabled(p->apply)) {
-                rnRefresh(p);
-                if(p->changed && !p->errors) p->close=1;
-            }
-            return 0;
-        }
-        if(msg==WM_NOTIFY && ((NMHDR*)l)->code==LVN_GETDISPINFOW) {
-            LVITEMW *item=&((NMLVDISPINFOW*)l)->item;
-            if((item->mask&LVIF_TEXT) && (UINT)item->iItem<(UINT)p->n) {
-                RnItem *e=p->items+item->iItem;
-                const WCHAR *note=e->problem?e->problem:wcscmp(e->leaf,e->target)?UI(448):UI(449);
-                StringCchCopyW(item->pszText,item->cchTextMax,item->iSubItem==0?e->leaf:item->iSubItem==1?e->target:note);
-            }
-            return 0;
-        }
-    }
-    return DefWindowProcW(h,msg,w,l);
+    p->close=result;
 }
-static HWND rnControl(HWND h,const WCHAR *cls,const WCHAR *title,int id,DWORD style,int x,int y,int width,int height)
+int lx_rename_notify(RnPlan *p,NMHDR *nm)
 {
-    HWND c=CreateWindowExW(0,cls,title,style|WS_CHILD|WS_VISIBLE,px(x),px(y),px(width),px(height),
-                           h,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);
-    SendMessageW(c,WM_SETFONT,(WPARAM)font,FALSE);
-    if(!wcscmp(cls,L"EDIT")) SendMessageW(c,EM_SETLIMITTEXT,255,0);
-    return c;
-}
-static HWND rnCreate(RnPlan *p)
-{
-    WNDCLASSW cls={.lpfnWndProc=rnProc,.lpszClassName=L"VeyndirBatchRename",.hInstance=GetModuleHandleW(NULL),
-                   .hCursor=LoadCursorW(NULL,IDC_ARROW),.hbrBackground=white};
-    RegisterClassW(&cls);
-    DWORD style=WS_CAPTION|WS_SYSMENU|WS_POPUP;
-    RECT r={0,0,px(726),px(446)},parent;
-    AdjustWindowRect(&r,style,FALSE);
-    GetWindowRect(win,&parent);
-    int width=r.right-r.left,height=r.bottom-r.top;
-    HWND h=CreateWindowExW(WS_EX_DLGMODALFRAME,cls.lpszClassName,UI(451),style,
-            (parent.left+parent.right-width)/2,(parent.top+parent.bottom-height)/2,width,height,win,NULL,cls.hInstance,NULL);
-    if(!h) return NULL;
-    SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)p);
-    DWORD edit=WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL;
-    rnControl(h,L"STATIC",UI(166),0,0,18,14,174,21);
-    rnControl(h,L"STATIC",UI(452),0,0,203,14,173,21);
-    rnControl(h,L"STATIC",UI(453),0,0,388,14,300,21);
-    p->find=rnControl(h,L"EDIT",L"",10,edit,18,38,172,26);
-    p->replace=rnControl(h,L"EDIT",L"",11,edit,203,38,172,26);
-    p->pattern=rnControl(h,L"EDIT",L"{name}",12,edit,388,38,320,26);
-    rnControl(h,L"STATIC",UI(454),0,0,18,75,690,27);
-    p->grid=rnControl(h,WC_LISTVIEWW,L"",13,WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_OWNERDATA|LVS_NOSORTHEADER,18,105,690,275);
-    themeWindow(h);
-    ListView_SetExtendedListViewStyle(p->grid,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
-    for(int i=0;i<3;i++) {
-        LVCOLUMNW col={.mask=LVCF_TEXT|LVCF_WIDTH,.cx=px(i==2?104:278),.pszText=i==0?UI(455):i==1?UI(45):UI(456)};
-        ListView_InsertColumn(p->grid,i,&col);
+    if(nm->code!=LVN_GETDISPINFOW) return 0;
+    LVITEMW *item=&((NMLVDISPINFOW*)nm)->item;
+    if((item->mask&LVIF_TEXT) && (UINT)item->iItem<(UINT)p->n) {
+        RnItem *e=p->items+item->iItem;
+        const WCHAR *note=e->problem?e->problem:wcscmp(e->leaf,e->target)?UI(448):UI(449);
+        StringCchCopyW(item->pszText,item->cchTextMax,item->iSubItem==0?e->leaf:item->iSubItem==1?e->target:note);
     }
-    ListView_SetItemCount(p->grid,p->n);
-    p->summary=rnControl(h,L"STATIC",L"",0,0,18,402,360,25);
-    rnControl(h,L"BUTTON",UI(396),IDCANCEL,WS_TABSTOP,448,395,118,34);
-    p->apply=rnControl(h,L"BUTTON",UI(146),IDOK,WS_TABSTOP|BS_DEFPUSHBUTTON,577,395,131,34);
-    if(!p->pattern||!p->grid||!p->find||!p->replace||!p->apply) {DestroyWindow(h);return NULL;}
-    rnRefresh(p);
-    return h;
+    return 1;
 }
 static void renameOpen(void)
 {
@@ -188,7 +122,7 @@ static void renameOpen(void)
     p.order=calloc(p.n,sizeof(*p.order));
     WCHAR path[N];
     int i=-1;
-    HWND h=NULL;
+    int opened=0;
     if(p.items && p.order) {
         for(int k=0;k<p.n;k++) {
             i=ListView_GetNextItem(list,i,LVNI_SELECTED);
@@ -196,17 +130,10 @@ static void renameOpen(void)
             if(i<0 || i>=visible || !rnValid(view[i]->name) || !(e->leaf=_wcsdup(view[i]->name)) ||
                FAILED(join(path,p.folder,e->leaf)) || !undoStamp(path,&e->stamp)) goto finish;
         }
-        h=rnCreate(&p);
+        opened=lx_rename_dialog(win,L"VeyndirBatchRename",lx_rename_proc,&p,&p.close,p.n);
     }
 finish:
-    if(h) {
-        EnableWindow(win,FALSE);
-        ShowWindow(h,SW_SHOW);
-        focusEdit(p.find);
-        lx_dialog(D_STANDARD,h,NULL,&p.close);
-        EnableWindow(win,TRUE);
-        DestroyWindow(h);
-        SetActiveWindow(win);
+    if(opened) {
         if(p.close>0) {
             int done=rnCommit(&p);
             if(done!=p.changed) {

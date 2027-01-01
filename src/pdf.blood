@@ -1,0 +1,136 @@
+namespace veyndir
+
+// Each worker lends one zeroed stack context holding typed WinRT interfaces.
+extern service Pdf {
+    fn drive_number(@ptr path: [u16]) -> i32 = "PathGetDriveNumberW"
+    fn final_name(fd: u64, buffer: u64, capacity: u32, flags: u32) -> u32 = "GetFinalPathNameByHandleW"
+    fn load(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn unload(module: u64) -> i32 = "FreeLibrary"
+    fn start(ctx: u64, base: u64, sh: u64) -> i32 = "lx_pdf_start"
+    fn stream(@ptr path: [u16], access: u32, attrs: u32, create: i32, template: u64, mut src: u64) -> i32 = "SHCreateStreamOnFileEx"
+    fn memory(handle: u64, release: i32, mut dest: u64) -> i32 = "CreateStreamOnHGlobal"
+    fn open(ctx: u64, src: u64) -> i32 = "lx_pdf_open"
+    fn count(ctx: u64, mut pages: u32) -> i32 = "lx_pdf_count"
+    fn page(ctx: u64, index: u32, mut w: f64, mut h: f64) -> i32 = "lx_pdf_page"
+    fn options(ctx: u64, w: u32, h: u32) -> i32 = "lx_pdf_options"
+    fn render(ctx: u64, dest: u64) -> i32 = "lx_pdf_render_page"
+    fn status(ctx: u64, mut state: i32) -> i32 = "lx_pdf_status"
+    fn cancel(ctx: u64) = "lx_pdf_cancel"
+    fn ticks() -> u64 = "GetTickCount64"
+    fn sleep(ms: u32) = "Sleep"
+    fn frame(ctx: u64, mut w: u32, mut h: u32) -> i32 = "lx_pdf_frame"
+    fn allocate(size: u64) -> u64 = "malloc"
+    fn free(addr: u64) = "free"
+    fn copy(ctx: u64, stride: u32, size: u32, pixels: u64) -> i32 = "lx_pdf_copy"
+    fn close(ctx: u64) = "lx_pdf_close"
+}
+
+fn pdf_wait(ctx: u64) -> i32 needs { Pdf } {
+    let start = Pdf.ticks()
+    let state = 0i32
+    while true {
+        let hr = Pdf.status(ctx,mut state)
+        if hr < 0 || state != 0 { return hr }
+        if Pdf.ticks()-start > 20000 {
+            Pdf.cancel(ctx)
+            return 0x800705b4u32.to_i32()
+        }
+        Pdf.sleep(5)
+    }
+    0
+}
+
+fn pdf_fit(x: f64, y: f64, max_w: u32, max_h: u32) -> (u32,u32) {
+    if !(x > 0.0 && y > 0.0 && x < 100000000.0 && y < 100000000.0) { return (0u32,0u32) }
+    let a = if max_w > 2400 { 2400u32 } else { max_w }
+    let b = if max_h > 2400 { 2400u32 } else { max_h }
+    let fit = a.to_f64()/x
+    if b.to_f64()/y < fit { fit = b.to_f64()/y }
+    let w = (x*fit+0.5).to_u32()
+    let h = (y*fit+0.5).to_u32()
+    if w == 0 { w = 1 }
+    if h == 0 { h = 1 }
+    (w,h)
+}
+
+fn pdf_page(ctx: u64, path: [u16], index: u32, mut width: u32, mut height: u32,
+            mut pixels: u64, mut pages: u32) -> i32 needs { Pdf } {
+    let src = 0u64
+    let dest = 0u64
+    let hr = Pdf.stream(path,0x40,0x80,0,0,mut src)
+    if hr < 0 { return hr }
+    hr = Pdf.open(ctx,src)
+    if hr < 0 { return hr }
+    hr = pdf_wait(ctx)
+    if hr < 0 { return hr }
+    hr = Pdf.count(ctx,mut pages)
+    if hr < 0 { return hr }
+    if index >= pages { return 0x8000000bu32.to_i32() }
+    let x = 0.0
+    let y = 0.0
+    hr = Pdf.page(ctx,index,mut x,mut y)
+    if hr < 0 { return hr }
+    let (w,h) = pdf_fit(x,y,width,height)
+    if w == 0 { return 0x80070057u32.to_i32() }
+    hr = Pdf.options(ctx,w,h)
+    if hr < 0 { return hr }
+    hr = Pdf.memory(0,1,mut dest)
+    if hr < 0 { return hr }
+    hr = Pdf.render(ctx,dest)
+    if hr < 0 { return hr }
+    hr = pdf_wait(ctx)
+    if hr < 0 { return hr }
+    let dw = 0u32
+    let dh = 0u32
+    hr = Pdf.frame(ctx,mut dw,mut dh)
+    if hr < 0 { return hr }
+    if dw == 0 || dh == 0 || dw > 2400 || dh > 2400 { return 0x80070057u32.to_i32() }
+    let data = Pdf.allocate((dw*dh*4).to_u64())
+    if data == 0 { return 0x8007000eu32.to_i32() }
+    hr = Pdf.copy(ctx,dw*4,dw*dh*4,data)
+    if hr < 0 { Pdf.free(data) }
+    else {
+        pixels = data
+        width = dw
+        height = dh
+    }
+    hr
+}
+
+@export("lx_pdf_render")
+pub fn pdf_render(ctx: u64, path: [u16], index: u32, mut width: u32, mut height: u32,
+                  mut pixels: u64, mut pages: u32) -> i32 {
+    pixels = 0
+    pages = 0
+    if width == 0 || height == 0 || path.len() == 0 || path[path.len()-1] != 0 { return 0x80070057u32.to_i32() }
+    provide { Directory, Pdf } {
+        let attrs = Directory.attributes(path)
+        if attrs == 0xffffffff {
+            let err = Directory.error()
+            if err == 0 || err >= 0x80000000 { return err.to_i32() }
+            return (0x80070000u32 | (err & 65535)).to_i32()
+        }
+        if (attrs & 0x441010) != 0 { return 0x80070005u32.to_i32() }
+        // combase.dll and shcore.dll, System32 only.
+        let base = Pdf.load([99u16,111,109,98,97,115,101,46,100,108,108,0],0,0x800)
+        let sh = Pdf.load([115u16,104,99,111,114,101,46,100,108,108,0],0,0x800)
+        let hr = 0x80004001u32.to_i32()
+        if base != 0 && sh != 0 {
+            hr = Pdf.start(ctx,base,sh)
+            if hr >= 0 { hr = pdf_page(ctx,path,index,mut width,mut height,mut pixels,mut pages) }
+            Pdf.close(ctx)
+        }
+        if sh != 0 { let _ = Pdf.unload(sh) }
+        if base != 0 { let _ = Pdf.unload(base) }
+        hr
+    }
+}
+
+test "PDF preserves fractional page size and bounds large or degenerate pages" {
+    let (w,h) = pdf_fit(300.0,400.0,168,120)
+    assert w == 90 && h == 120
+    let (a,b) = pdf_fit(0.125,640.0,8192,8192)
+    assert a == 1 && b == 2400
+    let (c,d) = pdf_fit(0.0,400.0,168,120)
+    assert c == 0 && d == 0
+}

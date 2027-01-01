@@ -35,7 +35,6 @@ fn office_put(mut state: OfficeOutput, mut out: [u16], data: [u16]) {
 
 // Numeric operations come from office_tag and office_text. For cell starts
 // the input is the address. Boolean values arrive already localized.
-@export("lx_office_emit")
 pub fn office_emit(mut state: OfficeOutput, op: i32, data: [u16], mut out: [u16],
                    mut strings: [u16], mut offsets: [u32], mut formula: [u16]) -> i32 {
     if op == 1 || op == 3 {

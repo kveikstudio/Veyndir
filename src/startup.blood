@@ -1,0 +1,90 @@
+namespace veyndir
+
+extern service Startup {
+    fn dpiAware() -> i32 = "SetProcessDPIAware"
+    fn dpi() -> u32 = "GetDpiForSystem"
+    fn controls(@ptr init: [u32]) -> i32 = "InitCommonControlsEx"
+    fn ole(reserved: u64) -> i32 = "OleInitialize"
+    fn metric(index: i32) -> i32 = "GetSystemMetrics"
+}
+
+@export("lx_main_initialize")
+pub fn main_initialize() -> i32 {
+    provide { Startup } {
+        let _ = Startup.dpiAware()
+        let dpi = Startup.dpi()
+        let _ = Startup.controls([8u32,0x4009])
+        let _ = Startup.ole(0)
+        if dpi == 0 { 96 } else { dpi.to_i32() }
+    }
+}
+
+@export("lx_main_create")
+pub fn main_create(proc: u64, cls: u64, title: u64, icon: u64, desktop: i32, dpi: i32) -> u64 {
+    provide { Startup, Windows, Popup } {
+        let instance = Windows.module(0)
+        let desc = WindowClass { proc, instance, icon, cursor: Popup.cursor(0,32512), name: cls }
+        let _ = Popup.register(desc)
+        let width = paint_px(1220,dpi)
+        let height = paint_px(790,dpi)
+        let screen = Startup.metric(0)
+        let available = Startup.metric(1)-paint_px(60,dpi)
+        let style = if desktop != 0 { 0x82000000u32 } else { 0x02cf0000u32 }
+        let default_xy = -2147483647i32-1
+        Popup.create(0,cls,title,style,default_xy,default_xy,if width < screen { width } else { screen },
+            if height < available { height } else { available },0,0,instance,0)
+    }
+}
+
+// Bounds are shared with the resize path. Create each control directly
+// at its final position. The address editor is hidden until activated.
+fn main_child(hwnd: u64, frame: [i32], slot: u64, cls: u64, title: u64, style: u32,
+              id: u64, font: u64, module: u64) -> u64 needs { Popup, Drawing } {
+    let at = slot*4
+    let flags = if id == 12 { 0x40000000u32 } else { 0x50000000u32 }
+    let h = Popup.create(0,cls,title,flags | style,frame[at],frame[at+1],frame[at+2],frame[at+3],hwnd,id,module,0)
+    if h != 0 { let _ = Drawing.send(h,0x30,font,0) }
+    h
+}
+
+@export("lx_main_children")
+pub fn main_children(hwnd: u64, font: u64, dpi: i32, picker: i32, classes: [u64], titles: [u64], mut handles: [u64]) -> i32 {
+    if classes.len() != 6 || titles.len() != 18 || handles.len() != 26 { return 0 }
+    provide { Windows, Popup, Drawing } {
+        let client = WinRect {}
+        if Drawing.client(hwnd,mut client) == 0 { return 0 }
+        let module = Windows.module(0)
+        let frame = [0i32;104]
+        measure_frame(mut frame,client.right,client.bottom,dpi,picker)
+        handles[0] = main_child(hwnd,frame,0,classes[0],0,0x8400,10,font,module)
+        handles[1] = main_child(hwnd,frame,1,classes[1],0,0x200151,11,font,module)
+        let _ = Drawing.send(handles[1],0x1a0,0,paint_px(36,dpi).to_u64())
+        for i in 0..18 {
+            handles[i+8] = main_child(hwnd,frame,i+8,classes[2],titles[i],11,100+i,font,module)
+        }
+        handles[2] = main_child(hwnd,frame,2,classes[3],0,128,12,font,module)
+        handles[4] = main_child(hwnd,frame,4,classes[3],0,128,13,font,module)
+        let _ = Drawing.send(handles[2],0xd3,1,paint_px(7,dpi).to_u64())
+        let _ = Drawing.send(handles[4],0xd3,1,paint_px(7,dpi).to_u64())
+        let _ = Drawing.send(handles[4],0xc5,511,0)
+        let _ = Drawing.send(handles[4],0x1501,1,Windows.string(286))
+        handles[5] = main_child(hwnd,frame,5,classes[4],0,0x1209,14,font,module)
+        let _ = Drawing.send(handles[5],0x1036,0,0x10030)
+        let labels = [205i32,289,206,290,291]
+        let widths = [355i32,118,100,158,124]
+        let first = client.right-paint_px(198,dpi)-paint_px(550,dpi)
+        let minimum = paint_px(194,dpi)
+        for i in 0..5 {
+            let width = if i > 0 { paint_px(widths[i],dpi) } else if first > minimum { first } else { minimum }
+            let col = ListColumn { mask: 7, format: if i == 1 { 1 } else { 0 }, title: Windows.string(labels[i]), width }
+            let _ = Windows.column(handles[5],0x1061,i,col)
+        }
+        handles[6] = main_child(hwnd,frame,6,classes[5],0,0,15,font,module)
+        if picker != 0 { handles[7] = main_child(hwnd,frame,7,classes[2],Windows.string(292),1,231,font,module) }
+        handles[3] = main_child(hwnd,frame,3,classes[2],Windows.string(128),11,120,0,module)
+        for i in 0..26 {
+            if handles[i] == 0 && (i != 7 || picker != 0) { return 0 }
+        }
+        1
+    }
+}

@@ -13,5 +13,21 @@ pub fn test_lines(ctx: u64, n: u32, address: u64, capacity: u64) -> u64 {
 
 @export("lx_test_keep")
 pub fn test_keep(completed: [u8]) -> i32 {
-    provide { ShelfPort } { shelfCompact(completed.len().to_i32(),completed,false) }
+    provide { std.Unsafe, ShelfPort, Drawing, ShelfWindow } { shelfCompact(completed.len().to_i32(),completed,false) }
+}
+
+@export("lx_test_append")
+pub fn test_append(path: [u16], count: i32, capacity: i32) -> i32 {
+    let n = count
+    let size = capacity
+    provide { std.Unsafe, ShelfPort, FileIdentity, FileBytes } {
+        shelf_stage_path(path,mut n,mut size)
+    }
+}
+
+@export("lx_test_movie")
+pub fn test_movie(ctx: u64, delta: i32, fraction: i32) {
+    provide { std.Unsafe, JobSystem, MovieUI, Drawing } {
+        movie_change(ctx,delta,fraction)
+    }
 }
