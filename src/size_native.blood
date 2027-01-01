@@ -1,0 +1,232 @@
+namespace veyndir
+
+// Search counters are published by the worker via InterlockedIncrement.
+// The UI obtains the count from a volatile read before touching a result.
+const grep_names: u64 = 197200
+const grep_exe: u64 = 80
+const grep_root: u64 = 65616
+const grep_input_offset: u64 = 196688
+
+@repr(C)
+struct GrepCell {
+    mask: u32 = 1
+    row: i32 = 0
+    column: i32 = 0
+    padding: [u32;3] = [0u32;3]
+    text: u64 = 0
+    tail: [u64;7] = [0u64;7]
+}
+
+extern service GrepPanel {
+    fn create(n: u64, size: u64) -> u64 = "calloc"
+    fn release(ptr: u64) = "free"
+    fn module(base: u64, @ptr mut exe: [u16], capacity: u32) -> u32 = "GetModuleFileNameW"
+    fn copy(dest: u64, @ptr path: [u16], capacity: i32) -> u64 = "lstrcpynW"
+    fn hits(ctx: u64) -> i32 = "lx_grep_count"
+    fn title(ctx: u64, done: i32) = "lx_grep_status"
+    fn busy(value: i32) -> i32 = "lx_grep_busy"
+    fn read(edit: u64, line: u64, capacity: i32) -> i32 = "GetWindowTextW"
+    fn length(path: u64) -> u64 = "wcslen"
+    fn compare(a: u64, b: u64, n: u64) -> i32 = "_wcsnicmp"
+    fn item(table: u64, message: u32, row: u64, info: GrepCell) -> i64 = "SendMessageW"
+}
+
+fn grep_clear(ctx: u64, table: u64) needs { std.Unsafe, GrepPanel, Drawing } {
+    if table != 0 { let _ = Drawing.send(table,0x1009,0,0) }
+    let rows = std.ffi.Ptr.from_raw<u64>(ctx+grep_names)
+    for i in 0..GrepPanel.hits(ctx).to_u64() { GrepPanel.release(rows.read_at(i)) }
+    let counters = std.ffi.MutPtr.from_raw<i32>(ctx+56)
+    for i in 0..6 { counters.write_at(i,0) }
+}
+
+fn grep_start(ctx: u64, state: SearchState) -> i32 needs { std.Unsafe, GrepPanel, DirectoryPage, JobSystem, Drawing } {
+    if GrepPanel.read(state.edit,ctx+grep_input_offset,256) == 0 { return 0 }
+    grep_clear(ctx,state.table)
+    if DirectoryPage.timer(state.hwnd,1,80,0) == 0 { return -1 }
+    let worker = std.ffi.Ptr.from_raw<u64>(ctx+grep_names+4000).read()
+    let thread = JobSystem.create(0,0,worker,ctx,0,0)
+    std.ffi.MutPtr.from_raw<u64>(ctx+40).write(thread)
+    if thread != 0 { 1 } else { -1 }
+}
+
+fn grep_shown(ctx: u64, row: i32) -> u64 needs { std.Unsafe } {
+    if row < 0 || row >= std.ffi.Ptr.from_raw<i32>(ctx+76).read() { return 0 }
+    std.ffi.Ptr.from_raw<u64>(ctx+grep_names).read_at(row.to_u64())
+}
+
+fn grep_tick(ctx: u64, table: u64, done: i32) needs { std.Unsafe, GrepPanel } {
+    let shown = std.ffi.MutPtr.from_raw<i32>(ctx+76)
+    let root = ctx+grep_root
+    let n = GrepPanel.length(root)
+    let hits = GrepPanel.hits(ctx)
+    let i = shown.read()
+    while i < hits {
+        let path = std.ffi.Ptr.from_raw<u64>(ctx+grep_names).read_at(i.to_u64())
+        let number = path+(GrepPanel.length(path)+1)*2
+        let text = number+(GrepPanel.length(number)+1)*2
+        if GrepPanel.compare(root,path,n) == 0 {
+            path += n*2
+            if std.ffi.Ptr.from_raw<u16>(path).read() == 92 { path += 2 }
+        }
+        shown.write(i+1)
+        let cell = GrepCell { row: i, text: path }
+        let _ = GrepPanel.item(table,0x104d,0,cell)
+        cell.column = 1
+        cell.text = number
+        let _ = GrepPanel.item(table,0x1074,i.to_u64(),cell)
+        cell.column = 2
+        cell.text = text
+        let _ = GrepPanel.item(table,0x1074,i.to_u64(),cell)
+        i += 1
+    }
+    GrepPanel.title(ctx,done)
+}
+
+fn grep_tool(mut path: [u16], n: u64) -> bool {
+    if n == 0 || n >= path.len() { return false }
+    let pos = n
+    while pos > 0 && path[pos-1] != 92 { pos -= 1 }
+    if pos == 0 { return false }
+    let tool = b"tools\\bgrep.exe"
+    if pos+tool.len() >= path.len() { return false }
+    for i in 0..tool.len() { path[pos+i] = tool[i].to_u16() }
+    path[pos+tool.len()] = 0
+    true
+}
+
+@export("lx_grep_open")
+pub fn grep_open(owner: u64, focus: u64, name: u64, callback: u64, worker: u64, brush: u64, root: [u16]) {
+    provide { std.Unsafe, GrepPanel, Directory, Ui, Windows, SearchWindow, JobSystem, Drawing } {
+        if root.len() < 3 || root[1] != 58 || Directory.drive([root[0],58u16,92,0]) != 3 {
+            Ui.alertUser(169)
+            return
+        }
+        let path = [0u16;32768]
+        let n = GrepPanel.module(0,mut path,32768)
+        if !grep_tool(mut path,n.to_u64()) { return }
+        if Directory.attributes(path) == 0xffffffff { Ui.alertUser(171); return }
+        let ctx = GrepPanel.create(1,grep_names+4008)
+        if ctx == 0 { return }
+        let _ = GrepPanel.copy(ctx+grep_exe,path,32768)
+        let _ = GrepPanel.copy(ctx+grep_root,root,32768)
+        std.ffi.MutPtr.from_raw<u64>(ctx+grep_names+4000).write(worker)
+        let hwnd = window_popup(owner,name,callback,173,980,580,brush,0,1,0x80c80000,0,0)
+        if hwnd == 0 { GrepPanel.release(ctx); return }
+        let ui = SearchControls {}
+        if search_controls(hwnd,0,mut ui) == 0 {
+            let _ = Windows.destroy(hwnd)
+            GrepPanel.release(ctx)
+            return
+        }
+        let state = SearchState { hwnd, edit: ui.edit, button: ui.button, info: ui.info, table: ui.table,
+            thread: 0, closing: 0, padding: 0 }
+        std.ffi.MutPtr.from_raw<SearchState>(ctx).write(state)
+        let _ = Windows.set(hwnd,-21,ctx)
+        let was = GrepPanel.busy(1)
+        modal_begin(owner,hwnd,ui.edit)
+        dialog_loop(dialog_search,hwnd,ui.edit,0)
+        let thread = std.ffi.Ptr.from_raw<u64>(ctx+40).read()
+        if thread != 0 {
+            SearchWindow.stop(ctx)
+            let _ = SearchWindow.wait(thread,0xffffffff)
+            let _ = JobSystem.close(thread)
+        }
+        modal_end(owner,hwnd,focus)
+        let _ = GrepPanel.busy(was)
+        grep_clear(ctx,0)
+        GrepPanel.release(ctx)
+    }
+}
+
+extern service SizePanel {
+    fn serial() -> i32 = "lx_size_generation"
+    fn owner() -> u64 = "lx_size_owner"
+    fn measure(job: u64) -> u64 = "lx_size_measure"
+    fn prepare(job: u64, row: u64) -> i32 = "lx_size_prepare"
+    fn submit(job: u64) -> i32 = "lx_size_enqueue"
+    fn failed() = "lx_size_failed"
+    fn snapshot(mut count: i32, mut pending: i32, mut loading: i32) = "lx_usage_snapshot"
+    fn rank(ctx: u64) = "lx_usage_update"
+    fn attach(hwnd: u64) = "lx_usage_attach"
+    fn reveal(id: i32) -> i32 = "lx_usage_reveal"
+    fn root(path: u64) -> i32 = "PathIsRootW"
+    fn prompt(hwnd: u64, msg: u64, @ptr caption: [u16], style: u32) -> i32 = "MessageBoxW"
+}
+
+fn size_run(job: u64) -> i32 needs { std.Unsafe, SizePanel, MainUI } {
+    let serial = std.ffi.Ptr.from_raw<i32>(job).read()
+    if serial != SizePanel.serial() { return 0 }
+    let total = SizePanel.measure(job)
+    std.ffi.MutPtr.from_raw<u64>(job+16).write(total)
+    if serial != SizePanel.serial() { return 0 }
+    MainUI.dispatch(SizePanel.owner(),0x8002,0,job)
+}
+
+fn size_submit(row: u64) -> i32 needs { std.Unsafe, SizePanel, GrepPanel } {
+    let bits = std.ffi.MutPtr.from_raw<u32>(row+24)
+    let state = bits.read()
+    let job = GrepPanel.create(1,66632)
+    if job != 0 && SizePanel.prepare(job,row) != 0 {
+        std.ffi.MutPtr.from_raw<i32>(job).write(SizePanel.serial())
+        std.ffi.MutPtr.from_raw<u32>(job+4).write(state >> 5)
+        if SizePanel.submit(job) != 0 {
+            bits.write(state | 0xffffffe0)
+            return 1
+        }
+    }
+    GrepPanel.release(job)
+    bits.write((state & 0xfffffff8) | 3)
+    SizePanel.failed()
+    0
+}
+
+fn usage_refresh(ctx: u64, timer: bool) -> i32 needs { std.Unsafe, SizePanel } {
+    let p = std.ffi.Ptr.from_raw<UsageState>(ctx+528).read()
+    if p.serial != SizePanel.serial() { return -1 }
+    if !timer { return 0 }
+    let count = 0i32
+    let pending = 0i32
+    let loading = 0i32
+    SizePanel.snapshot(mut count,mut pending,mut loading)
+    if p.seen == count && p.left == pending && p.loading == loading { return 0 }
+    SizePanel.rank(ctx)
+    1
+}
+
+@export("lx_usage_open")
+pub fn usage_open(owner: u64, focus: u64, name: u64, proc: u64, ctx: u64, cwd: u64, flags: i32, searching: i32) {
+    provide { std.Unsafe, SizePanel, Windows, Ui, MainUI } {
+        if searching != 0 { Ui.alertUser(12); return }
+        if (flags & 2) == 0 && SizePanel.prompt(owner,Windows.string(13),[86u16,101,121,110,100,105,114,0],4) == 6 {
+            main_post(owner,25)
+            return
+        }
+        std.ffi.MutPtr.from_raw<i32>(ctx+528).write(SizePanel.serial())
+        SizePanel.rank(ctx)
+        let hwnd = window_popup(owner,name,proc,16,984,632,0,8,1,0x80c80000,1,ctx)
+        if hwnd == 0 { return }
+        SizePanel.attach(hwnd)
+        usage_modal(owner,hwnd,focus)
+        SizePanel.attach(0)
+        let p = std.ffi.Ptr.from_raw<UsageState>(ctx+528).read()
+        if p.action == 0 || p.serial != SizePanel.serial() { return }
+        if p.action == 2 {
+            if SizePanel.root(cwd) == 0 { main_post(owner,3); main_post(owner,82) }
+            return
+        }
+        if p.current < 0 || p.current >= p.n { return }
+        let id = std.ffi.Ptr.from_raw<UsageBox>(ctx).read_at(p.current.to_u64()).id
+        if id >= 0 && SizePanel.reveal(id) != 0 { main_post(owner,8); main_post(owner,82) }
+    }
+}
+
+test "text search helper belongs to the application directory" {
+    let path = [0u16;23]
+    path[0] = 67
+    path[1] = 58
+    path[2] = 92
+    assert grep_tool(mut path,7)
+    assert path[3] == 116 && path[8] == 92 && path[9] == 98 && path[18] == 0
+    assert !grep_tool(mut path,2)
+    assert !grep_tool(mut path[..18],3)
+}

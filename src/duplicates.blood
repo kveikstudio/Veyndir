@@ -3,7 +3,9 @@ namespace veyndir
 // The worker owns a single native array throughout the scan. Use indices
 // into that array, so grouping needs no extra vectors or copied filenames.
 extern service DuplicateFiles {
-    fn candidate(ctx: u64, @ptr path: [u16], bytes: u64, grow: i32) -> i32 = "lx_dup_candidate"
+    fn resize(block: u64, bytes: u64) -> u64 = "realloc"
+    fn duplicate(@ptr path: [u16]) -> u64 = "_wcsdup"
+    fn added(ctx: u64) = "lx_dup_added"
     fn full(ctx: u64) = "lx_dup_full"
     fn stopped(job: u64) -> i32 = "lx_dup_stopped"
     fn begin(job: u64) -> u64 = "lx_dup_begin"
@@ -21,7 +23,7 @@ extern service DuplicateFiles {
     fn compare_bytes(@ptr a: [u8], @ptr b: [u8], n: u64) -> i32 = "memcmp"
     fn skip(job: u64, count: i32) = "lx_dup_skip"
     fn limit(job: u64) = "lx_dup_limit"
-    fn publish(job: u64, first: i32, other: i32, group: i32) = "lx_dup_publish"
+    fn publish(job: u64, count: i32, group: i32) = "lx_dup_publish"
 }
 
 // C validates these layouts at compile time. The worker has exclusive
@@ -201,7 +203,9 @@ fn duplicate_confirm(job: u64, base: u64, first: i32, end: i32, capacity: i32, m
             // Never publish based on the digest alone.
             if confirm_bytes(job,base,handle,j,mut a,mut b) {
                 if new_group { groups += 1 }
-                DuplicateFiles.publish(job, if new_group { first } else { -1 }, j, groups)
+                if new_group { duplicate_transfer(job,base,first,groups,shown) }
+                duplicate_transfer(job,base,j,groups,shown+needed-1)
+                DuplicateFiles.publish(job,shown+needed,groups)
                 shown += needed
                 new_group = false
             } else { DuplicateFiles.skip(job,1) }

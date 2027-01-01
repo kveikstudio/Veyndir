@@ -3,6 +3,7 @@ namespace veyndir
 // The sidebar represents links, never a file operation on the destination.
 // Borrow the HDROP only for enumeration, then release it before changing the UI.
 extern service PinDrop {
+    fn dispatch(data: u64, hover: i32, allowed: u32) -> u32 = "lx_pin_dispatch"
     fn register(side: u64, target: u64) -> i32 = "RegisterDragDrop"
     fn trim(@ptr mut path: [u16]) -> u64 = "PathRemoveBackslashW"
     fn length(drop: u64, index: u32, buffer: u64, limit: u32) -> u32 = "DragQueryFileW"
@@ -142,6 +143,62 @@ pub fn pin_drop(ctx: u64, hover: i32, allowed: u32, side: u64, status: u64,
         }
     }
     if added > 0 || (hover != 0 && batch.used > 0) { 4 } else { 0 }
+}
+
+// Windows x64 passes the 8-byte POINTL by value. PinTarget is static,
+// and only its UI apartment reads or updates the hover flag at offset 12.
+fn pin_effect(hovering: bool, allowed: u32) -> u32 {
+    if hovering { allowed & 4 } else { 0 }
+}
+
+@export("lx_pin_over")
+pub fn pin_over(target: u64, keys: u32, point: u64, effect: u64) -> i32 {
+    if effect == 0 { return -2147467261 }
+    provide { std.Unsafe } {
+        let active = std.ffi.Ptr.from_raw<i32>(target+12).read() != 0
+        let allowed = std.ffi.Ptr.from_raw<u32>(effect).read()
+        std.ffi.MutPtr.from_raw<u32>(effect).write(pin_effect(active,allowed))
+    }
+    0
+}
+
+@export("lx_pin_enter")
+pub fn pin_enter(target: u64, data: u64, keys: u32, point: u64, effect: u64) -> i32 {
+    if effect == 0 { return -2147467261 }
+    provide { std.Unsafe, PinDrop } {
+        let allowed = std.ffi.Ptr.from_raw<u32>(effect).read()
+        let active = PinDrop.dispatch(data,1,allowed) != 0
+        std.ffi.MutPtr.from_raw<i32>(target+12).write(if active { 1 } else { 0 })
+        std.ffi.MutPtr.from_raw<u32>(effect).write(pin_effect(active,allowed))
+    }
+    0
+}
+
+@export("lx_pin_leave")
+pub fn pin_leave(target: u64) -> i32 {
+    provide { std.Unsafe, MainUI } {
+        std.ffi.MutPtr.from_raw<i32>(target+12).write(0)
+        MainUI.summary()
+    }
+    0
+}
+
+@export("lx_pin_commit")
+pub fn pin_commit(target: u64, data: u64, keys: u32, point: u64, effect: u64) -> i32 {
+    if effect == 0 { return -2147467261 }
+    provide { std.Unsafe, PinDrop } {
+        std.ffi.MutPtr.from_raw<i32>(target+12).write(0)
+        let allowed = std.ffi.Ptr.from_raw<u32>(effect).read()
+        let result = PinDrop.dispatch(data,0,allowed)
+        std.ffi.MutPtr.from_raw<u32>(effect).write(result & 4)
+    }
+    0
+}
+
+test "sidebar drag never requests a copy or move" {
+    assert pin_effect(true,7) == 4
+    assert pin_effect(true,3) == 0
+    assert pin_effect(false,7) == 0
 }
 
 test "sidebar drag paths cannot introduce another line into the favorites profile" {

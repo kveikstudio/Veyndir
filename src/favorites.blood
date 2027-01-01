@@ -5,9 +5,13 @@ namespace veyndir
 extern service PinStore {
     fn read(@ptr section: [u16], @ptr key: [u16], @ptr fallback: [u16], @ptr mut out: [u16], capacity: u32, @ptr file: [u16]) -> u32 = "GetPrivateProfileStringW"
     fn compare(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
-    fn save(@ptr section: [u16], @ptr key: [u16], @ptr path: [u16], @ptr file: [u16], remove: i32) -> i32 = "lx_pin_save"
+    fn save(@ptr section: [u16], @ptr key: [u16], @ptr path: [u16], @ptr file: [u16]) -> i32 = "WritePrivateProfileStringW"
+    fn erase(@ptr section: [u16], @ptr key: [u16], empty: u64, @ptr file: [u16]) -> i32 = "WritePrivateProfileStringW"
     fn add(@ptr path: [u16]) = "lx_pin_add"
-    fn known(index: i32) = "lx_place_known"
+    fn known(index: i32, path: u64) = "lx_place_known"
+    fn key(index: i32) -> u64 = "lx_place_key"
+    fn folder(id: u64, flags: u32, token: u64, mut path: u64) -> i32 = "SHGetKnownFolderPath"
+    fn release(path: u64) = "CoTaskMemFree"
     fn drives() -> u32 = "GetLogicalDrives"
     fn drive(@ptr path: [u16]) = "lx_place_drive"
 }
@@ -19,20 +23,23 @@ fn read_pin(file: [u16], slot: u64, mut out: [u16]) -> u32 needs { PinStore } {
     PinStore.read(pin_section,key,[0u16],mut out,260,file)
 }
 
-@export("lx_pins_load")
-pub fn pins_load(file: [u16]) {
-    provide { PinStore } {
-        let path = [0u16;260]
-        for slot in 0..10 {
-            if read_pin(file,slot,mut path) != 0 { PinStore.add(path) }
-        }
+fn pins_load(file: [u16]) needs { PinStore } {
+    let path = [0u16;260]
+    for slot in 0..10 {
+        if read_pin(file,slot,mut path) != 0 { PinStore.add(path) }
     }
 }
 
 @export("lx_places")
 pub fn places() {
     provide { PinStore } {
-        for i in 0..6 { PinStore.known(i.to_i32()) }
+        for i in 0..6 {
+            let path = 0u64
+            if PinStore.folder(PinStore.key(i.to_i32()),0x4000,0,mut path) >= 0 {
+                PinStore.known(i.to_i32(),path)
+            }
+            if path != 0 { PinStore.release(path) }
+        }
         let drives = PinStore.drives()
         for i in 0..26 {
             if (drives & (1u32 << i.to_u32())) != 0 {
@@ -92,7 +99,9 @@ pub fn pins_apply(file: [u16], paths: [u16], count: i32, capacity: i32, toggle: 
             let remove = if plan >= 10 { 1i32 } else { 0i32 }
             let slot = (plan%10).to_u64()
             let key = [48u16+slot.to_u16(),0]
-            if PinStore.save(pin_section,key,path,file,remove) == 0 { break }
+            let saved = if remove != 0 { PinStore.erase(pin_section,key,0,file) }
+                else { PinStore.save(pin_section,key,path,file) }
+            if saved == 0 { break }
             let start = slot*260
             if remove != 0 { stored[start] = 0 }
             else { for j in 0..n+1 { stored[start+j] = path[j] } }

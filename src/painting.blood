@@ -53,7 +53,6 @@ extern service Drawing {
     fn begin(hwnd: u64, @ptr mut paint: [u64]) -> u64 = "BeginPaint"
     fn end(hwnd: u64, @ptr paint: [u64]) -> i32 = "EndPaint"
     fn tabRect(hwnd: u64, msg: u32, index: u64, mut rect: WinRect) -> i64 = "SendMessageW"
-    fn tabCaption(hwnd: u64, index: i32, mut text: [u16]) -> i32 = "lx_tab_caption"
     fn send(hwnd: u64, msg: u32, word: u64, detail: u64) -> i64 = "SendMessageW"
     fn track(mut tracking: MouseTracking) -> i32 = "TrackMouseEvent"
     fn invalidate(hwnd: u64, area: u64, erase: i32) -> i32 = "InvalidateRect"
@@ -135,7 +134,7 @@ pub fn pin_window(hwnd: u64, msg: u32, w: u64, l: u64, id: u64, callback: u64) -
     }
 }
 
-fn paint_tabs(hwnd: u64, dc: u64) needs { Drawing } {
+fn paint_tabs(hwnd: u64, dc: u64) needs { Drawing, DesignApi } {
     let style = PaintStyle {}
     Drawing.style(mut style)
     let r = WinRect {}
@@ -149,7 +148,7 @@ fn paint_tabs(hwnd: u64, dc: u64) needs { Drawing } {
     for i in 0..count.to_u64() {
         let b = WinRect {}
         if Drawing.tabRect(hwnd,0x130a,i,mut b) == 0 || b.right < 0 || b.left >= r.right { continue }
-        if Drawing.tabCaption(hwnd,i.to_i32(),mut label) == 0 { continue }
+        if design_tab(hwnd,i,mut label) == 0 { continue }
         b.top = paint_px(1,dpi)
         b.bottom = r.bottom+paint_px(6,dpi)
         b.right -= paint_px(4,dpi)
@@ -166,7 +165,7 @@ fn paint_tabs(hwnd: u64, dc: u64) needs { Drawing } {
 
 @export("lx_win_tabs")
 pub fn tabs_window(hwnd: u64, msg: u32, w: u64, l: u64, id: u64, data: u64) -> i64 {
-    provide { Drawing } {
+    provide { Drawing, DesignApi } {
         if msg == 20 { return 1 }
         if msg == 15 {
             let paint = [0u64;9]

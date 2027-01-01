@@ -15,8 +15,8 @@ A small, keyboard-friendly Windows 11 x64 file manager by Kveik Studio. Jump str
 3. Try the three-step tour. Type a few letters, press Enter, then try **Ctrl+Space** on the sample file. Pick an appearance and finish, or skip the tour. Reopen it from **… → Getting started**.
 
 ```powershell
-Get-FileHash .\Veyndir-0.18.0-windows-x64-unsigned.zip -Algorithm SHA256
-Get-Content .\Veyndir-0.18.0-windows-x64-unsigned.zip.sha256
+Get-FileHash .\Veyndir-0.19.0-windows-x64-unsigned.zip -Algorithm SHA256
+Get-Content .\Veyndir-0.19.0-windows-x64-unsigned.zip.sha256
 ```
 
 | Find a folder | Try the shelf | Choose a theme |
@@ -68,16 +68,19 @@ Open **… → Settings → Thumbnails** to enable [small photos in Details](doc
 
 ## Startup and memory
 
-[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.18.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
+[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.19.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
 
-On one Windows 11 PC, these medians use 25 warm launches for timing and a separate ten-round series for memory. Background load varied. The 0.18.0 EXE is 779.5 KiB.
+Veyndir 0.19.0 uses Blood for **81.3% of source lines**, up from 66.6% in [b62e567](https://github.com/kveikstudio/Veyndir/commit/b62e567). The unsigned executable is 932.5 KiB. See [the implementation map](docs/Blood.md).
 
-| Files | Visible, 0.17.0 → 0.18.0 | Responding, 0.17.0 → 0.18.0 | Private MiB, 0.17.0 → 0.18.0 |
-| ---: | ---: | ---: | ---: |
-| 100 | 35.4 → 35.6 ms | 52.6 → 52.9 ms | 3.570 → 3.550 |
-| 2,000 | 35.7 → 35.5 ms | 57.2 → 56.9 ms | 3.720 → 3.715 |
+The table compares that development commit with 0.19.0. Times are medians from two series of 21 warm launches per folder and build on Windows 11. Private memory comes from a separate five-round test.
 
-In 25 warm starts per folder, median response time changed by +0.3 ms at 100 files and −0.3 ms at 2,000 files. Private memory in the ten-round run changed by −0.020 and −0.005 MiB respectively. Listing 20,000 files took 131.92 ms versus 131.35 ms. Small differences can reflect system load. [Large folder results and filtering](metrics/comparison.md#large-folder-and-regex-filtering)
+| Files | Responsive, first series | Responsive, repeat | Private MiB |
+| --- | ---: | ---: | ---: |
+| 100 | 129.6 → 149.3 ms | 90.2 → 82.2 ms | 3.57 → 3.55 |
+| 2,000 | 149.0 → 160.4 ms | 83.2 → 89.3 ms | 3.71 → 3.73 |
+
+Background load varied considerably. At 2,000 files both startup series were slower for 0.19.0. The full list of 20,000 files appeared in 212.36 ms versus 230.43 ms, with 5.664 versus 5.633 MiB of private memory. [Large folder results and filtering](metrics/comparison.md#large-folder-and-regex-filtering)
+
 
 **Thumbnails.** Press Ctrl+G for the gallery and Ctrl+wheel to zoom. The gallery loads visible items in the background. Photos in Details are optional. The pixel cache is bounded at 10.89 MiB. A separate decoder can briefly use considerably more for a video or PDF. [Measured memory, formats and limits](metrics/comparison.md#thumbnail-memory)
 

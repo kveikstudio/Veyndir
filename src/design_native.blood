@@ -1,0 +1,157 @@
+namespace veyndir
+
+extern service DesignChooser {
+    @indirect fn choose(proc: u64, @ptr mut dialog: [u64]) -> i32
+}
+
+extern service DesignApi {
+    fn text(@ptr mut buffer: [u16]) -> u64 = "lx_design_text"
+    fn item(hwnd: u64, message: u32, index: u64, @ptr mut item: [u64]) -> i64 = "SendMessageW"
+    fn custom() -> u64 = "lx_theme_custom"
+    fn symbol(index: i32) -> u64 = "lx_design_symbol"
+    fn undo() -> i32 = "lx_design_undo"
+    fn thumbnail(note: u64) = "lx_design_thumb"
+    fn tags(note: u64) = "lx_design_tags"
+}
+
+// HDITEMW and TCITEMW borrow the caller's UTF-16 buffer for SendMessageW only.
+fn design_heading(hwnd: u64, index: u64, mut text: [u16]) -> i32 needs { DesignApi } {
+    let item = [0u64;9]
+    item[0] = 6
+    item[1] = DesignApi.text(mut text)
+    item[3] = text.len()
+    let _ = DesignApi.item(hwnd,0x120b,index,mut item)
+    (item[3] >> 32).to_i32()
+}
+
+fn design_tab(hwnd: u64, index: u64, mut text: [u16]) -> i32 needs { DesignApi } {
+    let item = [0u64;5]
+    item[0] = 1
+    item[2] = DesignApi.text(mut text)
+    item[3] = text.len()
+    DesignApi.item(hwnd,0x133c,index,mut item).to_i32()
+}
+
+// Load the common dialog only for an explicit custom color request.
+fn design_color(hwnd: u64, initial: u32) -> u32 needs { DesignApi, ThemeApi, Windows, OfficeIO, DesignChooser } {
+    let dll = OfficeIO.load([99u16,111,109,100,108,103,51,50,46,100,108,108,0],0,0x800)
+    let choose = if dll != 0 { OfficeIO.symbol(dll,b"ChooseColorW\0") } else { 0u64 }
+    let color = 0xffffffffu32
+    if choose == 0 {
+        let _ = ThemeApi.error(hwnd,Windows.string(733),[86u16,101,121,110,100,105,114,0],16)
+    } else {
+        let dialog = [0u64;9]
+        dialog[0] = 72
+        dialog[1] = hwnd
+        dialog[3] = initial.to_u64()
+        dialog[4] = DesignApi.custom()
+        dialog[5] = 0x83
+        if DesignChooser.choose(choose,mut dialog) != 0 { color = dialog[3].to_u32() }
+    }
+    if dll != 0 { let _ = OfficeIO.unload(dll) }
+    color
+}
+
+fn design_label_id(index: i32) -> i32 {
+    if index == 7 { 45 } else if index < 7 { index+104 } else { index+103 }
+}
+
+@export("lx_design_label")
+pub fn design_label(index: i32) -> u64 {
+    provide { DesignApi, FrameGdi } {
+        if index < 2 { return DesignApi.symbol(index) }
+        FrameGdi.ui(design_label_id(index))
+    }
+}
+
+@export("lx_design_tips")
+pub fn design_tips(owner: u64, target: u64, controls: [u64]) -> i32 {
+    provide { FrameGdi } {
+        if FrameGdi.parent(target) != owner { return 0 }
+        let id = FrameGdi.id(target)
+        if id < 100 || id >= 118 { return 0 }
+        let names = [0u64;18]
+        for i in 0u64..18 { names[i] = design_label(i.to_i32()) }
+        frame_tips(owner,target,controls,names)
+    }
+}
+
+@export("lx_design_path")
+pub fn design_path(owner: u64, bar: u64, address: u64, path: [u16], hits: [i32], mut target: [u16]) {
+    provide { FrameGdi, MainUI, Events } {
+        let end = frame_hit(bar,path,hits)
+        if end > 0 && end.to_u64() <= path.len() && end.to_u64() < target.len() {
+            for i in 0u64..end.to_u64() { target[i] = path[i] }
+            target[end.to_u64()] = 0
+            main_post(owner,8)
+            return
+        }
+        let _ = FrameGdi.show(bar,0)
+        let _ = FrameGdi.show(address,4)
+        let _ = Events.focus(address)
+        let _ = Events.send(address,0xb1,0,0xffffffffffffffff)
+    }
+}
+
+@export("lx_design_draw")
+pub fn design_draw(note: u64, bar: u64, side: u64, base: i32, lang: i32, gallery: i32, search: i32,
+                   count: u32, path: [u16], mut hits: [i32], mut hit_count: i32) {
+    provide { DesignApi, std.Unsafe } {
+        let hwnd = std.ffi.Ptr.from_raw<u64>(note+24).read()
+        let dc = std.ffi.Ptr.from_raw<u64>(note+32).read()
+        let rect = std.ffi.Ptr.from_raw<i32>(note+40)
+        let area = frame_area(rect.read(),rect.read_at(1),rect.read_at(2),rect.read_at(3))
+        let down = std.ffi.Ptr.from_raw<u32>(note+16).read() & 1
+        if hwnd == bar {
+            hit_count = paint_frame_path(dc,area,path[..path_length(path)],mut hits)
+        } else if hwnd == side {
+            let item = std.ffi.Ptr.from_raw<i32>(note+8).read()
+            paint_place(side,dc,area,item,down.to_i32(),base)
+        } else {
+            let id = std.ffi.Ptr.from_raw<u32>(note+4).read()
+            if id < 100 || id >= 118 { return }
+            let i = id-100
+            let flags = down
+            if lang != 0 { flags = flags | 2 }
+            if gallery != 0 { flags = flags | 4 }
+            if i == 8 && DesignApi.undo() == 0 { flags = flags | 8 }
+            if search != 0 { flags = flags | 16 }
+            paint_frame_button(hwnd,dc,area,i.to_u64(),design_label(i.to_i32()),flags,count)
+        }
+    }
+}
+
+@export("lx_design_detail")
+pub fn design_detail(note: u64, thumbs: u32, rows: u64, visible: i32, largest: u64, list: u64) -> i64 {
+    provide { DesignApi, std.Unsafe } {
+        let stage = std.ffi.Ptr.from_raw<u32>(note+24).read()
+        if stage == 1 { return 0x20 }
+        if stage == 0x10001 { return 0x30 }
+        if stage != 0x30001 && stage != 0x10002 { return 0 }
+        let index = std.ffi.Ptr.from_raw<u64>(note+56).read()
+        let sub = stage == 0x30001
+        if !sub {
+            if (thumbs & 1) != 0 { DesignApi.thumbnail(note) }
+            DesignApi.tags(note)
+        }
+        if visible <= 0 || index >= visible.to_u64() || rows == 0 { return 0 }
+        let row = std.ffi.Ptr.from_raw<u64>(rows).read_at(index)
+        if row == 0 { return 0 }
+        let attr = std.ffi.Ptr.from_raw<u32>(row+16).read()
+        let bytes = std.ffi.Ptr.from_raw<u64>(row).read()
+        let dc = std.ffi.Ptr.from_raw<u64>(note+32).read()
+        let column = if sub { std.ffi.Ptr.from_raw<i32>(note+88).read() } else { 0i32 }
+        let color = 0u32
+        let result = frame_detail(stage,column,attr,bytes,largest,list,index,dc,mut color)
+        if sub { std.ffi.MutPtr.from_raw<u32>(note+80).write(color) }
+        result.to_i64()
+    }
+}
+
+test "toolbar IDs preserve the nonsequential localized caption" {
+    assert design_label_id(2) == 106
+    assert design_label_id(6) == 110
+    assert design_label_id(7) == 45
+    assert design_label_id(8) == 111
+    assert design_label_id(17) == 120
+}

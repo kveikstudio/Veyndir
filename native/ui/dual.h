@@ -19,74 +19,40 @@ extern DualData *lx_pane_receive(DualMailbox *,int);
 static volatile LONG dualSerial;
 static int dualLoading;
 static const WCHAR *dualPath(void) { return dualData ? dualData->path : NULL; }
-static void dualFree(DualData *d)
-{
-    if (!d) return;
-    if (d->watch && d->watch!=INVALID_HANDLE_VALUE) FindCloseChangeNotification(d->watch);
-    for (int i=0;i<d->count;i++) free(d->rows[i]);
-    free(d->rows);
-    free(d);
-}
-static int __cdecl dualSort(const void *x,const void *y)
-{
-    const Row *a=*(Row *const *)x,*b=*(Row *const *)y;
-    if ((a->attr ^ b->attr)&DIR) return (a->attr&DIR)?-1:1;
-    return StrCmpLogicalW(a->name,b->name);
-}
+_Static_assert(sizeof(DualData)==65568 && offsetof(DualData,count)==8 && offsetof(DualData,watch)==24,"PaneData layout");
+extern void lx_pane_dispose(DualData *);
+static void dualFree(DualData *d){lx_pane_dispose(d);}
+extern int __cdecl lx_pane_compare(const void *,const void *);
 extern int lx_pane_read(DualData *,const WCHAR *,size_t,LONG,int,HANDLE *);
 extern int lx_pane_path(const WCHAR *,size_t,WCHAR *,size_t);
 int lx_pane_active(LONG serial){return serial==dualSerial;}
-void lx_pane_sort(DualData *d){qsort(d->rows,d->count,sizeof *d->rows,dualSort);}
-int lx_pane_append(DualData *d,const WIN32_FIND_DATAW *f,int grow)
-{
-    if(grow){
-        Row **p=realloc(d->rows,(size_t)grow*sizeof *p);
-        if(!p)return 0;
-        d->rows=p;
-    }
-    Row *r=calloc(1,sizeof *r+sizeof(WCHAR)*wcslen(f->cFileName));
-    if(!r)return 0;
-    r->attr=f->dwFileAttributes;
-    r->bytes=bytes(f);
-    wcscpy(r->name,f->cFileName);
-    d->rows[d->count++]=r;
-    return 1;
-}
+void lx_pane_sort(DualData *d){qsort(d->rows,d->count,sizeof *d->rows,lx_pane_compare);}
 void lx_pane_scan_native(DualData *d)
 {
     d->failed=lx_pane_read(d,d->path,wcslen(d->path)+1,d->serial,d->hidden,&d->watch);
 }
-void lx_pane_dispose(DualData *d){dualFree(d);}
+
 static void dualCancel(void)
 {
     InterlockedIncrement(&dualSerial);
     lx_pane_receive(&dualMail,1);
     dualLoading=0;
 }
-static void dualLoad(const WCHAR *path)
+extern void lx_pane_load_path(const WCHAR *,size_t);
+int lx_pane_begin(DualData *d)
 {
-    if(!path){issue(UI(411));return;}
-    DualData *d=calloc(1,sizeof *d);
-    int error=d ? lx_pane_path(path,wcslen(path)+1,d->path,N) : 412;
-    if(error){free(d);issue(UI(error));return;}
     d->hidden=flags&1;
     dualCancel();
     d->serial=dualSerial;
     dualLoading=lx_pane_submit(&dualMail,lx_pane_worker,d);
-    if (!dualLoading) { dualFree(d); issue(UI(413)); return; }
-    SetWindowTextW(dualAddr,path);
-    SetTimer(dualHost,1,25,NULL);
+    return dualLoading;
 }
-static void dualTransfer(int right)
+int lx_pane_batch(int right)
 {
-    if(busy || dualLoading || !dualData)return;
     FileBatch b={.list=right?list:dualList,.rows=right?view:dualData->rows,
                  .visible=right?visible:dualData->count,
                  .source=right?cwd:dualPath(),.target=right?dualPath():cwd};
-    if(selectionCommand(&b,right?1:2)){
-        if(right)dualLoad(dualPath());
-        else post(4);
-    }
+    return selectionCommand(&b,right?1:2);
 }
 
 typedef struct {
@@ -119,10 +85,9 @@ void lx_pane_attach(const PaneWindow *p)
     dualButtons[3]=p->toLeft;dualButtons[4]=p->toRight;
 }
 void lx_pane_layout(void){layout();}
-void lx_pane_load(const WCHAR *path){dualLoad(path);}
-void lx_pane_load_buffer(const WCHAR *path){dualLoad(path);}
+void lx_pane_load(const WCHAR *path){lx_pane_load_path(path?path:L"",path?wcslen(path)+1:1);}
+void lx_pane_load_buffer(const WCHAR *path){lx_pane_load_path(path?path:L"",path?wcslen(path)+1:1);}
 void lx_pane_toggle(void){dualToggle();}
-void lx_pane_transfer(int right){dualTransfer(right);}
 void lx_pane_drop(void)
 {
     dualCancel();

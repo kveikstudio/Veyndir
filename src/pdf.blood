@@ -1,43 +1,16 @@
 namespace veyndir
 
-// Each worker lends one zeroed stack context holding typed WinRT interfaces.
 extern service Pdf {
     fn drive_number(@ptr path: [u16]) -> i32 = "PathGetDriveNumberW"
     fn final_name(fd: u64, buffer: u64, capacity: u32, flags: u32) -> u32 = "GetFinalPathNameByHandleW"
     fn load(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
     fn unload(module: u64) -> i32 = "FreeLibrary"
-    fn start(ctx: u64, base: u64, sh: u64) -> i32 = "lx_pdf_start"
     fn stream(@ptr path: [u16], access: u32, attrs: u32, create: i32, template: u64, mut src: u64) -> i32 = "SHCreateStreamOnFileEx"
     fn memory(handle: u64, release: i32, mut dest: u64) -> i32 = "CreateStreamOnHGlobal"
-    fn open(ctx: u64, src: u64) -> i32 = "lx_pdf_open"
-    fn count(ctx: u64, mut pages: u32) -> i32 = "lx_pdf_count"
-    fn page(ctx: u64, index: u32, mut w: f64, mut h: f64) -> i32 = "lx_pdf_page"
-    fn options(ctx: u64, w: u32, h: u32) -> i32 = "lx_pdf_options"
-    fn render(ctx: u64, dest: u64) -> i32 = "lx_pdf_render_page"
-    fn status(ctx: u64, mut state: i32) -> i32 = "lx_pdf_status"
-    fn cancel(ctx: u64) = "lx_pdf_cancel"
     fn ticks() -> u64 = "GetTickCount64"
     fn sleep(ms: u32) = "Sleep"
-    fn frame(ctx: u64, mut w: u32, mut h: u32) -> i32 = "lx_pdf_frame"
     fn allocate(size: u64) -> u64 = "malloc"
     fn free(addr: u64) = "free"
-    fn copy(ctx: u64, stride: u32, size: u32, pixels: u64) -> i32 = "lx_pdf_copy"
-    fn close(ctx: u64) = "lx_pdf_close"
-}
-
-fn pdf_wait(ctx: u64) -> i32 needs { Pdf } {
-    let start = Pdf.ticks()
-    let state = 0i32
-    while true {
-        let hr = Pdf.status(ctx,mut state)
-        if hr < 0 || state != 0 { return hr }
-        if Pdf.ticks()-start > 20000 {
-            Pdf.cancel(ctx)
-            return 0x800705b4u32.to_i32()
-        }
-        Pdf.sleep(5)
-    }
-    0
 }
 
 fn pdf_fit(x: f64, y: f64, max_w: u32, max_h: u32) -> (u32,u32) {
@@ -53,41 +26,96 @@ fn pdf_fit(x: f64, y: f64, max_w: u32, max_h: u32) -> (u32,u32) {
     (w,h)
 }
 
-fn pdf_page(ctx: u64, path: [u16], index: u32, mut width: u32, mut height: u32,
-            mut pixels: u64, mut pages: u32) -> i32 needs { Pdf } {
-    let src = 0u64
-    let dest = 0u64
-    let hr = Pdf.stream(path,0x40,0x80,0,0,mut src)
+// Windows x64 WinRT and WIC. Slots are from windows.data.pdf.h,
+// asyncinfo.h and wincodec.h. Keep all module handles and COM objects
+// local to one invocation on the preview or thumbnail thread.
+extern service PdfAbi {
+    fn symbol(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    fn create(@ptr cls: [u32], outer: u64, flags: u32, @ptr iid: [u32], mut obj: u64) -> i32 = "CoCreateInstance"
+    @indirect fn init(fp: u64, mode: u32) -> i32
+    @indirect fn finish(fp: u64)
+    @indirect fn stringNew(fp: u64, @ptr name: [u16], count: u32, mut out: u64) -> i32
+    @indirect fn dropString(fp: u64, name: u64) -> i32
+    @indirect fn wrap(fp: u64, stream: u64, flags: u32, @ptr iid: [u32], mut out: u64) -> i32
+    @indirect fn query(fp: u64, obj: u64, @ptr iid: [u32], mut out: u64) -> i32
+    @indirect fn get(fp: u64, obj: u64, mut out: u64) -> i32
+    @indirect fn number(fp: u64, obj: u64, mut out: u32) -> i32
+    @indirect fn put(fp: u64, obj: u64, value: u32) -> i32
+    @indirect fn call(fp: u64, obj: u64) -> i32
+    @indirect fn open(fp: u64, obj: u64, stream: u64, mut out: u64) -> i32
+    @indirect fn item(fp: u64, obj: u64, index: u32, mut out: u64) -> i32
+    @indirect fn dimensions(fp: u64, obj: u64, @ptr mut size: [f32]) -> i32
+    @indirect fn render(fp: u64, obj: u64, stream: u64, options: u64, mut out: u64) -> i32
+    @indirect fn seek(fp: u64, obj: u64, offset: i64, origin: u32, pos: u64) -> i32
+    @indirect fn decoder(fp: u64, obj: u64, stream: u64, vendor: u64, cache: u32, mut out: u64) -> i32
+    @indirect fn size(fp: u64, obj: u64, mut w: u32, mut h: u32) -> i32
+    @indirect fn convert(fp: u64, obj: u64, source: u64, @ptr format: [u32], dither: u32, palette: u64, alpha: f64, mode: u32) -> i32
+    @indirect fn copy(fp: u64, obj: u64, rect: u64, stride: u32, size: u32, pixels: u64) -> i32
+}
+
+fn pdf_slot(obj: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let vtable = std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(vtable).read_at(index)
+}
+
+fn pdf_release(obj: u64) needs { std.Unsafe, PdfAbi } {
+    if obj != 0 { let _ = PdfAbi.call(pdf_slot(obj,2),obj) }
+}
+
+fn pdf_delete(fp: u64, name: u64) needs { std.Unsafe, PdfAbi } {
+    let _ = PdfAbi.dropString(fp,name)
+}
+
+fn pdf_wait(operation: u64) -> i32 needs { std.Unsafe, PdfAbi, Pdf } {
+    let info = 0u64
+    let hr = PdfAbi.query(pdf_slot(operation,0),operation,[0x36u32,0,0xc0,0x46000000],mut info)
     if hr < 0 { return hr }
-    hr = Pdf.open(ctx,src)
+    defer pdf_release(info)
+    let start = Pdf.ticks()
+    let state = 0u32
+    while true {
+        hr = PdfAbi.number(pdf_slot(info,7),info,mut state)
+        if hr < 0 || state != 0 { return hr }
+        if Pdf.ticks()-start > 20000 {
+            let _ = PdfAbi.call(pdf_slot(info,9),info)
+            return 0x800705b4u32.to_i32()
+        }
+        Pdf.sleep(5)
+    }
+    0
+}
+
+fn pdf_decode(dest: u64, mut width: u32, mut height: u32, mut pixels: u64) -> i32 needs { std.Unsafe, PdfAbi, Pdf } {
+    let hr = PdfAbi.seek(pdf_slot(dest,5),dest,0,0,0)
     if hr < 0 { return hr }
-    hr = pdf_wait(ctx)
+    let wic = 0u64
+    hr = PdfAbi.create([0xcacaf262u32,0x46159370,0x559f3ba1,0x0a4cda39],0,1,
+                       [0xec5ec8a9u32,0x4314c395,0xd754779c,0x70ff35a9],mut wic)
     if hr < 0 { return hr }
-    hr = Pdf.count(ctx,mut pages)
+    defer pdf_release(wic)
+    let decoder = 0u64
+    hr = PdfAbi.decoder(pdf_slot(wic,4),wic,dest,0,0,mut decoder)
     if hr < 0 { return hr }
-    if index >= pages { return 0x8000000bu32.to_i32() }
-    let x = 0.0
-    let y = 0.0
-    hr = Pdf.page(ctx,index,mut x,mut y)
+    defer pdf_release(decoder)
+    let frame = 0u64
+    hr = PdfAbi.item(pdf_slot(decoder,13),decoder,0,mut frame)
     if hr < 0 { return hr }
-    let (w,h) = pdf_fit(x,y,width,height)
-    if w == 0 { return 0x80070057u32.to_i32() }
-    hr = Pdf.options(ctx,w,h)
-    if hr < 0 { return hr }
-    hr = Pdf.memory(0,1,mut dest)
-    if hr < 0 { return hr }
-    hr = Pdf.render(ctx,dest)
-    if hr < 0 { return hr }
-    hr = pdf_wait(ctx)
-    if hr < 0 { return hr }
+    defer pdf_release(frame)
     let dw = 0u32
     let dh = 0u32
-    hr = Pdf.frame(ctx,mut dw,mut dh)
+    hr = PdfAbi.size(pdf_slot(frame,3),frame,mut dw,mut dh)
     if hr < 0 { return hr }
     if dw == 0 || dh == 0 || dw > 2400 || dh > 2400 { return 0x80070057u32.to_i32() }
+    let converter = 0u64
+    hr = PdfAbi.get(pdf_slot(wic,10),wic,mut converter)
+    if hr < 0 { return hr }
+    defer pdf_release(converter)
+    let bgra = [0x6fddc324u32,0x4bfe4e03,0x773d85b1,0x0fc98d76]
+    hr = PdfAbi.convert(pdf_slot(converter,8),converter,frame,bgra,0,0,0.0,0)
+    if hr < 0 { return hr }
     let data = Pdf.allocate((dw*dh*4).to_u64())
     if data == 0 { return 0x8007000eu32.to_i32() }
-    hr = Pdf.copy(ctx,dw*4,dw*dh*4,data)
+    hr = PdfAbi.copy(pdf_slot(converter,7),converter,0,dw*4,dw*dh*4,data)
     if hr < 0 { Pdf.free(data) }
     else {
         pixels = data
@@ -97,13 +125,106 @@ fn pdf_page(ctx: u64, path: [u16], index: u32, mut width: u32, mut height: u32,
     hr
 }
 
+fn pdf_page(base: u64, sh: u64, path: [u16], index: u32, mut width: u32, mut height: u32,
+            mut pixels: u64, mut pages: u32) -> i32 needs { std.Unsafe, PdfAbi, Pdf } {
+    let wrap = PdfAbi.symbol(sh,b"CreateRandomAccessStreamOverStream\0")
+    let init = PdfAbi.symbol(base,b"RoInitialize\0")
+    let finish = PdfAbi.symbol(base,b"RoUninitialize\0")
+    let make = PdfAbi.symbol(base,b"WindowsCreateString\0")
+    let drop = PdfAbi.symbol(base,b"WindowsDeleteString\0")
+    let factory = PdfAbi.symbol(base,b"RoGetActivationFactory\0")
+    let activate = PdfAbi.symbol(base,b"RoActivateInstance\0")
+    if wrap == 0 || init == 0 || finish == 0 || make == 0 || drop == 0 || factory == 0 || activate == 0 {
+        return 0x80004001u32.to_i32()
+    }
+    let hr = PdfAbi.init(init,1)
+    if hr < 0 { return hr }
+    defer PdfAbi.finish(finish)
+    // Windows.Data.Pdf.PdfDocument
+    let name = [87u16,105,110,100,111,119,115,46,68,97,116,97,46,80,100,102,46,80,100,102,68,111,99,117,109,101,110,116]
+    let docName = 0u64
+    hr = PdfAbi.stringNew(make,name,name.len().to_u32(),mut docName)
+    if hr < 0 { return hr }
+    defer pdf_delete(drop,docName)
+    let api = 0u64
+    hr = PdfAbi.query(factory,docName,[0x433a0b5fu32,0x4788c007,0x1408f290,0x9925923d],mut api)
+    if hr < 0 { return hr }
+    defer pdf_release(api)
+    let src = 0u64
+    hr = Pdf.stream(path,0x40,0x80,0,0,mut src)
+    if hr < 0 { return hr }
+    defer pdf_release(src)
+    let streamId = [0x905a0fe1u32,0x11dfbc53,0x1e00498c,0xda86c64f]
+    let input = 0u64
+    hr = PdfAbi.wrap(wrap,src,0,streamId,mut input)
+    if hr < 0 { return hr }
+    defer pdf_release(input)
+    let load = 0u64
+    hr = PdfAbi.open(pdf_slot(api,8),api,input,mut load)
+    if hr < 0 { return hr }
+    defer pdf_release(load)
+    hr = pdf_wait(load)
+    if hr < 0 { return hr }
+    let doc = 0u64
+    hr = PdfAbi.get(pdf_slot(load,8),load,mut doc)
+    if hr < 0 { return hr }
+    defer pdf_release(doc)
+    hr = PdfAbi.number(pdf_slot(doc,7),doc,mut pages)
+    if hr < 0 { return hr }
+    if index >= pages { return 0x8000000bu32.to_i32() }
+    let page = 0u64
+    hr = PdfAbi.item(pdf_slot(doc,6),doc,index,mut page)
+    if hr < 0 { return hr }
+    defer pdf_release(page)
+    let size = [0.0f32;2]
+    hr = PdfAbi.dimensions(pdf_slot(page,10),page,mut size)
+    if hr < 0 { return hr }
+    let (w,h) = pdf_fit(size[0].to_f64(),size[1].to_f64(),width,height)
+    if w == 0 { return 0x80070057u32.to_i32() }
+    // Windows.Data.Pdf.PdfPageRenderOptions
+    let className = [87u16,105,110,100,111,119,115,46,68,97,116,97,46,80,100,102,46,80,100,102,80,97,103,101,82,101,110,100,101,114,79,112,116,105,111,110,115]
+    let optName = 0u64
+    hr = PdfAbi.stringNew(make,className,className.len().to_u32(),mut optName)
+    if hr < 0 { return hr }
+    defer pdf_delete(drop,optName)
+    let instance = 0u64
+    hr = PdfAbi.get(activate,optName,mut instance)
+    if hr < 0 { return hr }
+    defer pdf_release(instance)
+    let opts = 0u64
+    hr = PdfAbi.query(pdf_slot(instance,0),instance,[0x3c98056fu32,0x4c29b7cf,0xd952049a,0x25f46702],mut opts)
+    if hr < 0 { return hr }
+    defer pdf_release(opts)
+    hr = PdfAbi.put(pdf_slot(opts,9),opts,w)
+    if hr < 0 { return hr }
+    hr = PdfAbi.put(pdf_slot(opts,11),opts,h)
+    if hr < 0 { return hr }
+    let dest = 0u64
+    hr = Pdf.memory(0,1,mut dest)
+    if hr < 0 { return hr }
+    defer pdf_release(dest)
+    let output = 0u64
+    hr = PdfAbi.wrap(wrap,dest,0,streamId,mut output)
+    if hr < 0 { return hr }
+    defer pdf_release(output)
+    let render = 0u64
+    hr = PdfAbi.render(pdf_slot(page,7),page,output,opts,mut render)
+    if hr < 0 { return hr }
+    defer pdf_release(render)
+    hr = pdf_wait(render)
+    if hr < 0 { return hr }
+    hr = PdfAbi.call(pdf_slot(render,8),render)
+    if hr < 0 { return hr }
+    pdf_decode(dest,mut width,mut height,mut pixels)
+}
+
 @export("lx_pdf_render")
-pub fn pdf_render(ctx: u64, path: [u16], index: u32, mut width: u32, mut height: u32,
+pub fn pdf_render(path: [u16], index: u32, mut width: u32, mut height: u32,
                   mut pixels: u64, mut pages: u32) -> i32 {
     pixels = 0
     pages = 0
     if width == 0 || height == 0 || path.len() == 0 || path[path.len()-1] != 0 { return 0x80070057u32.to_i32() }
-    provide { Directory, Pdf } {
+    provide { std.Unsafe, Directory, Pdf, PdfAbi } {
         let attrs = Directory.attributes(path)
         if attrs == 0xffffffff {
             let err = Directory.error()
@@ -116,9 +237,7 @@ pub fn pdf_render(ctx: u64, path: [u16], index: u32, mut width: u32, mut height:
         let sh = Pdf.load([115u16,104,99,111,114,101,46,100,108,108,0],0,0x800)
         let hr = 0x80004001u32.to_i32()
         if base != 0 && sh != 0 {
-            hr = Pdf.start(ctx,base,sh)
-            if hr >= 0 { hr = pdf_page(ctx,path,index,mut width,mut height,mut pixels,mut pages) }
-            Pdf.close(ctx)
+            hr = pdf_page(base,sh,path,index,mut width,mut height,mut pixels,mut pages)
         }
         if sh != 0 { let _ = Pdf.unload(sh) }
         if base != 0 { let _ = Pdf.unload(base) }

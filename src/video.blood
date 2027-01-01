@@ -7,13 +7,7 @@ extern service Video {
     fn uninit() = "CoUninitialize"
     fn load(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
     fn unload(module: u64) -> i32 = "FreeLibrary"
-    fn source(ctx: u64, @ptr path: [u16], platform: u64, rw: u64, mut duration: i64) -> i32 = "lx_video_source"
-    fn shutdown(ctx: u64) = "lx_video_shutdown"
-    fn convert(ctx: u64, mw: i32, mh: i32, mut w: i32, mut h: i32) -> u64 = "lx_video_convert"
     fn free(addr: u64) = "free"
-    fn seek(ctx: u64, target: i64) -> i32 = "lx_video_seek"
-    fn read(ctx: u64, mut stamp: i64) -> i32 = "lx_video_read"
-    fn drop(ctx: u64) = "lx_video_drop"
     fn wait(event: u64, milliseconds: u32) -> u32 = "WaitForSingleObject"
     fn clock() -> u64 = "GetTickCount64"
 }
@@ -26,7 +20,7 @@ fn video_delay(stamp: i64, origin: i64, elapsed: u64) -> u32 {
     (due-elapsed).to_u32()
 }
 
-fn video_player(ctx: u64, wake: u64) -> i32 needs { Video, JobSystem, Drawing, std.Unsafe } {
+fn video_player(ctx: u64, wake: u64) -> i32 needs { Video, JobSystem, Drawing, std.Unsafe, MovieNative, VideoPixels } {
     let v = std.ffi.Ptr.from_raw<u64>(ctx).read()
     let payload = std.ffi.MutPtr.from_raw<Movie>(v+32)
     let hwnd = std.ffi.Ptr.from_raw<u64>(v).read()
@@ -48,7 +42,7 @@ fn video_player(ctx: u64, wake: u64) -> i32 needs { Video, JobSystem, Drawing, s
         if state.quit != 0 { return 1 }
         if state.seek >= 0 {
             target = state.seek
-            if Video.seek(ctx,target) == 0 { target = 0 }
+            if mf_seek(ctx,target) == 0 { target = 0 }
             need = 1
             origin = -1
             skips = 0
@@ -63,7 +57,7 @@ fn video_player(ctx: u64, wake: u64) -> i32 needs { Video, JobSystem, Drawing, s
             clock = Video.clock()
         }
         let stamp = 0i64
-        let result = Video.read(ctx,mut stamp)
+        let result = mf_read(ctx,mut stamp)
         if result == 0 { return 0 }
         if result == 1 {
             JobSystem.lock(v+24)
@@ -88,11 +82,11 @@ fn video_player(ctx: u64, wake: u64) -> i32 needs { Video, JobSystem, Drawing, s
         // Seek may land on an earlier keyframe. Limit pre-roll work.
         if stamp < target-330000 {
             skips += 1
-            if skips < 240 { Video.drop(ctx); continue }
+            if skips < 240 { mf_drop(ctx); continue }
         }
         let width = 0i32
         let height = 0i32
-        let data = Video.convert(ctx,0,0,mut width,mut height)
+        let data = mf_convert(ctx,0,0,mut width,mut height)
         if data == 0 { return 0 }
         if state.playing != 0 && need == 0 && stamp > origin {
             let delay = video_delay(stamp,origin,Video.clock()-clock)
@@ -121,7 +115,7 @@ fn video_player(ctx: u64, wake: u64) -> i32 needs { Video, JobSystem, Drawing, s
 
 @export("lx_video_play")
 pub fn play_video(ctx: u64, wake: u64) -> i32 {
-    provide { Video, JobSystem, Drawing, std.Unsafe } { video_player(ctx,wake) }
+    provide { Video, JobSystem, Drawing, std.Unsafe, MovieNative, VideoPixels } { video_player(ctx,wake) }
 }
 
 fn video_target(duration: i64, position: i64, delta: i32, fraction: i32) -> i64 {

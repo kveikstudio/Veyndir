@@ -16,7 +16,6 @@ fn size_window(mut first: i32, mut page: i32, width: i32, height: i32, origin: i
 
 extern service SizeQueue {
     fn origin(hwnd: u64, message: u32, word: u64, @ptr mut point: [i32]) -> i64 = "SendMessageW"
-    fn submit(row: u64) -> i32 = "lx_size_submit"
 }
 
 // Prefer visible folders, then advance a single cursor over the directory.
@@ -47,7 +46,7 @@ pub fn size_schedule(rows: [u64], view: [u64], mut next: i32, active: i32, pendi
     let running = active
     let left = pending
     if next < 0 { next = 0 }
-    provide { std.Unsafe, SizeQueue } {
+    provide { std.Unsafe, SizePanel, GrepPanel } {
         while available_jobs(running,left) > 0 {
             let row = 0u64
             if at < end && at < view.len() {
@@ -61,7 +60,7 @@ pub fn size_schedule(rows: [u64], view: [u64], mut next: i32, active: i32, pendi
             // Packed Row field at byte 24: state (3), mark (2), signed id (27).
             let bits = std.ffi.Ptr.from_raw<u32>(row+24).read()
             if (bits & 0x80000007) != 1 { continue }
-            if SizeQueue.submit(row) != 0 { running += 1 }
+            if size_submit(row) != 0 { running += 1 }
             else { left -= 1 }
         }
     }

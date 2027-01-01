@@ -18,14 +18,14 @@ extern service Navigation {
 
 // Open before replacing the current view. An empty directory still has
 // a valid listing even though FindFirstFileExW returned INVALID_HANDLE_VALUE.
-fn load_directory(path: [u16], options: i32) -> i32 needs { Ui, Navigation, Directory, DirectoryPage, MainUI, Events } {
+fn load_directory(path: [u16], options: i32) -> i32 needs { Ui, NavigationPaths, std.Unsafe, Navigation, Directory, DirectoryPage, MainUI, Events } {
     let n = path_length(path)
     if n == 0 || n >= path.len() { return 0 }
     let data = [0u16;296]
     let handle = start_listing(path[..n],mut data,0)
     if handle == 0 { Navigation.failed(); return 0 }
     let old = [0u16;32768]
-    let _ = Ui.seed(3,mut old)
+    let _ = seed_path(3,mut old)
     let same = Navigation.equal(old,path) == 0
     let highlight = [0u16;260]
     let length = path_length(old)

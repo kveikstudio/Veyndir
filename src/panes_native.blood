@@ -1,0 +1,95 @@
+namespace veyndir
+
+// Fixed prefix of DualData. Its trailing UTF-16 path and the rows belong
+// to the worker until publication. UI readers only see complete batches.
+@derive(Copy)
+@repr(C)
+struct PaneData {
+    rows: u64 = 0
+    count: i32 = 0
+    hidden: i32 = 0
+    failed: i32 = 0
+    serial: i32 = 0
+    watch: u64 = 0
+}
+
+extern service PaneNative {
+    fn logical(left: u64, right: u64) -> i32 = "StrCmpLogicalW"
+    fn close(watch: u64) -> i32 = "FindCloseChangeNotification"
+    fn create(n: u64, size: u64) -> u64 = "calloc"
+    fn begin(data: u64) -> i32 = "lx_pane_begin"
+    fn batch(right: i32) -> i32 = "lx_pane_batch"
+}
+
+@export("lx_pane_compare")
+pub fn pane_compare(left: u64, right: u64) -> i32 {
+    provide { std.Unsafe, PaneNative } {
+        let a = std.ffi.Ptr.from_raw<u64>(left).read()
+        let b = std.ffi.Ptr.from_raw<u64>(right).read()
+        let first = std.ffi.Ptr.from_raw<u32>(a+16).read() & 16
+        let second = std.ffi.Ptr.from_raw<u32>(b+16).read() & 16
+        if first != second { return if first != 0 { -1 } else { 1 } }
+        PaneNative.logical(a+28,b+28)
+    }
+}
+
+fn pane_append(ctx: u64, data: [u16], grow: i32) -> bool needs { std.Unsafe, RowMemory } {
+    let n = find_leaf(data)
+    if n == 0 { return false }
+    let slot = std.ffi.MutPtr.from_raw<PaneData>(ctx)
+    let pane = slot.read()
+    if grow > 0 {
+        let rows = RowMemory.resize(pane.rows,grow.to_u64()*8)
+        if rows == 0 { return false }
+        pane.rows = rows
+        slot.write(pane)
+    }
+    let item = RowMemory.allocate(32+n*2)
+    if item == 0 { return false }
+    let row = ListingRow { bytes: find_bytes(data), modified: 0, attr: find_attributes(data), cloud: 0, bits: 0 }
+    std.ffi.MutPtr.from_raw<ListingRow>(item).write(row)
+    let _ = RowMemory.copy(item+28,data[find_name..],(n+1)*2)
+    std.ffi.MutPtr.from_raw<u64>(pane.rows).write_at(pane.count.to_u64(),item)
+    pane.count += 1
+    slot.write(pane)
+    true
+}
+
+@export("lx_pane_dispose")
+pub fn pane_dispose(ctx: u64) {
+    if ctx == 0 { return }
+    provide { std.Unsafe, PaneNative, RowMemory } {
+        let d = std.ffi.Ptr.from_raw<PaneData>(ctx).read()
+        if d.watch != 0 && d.watch != invalid_find { let _ = PaneNative.close(d.watch) }
+        rows_free(d.rows,0,d.count)
+        RowMemory.release(ctx)
+    }
+}
+
+@export("lx_pane_load_path")
+pub fn pane_load_path(path: [u16]) {
+    provide { PaneNative, RowMemory, Ui, Pane, DirectoryPage } {
+        let target = [0u16;32768]
+        let error = pane_path(path,mut target)
+        if error != 0 { Ui.alertUser(error); return }
+        let data = PaneNative.create(1,65568)
+        if data == 0 { Ui.alertUser(412); return }
+        let _ = RowMemory.copy(data+32,target,(path_length(target)+1)*2)
+        if PaneNative.begin(data) == 0 { pane_dispose(data); Ui.alertUser(413); return }
+        let p = PaneWindow {}
+        Pane.state(mut p)
+        let _ = Pane.title(p.address,path)
+        let _ = DirectoryPage.timer(p.host,1,25,0)
+    }
+}
+
+fn pane_transfer(right: i32) needs { Pane, PaneNative, MainUI } {
+    let p = PaneWindow {}
+    Pane.state(mut p)
+    if p.busy != 0 || p.loading != 0 || p.path == 0 { return }
+    if PaneNative.batch(right) == 0 { return }
+    Pane.state(mut p)
+    if right != 0 {
+        if p.path != 0 { Pane.init(p.path) }
+    } else { let _ = MainUI.dispatch(p.owner,0x8001,4,0) }
+}

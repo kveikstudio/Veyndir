@@ -15,19 +15,19 @@ fn video_unload(a: u64,b: u64) needs { Video } {
 @export("lx_video_run")
 pub fn run_movie(ctx: u64, path: [u16], wake: u64) -> i32 {
     if path.len() < 5 || path[path.len()-1] != 0 || video_local(path[0..path.len()-1],0) == 0 { return 0 }
-    provide { Video, JobSystem, Drawing, std.Unsafe } {
+    provide { Video, JobSystem, Drawing, std.Unsafe, MovieNative, VideoPixels } {
         if Video.init(0,0) < 0 { return 0 }
         let (platform,rw) = video_modules()
         let result = 0i32
         let duration = 0i64
-        if platform != 0 && rw != 0 && Video.source(ctx,path,platform,rw,mut duration) != 0 {
+        if platform != 0 && rw != 0 && mf_source(ctx,path,platform,rw,mut duration) != 0 {
             let v = std.ffi.Ptr.from_raw<u64>(ctx).read()
             JobSystem.lock(v+24)
             std.ffi.MutPtr.from_raw<i64>(v+56).write(duration)
             JobSystem.unlock(v+24)
             result = video_player(ctx,wake)
         }
-        Video.shutdown(ctx)
+        mf_shutdown(ctx)
         Video.uninit()
         video_unload(platform,rw)
         result
@@ -37,30 +37,30 @@ pub fn run_movie(ctx: u64, path: [u16], wake: u64) -> i32 {
 @export("lx_video_thumb")
 pub fn movie_thumb(ctx: u64, path: [u16], mw: i32, mh: i32, mut width: i32, mut height: i32, mut seconds: u64) -> u64 {
     if path.len() < 5 || path[path.len()-1] != 0 || mw <= 0 || mh <= 0 || mw > 1024 || mh > 1024 { return 0 }
-    provide { Video } {
+    provide { Video, MovieNative, std.Unsafe, VideoPixels } {
         let (platform,rw) = video_modules()
         let pixels = 0u64
         let duration = 0i64
-        if platform != 0 && rw != 0 && Video.source(ctx,path,platform,rw,mut duration) != 0 {
+        if platform != 0 && rw != 0 && mf_source(ctx,path,platform,rw,mut duration) != 0 {
             if duration > 0 {
                 seconds = duration.to_u64()/10000000
                 if seconds == 0 { seconds = 1 }
                 if seconds > 1 {
                     let sample = if seconds < 20 { seconds } else { 20u64 }
-                    let _ = Video.seek(ctx,sample.to_i64()*1000000)
+                    let _ = mf_seek(ctx,sample.to_i64()*1000000)
                 }
             }
             let stamp = 0i64
             for _ in 0..8 {
-                let mode = Video.read(ctx,mut stamp)
+                let mode = mf_read(ctx,mut stamp)
                 if mode < 2 { break }
                 if mode == 3 {
-                    pixels = Video.convert(ctx,mw,mh,mut width,mut height)
+                    pixels = mf_convert(ctx,mw,mh,mut width,mut height)
                     break
                 }
             }
         }
-        Video.shutdown(ctx)
+        mf_shutdown(ctx)
         video_unload(platform,rw)
         pixels
     }

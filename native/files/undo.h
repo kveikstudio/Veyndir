@@ -35,7 +35,7 @@ extern U lx_undo_record(int,U,U,U);
 extern void lx_undo_free(U);
 _Static_assert(sizeof(UndoStep)==96 && offsetof(UndoStep,kind)==8 && offsetof(UndoStep,original)==16 &&
     offsetof(UndoStep,current)==24 && offsetof(UndoStep,binItem)==32 && offsetof(UndoStep,stamp)==40,"UndoStep ABI");
-extern U lx_undo_apply(U,int *);
+extern int lx_undo_apply(U *,size_t,U *);
 _Static_assert(UN_RENAME == 0 && UN_MKDIR == 1 && UN_COPY == 2 && UN_MOVE == 3 && UN_BIN == 4, "Blood UndoKind");
 _Static_assert(sizeof(BY_HANDLE_FILE_INFORMATION) == 13*sizeof(DWORD) && DIR == 16 && LINK == 1024, "Blood UndoStamp");
 static int canUndo(void)
@@ -80,168 +80,58 @@ static void rememberNew(const WCHAR *path)
     undoPush(undoRecord(UN_MKDIR, NULL, path, NULL));
 }
 
-// Per-source progress sink: a transaction may be partially cancelled.
-// Record only the successfully completed items with a concrete target.
-typedef struct
-{
+// The COM vtable uses native SDK types. Blood owns the per-source result
+// reference and rejects the shell's permanent-delete fallback.
+typedef struct {
     IFileOperationProgressSink iface;
     LONG refs;
     IShellItem *result;
-    int completed;
 } UndoSink;
+typedef IFileOperationProgressSink *UndoProgress;
+typedef IShellItem *UndoItem;
+_Static_assert(sizeof(UndoSink)==24 && offsetof(UndoSink,refs)==8 && offsetof(UndoSink,result)==16,
+               "Blood progress sink");
+_Static_assert(TSF_DELETE_RECYCLE_IF_POSSIBLE==0x80 &&
+    (FOF_NO_CONNECTED_ELEMENTS|FOFX_EARLYFAILURE|FOF_NOERRORUI)==0x102400 &&
+    (FOFX_RECYCLEONDELETE|FOF_ALLOWUNDO|FOF_WANTNUKEWARNING)==0x84040 &&
+    (FOF_RENAMEONCOLLISION|FOFX_PRESERVEFILEEXTENSIONS)==0x200008,"Blood shell flags");
 
-static ULONG STDMETHODCALLTYPE uAdd(IFileOperationProgressSink *p)
-{
-    return InterlockedIncrement(&((UndoSink *)p)->refs);
-}
-static ULONG STDMETHODCALLTYPE uRelease(IFileOperationProgressSink *p)
-{
-    UndoSink *s = (UndoSink *)p;
-    LONG refs = InterlockedDecrement(&s->refs);
-    if (!refs)
-    {
-        if (s->result)
-            IShellItem_Release(s->result);
-        free(s);
-    }
-    return refs;
-}
-static HRESULT STDMETHODCALLTYPE uQuery(IFileOperationProgressSink *p, REFIID iid, void **out)
-{
-    if (!out)
-        return E_POINTER;
-    *out = NULL;
-    if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IFileOperationProgressSink))
-        return E_NOINTERFACE;
-    *out = p;
-    uAdd(p);
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE uStart(IFileOperationProgressSink *p)
-{
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE uFinish(IFileOperationProgressSink *p, HRESULT hr)
-{
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE uPreRename(IFileOperationProgressSink *p, DWORD f, IShellItem *i, LPCWSTR n)
-{
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE uPostRename(IFileOperationProgressSink *p, DWORD f, IShellItem *i, LPCWSTR n,
-                                             HRESULT hr, IShellItem *r)
-{
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE uPreMove(IFileOperationProgressSink *p, DWORD f, IShellItem *i, IShellItem *d,
-                                          LPCWSTR n)
-{
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE uPostMove(IFileOperationProgressSink *p, DWORD f, IShellItem *i, IShellItem *d,
-                                           LPCWSTR n, HRESULT hr, IShellItem *r)
-{
-    UndoSink *s = (UndoSink *)p;
-    if (SUCCEEDED(hr) && r && !s->result)
-    {
-        IShellItem_AddRef(r);
-        s->result = r;
-        s->completed = 1;
-    }
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE uPreDelete(IFileOperationProgressSink *p, DWORD f, IShellItem *i)
-{
-    // Refuse the fallback to permanent deletion, including on network shares.
-    return (f & TSF_DELETE_RECYCLE_IF_POSSIBLE) ? S_OK : E_ABORT;
-}
-static HRESULT STDMETHODCALLTYPE uPostDelete(IFileOperationProgressSink *p, DWORD f, IShellItem *i, HRESULT hr,
-                                             IShellItem *r)
-{
-    return uPostMove(p, f, i, NULL, NULL, hr, r);
-}
-static HRESULT STDMETHODCALLTYPE uPreNew(IFileOperationProgressSink *p, DWORD f, IShellItem *i, LPCWSTR n)
-{
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE uPostNew(IFileOperationProgressSink *p, DWORD f, IShellItem *i, LPCWSTR n, LPCWSTR t,
-                                          DWORD a, HRESULT hr, IShellItem *r)
-{
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE uProgress(IFileOperationProgressSink *p, UINT t, UINT done)
-{
-    return S_OK;
-}
+extern HRESULT STDMETHODCALLTYPE lx_sink_query(UndoProgress,REFIID,void **);
+static ULONG STDMETHODCALLTYPE sinkAdd(UndoProgress p){return InterlockedIncrement(&((UndoSink *)p)->refs);}
+extern ULONG STDMETHODCALLTYPE lx_sink_release(UndoProgress);
+extern HRESULT STDMETHODCALLTYPE lx_sink_start(UndoProgress);
+extern HRESULT STDMETHODCALLTYPE lx_sink_finish(UndoProgress,HRESULT);
+extern HRESULT STDMETHODCALLTYPE lx_sink_rename(UndoProgress,DWORD,UndoItem,LPCWSTR);
+extern HRESULT STDMETHODCALLTYPE lx_sink_renamed(UndoProgress,DWORD,UndoItem,LPCWSTR,HRESULT,UndoItem);
+extern HRESULT STDMETHODCALLTYPE lx_sink_move(UndoProgress,DWORD,UndoItem,UndoItem,LPCWSTR);
+extern HRESULT STDMETHODCALLTYPE lx_sink_moved(UndoProgress,DWORD,UndoItem,UndoItem,LPCWSTR,HRESULT,UndoItem);
+extern HRESULT STDMETHODCALLTYPE lx_sink_delete(UndoProgress,DWORD,UndoItem);
+extern HRESULT STDMETHODCALLTYPE lx_sink_deleted(UndoProgress,DWORD,UndoItem,HRESULT,UndoItem);
+extern HRESULT STDMETHODCALLTYPE lx_sink_created(UndoProgress,DWORD,UndoItem,LPCWSTR,LPCWSTR,DWORD,HRESULT,UndoItem);
+extern HRESULT STDMETHODCALLTYPE lx_sink_progress(UndoProgress,UINT,UINT);
 static IFileOperationProgressSinkVtbl undoVtbl = {
-    uQuery,    uAdd,       uRelease,    uStart,  uFinish,  uPreRename, uPostRename, uPreMove, uPostMove, uPreMove,
-    uPostMove, uPreDelete, uPostDelete, uPreNew, uPostNew, uProgress,  uStart,      uStart,   uStart};
-static UndoSink *undoSink(void)
-{
-    UndoSink *s = calloc(1, sizeof *s);
-    if (s)
-    {
-        s->iface.lpVtbl = &undoVtbl;
-        s->refs = 1;
-    }
-    return s;
-}
+    lx_sink_query, sinkAdd, lx_sink_release, lx_sink_start, lx_sink_finish,
+    lx_sink_rename, lx_sink_renamed, lx_sink_move, lx_sink_moved, lx_sink_move,
+    lx_sink_moved, lx_sink_delete, lx_sink_deleted, lx_sink_rename, lx_sink_created,
+    lx_sink_progress, lx_sink_start, lx_sink_start, lx_sink_start
+};
+U lx_sink_table(void){return (U)&undoVtbl;}
+ULONG lx_sink_drop(UndoSink *s){return InterlockedDecrement(&s->refs);}
+int lx_sink_supports(REFIID iid){return IsEqualIID(iid,&IID_IUnknown)||IsEqualIID(iid,&IID_IFileOperationProgressSink);}
 
 #include "conflict.h"
-static HRESULT undoFileOp(IFileOperation **op, int recycling)
-{
-    HRESULT hr = CoCreateInstance(&CLSID_FileOperation, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOperation, (void **)op);
-    if (FAILED(hr))
-        return hr;
-    DWORD options = FOF_NO_CONNECTED_ELEMENTS | FOFX_EARLYFAILURE | FOF_NOERRORUI;
-    if (recycling)
-        options |= FOFX_RECYCLEONDELETE | FOF_ALLOWUNDO | FOF_WANTNUKEWARNING;
-    else
-        options |= FOF_RENAMEONCOLLISION | FOFX_PRESERVEFILEEXTENSIONS;
-    hr = IFileOperation_SetOwnerWindow(*op, conflictOwner());
-    if (SUCCEEDED(hr))
-        hr = IFileOperation_SetOperationFlags(*op, options);
-    return hr;
-}
-
-static HRESULT undoItem(const WCHAR *path, IShellItem **out)
-{
-    return SHCreateItemFromParsingName(path, NULL, &IID_IShellItem, (void **)out);
-}
-static int undoPerform(IFileOperation *op)
-{
-    BOOL aborted = TRUE;
-    return SUCCEEDED(IFileOperation_PerformOperations(op)) &&
-           SUCCEEDED(IFileOperation_GetAnyOperationsAborted(op, &aborted)) && !aborted;
-}
-
 static int undoMissingCount;
-// Only COM vtable calls and the conflict dialog need native glue. Blood
-// owns the transaction, lifetime of references and partial result handling.
-void lx_undo_retain(U p) { IUnknown_AddRef((IUnknown *)p); }
-void lx_undo_release(U p) { IUnknown_Release((IUnknown *)p); }
-void lx_undo_commit(U p) { undoPush((UndoStep *)p); }
-U lx_undo_sink(void) { return (U)undoSink(); }
-U lx_undo_result(U p) {
-    UndoSink *sink=(UndoSink *)p;
-    return sink->completed ? (U)sink->result : 0;
-}
-U lx_undo_name(U item) {
-    WCHAR *name=NULL;
-    if(FAILED(IShellItem_GetDisplayName((IShellItem *)item,SIGDN_FILESYSPATH,&name)))return 0;
-    return (U)name;
-}
-U lx_undo_item(U path) {
-    IShellItem *item=NULL;
-    return path && SUCCEEDED(undoItem((const WCHAR *)path,&item)) ? (U)item : 0;
-}
-U lx_undo_op(int recycling) {
-    IFileOperation *op=NULL;
-    if(SUCCEEDED(undoFileOp(&op,recycling)))return (U)op;
-    if(op)IFileOperation_Release(op);
-    return 0;
-}
+_Static_assert(offsetof(IUnknownVtbl,AddRef)==8 && offsetof(IUnknownVtbl,Release)==16 &&
+    offsetof(IShellItemVtbl,GetDisplayName)==5*8 && (DWORD)SIGDN_FILESYSPATH==0x80058000 &&
+    offsetof(IFileOperationVtbl,SetOperationFlags)==5*8 && offsetof(IFileOperationVtbl,SetOwnerWindow)==9*8 &&
+    offsetof(IFileOperationVtbl,MoveItem)==14*8 && offsetof(IFileOperationVtbl,CopyItem)==16*8 &&
+    offsetof(IFileOperationVtbl,DeleteItem)==18*8 && offsetof(IFileOperationVtbl,PerformOperations)==21*8 &&
+    offsetof(IFileOperationVtbl,GetAnyOperationsAborted)==22*8,"Blood shell COM layout");
+void lx_undo_commit(U p){undoPush((UndoStep *)p);}
+U lx_undo_class(void){return (U)&CLSID_FileOperation;}
+U lx_undo_interface(void){return (U)&IID_IFileOperation;}
+U lx_undo_shell_id(void){return (U)&IID_IShellItem;}
+HWND lx_undo_owner(void){return conflictOwner();}
 int lx_undo_plan(U context,U source,UINT countItems,int moving) {
     ConflictPlan *plan=(ConflictPlan *)context;
     if(!conflictBuild(plan,(WCHAR **)source,countItems,moving))return 0;
@@ -258,16 +148,6 @@ int lx_undo_ready(U context,UINT index,U *name) {
     *name=(U)e->alternate;
     return conflictReady(e);
 }
-int lx_undo_queue(U operation,int kind,U source,U destination,U name,U progress) {
-    IFileOperation *op=(IFileOperation *)operation;
-    IShellItem *item=(IShellItem *)source,*dest=(IShellItem *)destination;
-    IFileOperationProgressSink *sink=(IFileOperationProgressSink *)progress;
-    if(kind==UN_BIN)return SUCCEEDED(IFileOperation_DeleteItem(op,item,sink));
-    if(kind==UN_COPY)return SUCCEEDED(IFileOperation_CopyItem(op,item,dest,(const WCHAR *)name,sink));
-    return kind==UN_MOVE && SUCCEEDED(IFileOperation_MoveItem(op,item,dest,(const WCHAR *)name,sink));
-}
-int lx_undo_perform(U op) { return undoPerform((IFileOperation *)op); }
-
 static int undoBatchDetailed(enum UndoKind kind,WCHAR **source,UINT countItems,int track,BYTE *doneFlags)
 {
     ConflictPlan plan={0};
@@ -295,32 +175,14 @@ typedef struct {
     UINT capacity,used;
 } FileBatch;
 extern int lx_selection(FileBatch *,int,HWND,HWND,int,int);
-int lx_batch_prepare(FileBatch *b,UINT countItems)
-{
-    b->capacity=countItems;
-    b->paths=calloc(countItems,sizeof *b->paths);
-    b->results=calloc(countItems,1);
-    return b->paths && b->results;
-}
-int lx_batch_add(FileBatch *b,const WCHAR *path)
-{
-    if(b->used>=b->capacity || !(b->paths[b->used]=_wcsdup(path)))return 0;
-    b->used++;
-    return 1;
-}
-int lx_batch_path(FileBatch *b,int previous,WCHAR *path)
-{
-    if(previous==-2)return SUCCEEDED(StringCchCopyW(path,N,b->source))?0:-1;
-    int i=ListView_GetNextItem(b->list,previous,LVNI_SELECTED);
-    if(i<0 || i>=b->visible || FAILED(join(path,b->source,b->rows[i]->name)))return -1;
-    return i;
-}
+_Static_assert(sizeof(FileBatch)==64 && offsetof(FileBatch,visible)==16 && offsetof(FileBatch,source)==24 &&
+    offsetof(FileBatch,paths)==40 && offsetof(FileBatch,results)==48 && offsetof(FileBatch,used)==60 &&
+    offsetof(Row,name)==28,"Blood selection layout");
 extern int lx_undo_prompt(HWND,const WCHAR *,const WCHAR *,int,int);
 #ifdef VEYNDIR_CONFLICT_TEST
 // The storage harness intercepts MessageBoxW for unattended confirmation.
 #define lx_undo_prompt(owner,body,caption,destructive,warning) (MessageBoxW(owner,body,caption,MB_YESNO)==IDYES)
 #endif
-extern DWORD lx_undo_effect(void);
 extern int lx_undo_clip_put(WCHAR *,size_t,size_t,const WCHAR *,size_t);
 int lx_batch_confirm(UINT n)
 {
@@ -328,20 +190,17 @@ int lx_batch_confirm(UINT n)
     fmt(question,UI(137),n,n==1?L"":pluralSuffix());
     return lx_undo_prompt(win,question,L"Veyndir",1,0);
 }
-DWORD lx_drop_effect(void) { return lx_undo_effect(); }
 int lx_clip_put(WCHAR *block,size_t capacity,size_t pos,const WCHAR *text,size_t units)
 {
     return lx_undo_clip_put(block,capacity,pos,text,units);
 }
-int lx_batch_run(FileBatch *b,int kind,UINT n,UINT *done)
+extern int lx_batch_run(FileBatch *,int,UINT,UINT *);
+int lx_batch_target(FileBatch *b,int kind,UINT n)
 {
-    if(!n || b->used!=n)return 0;
     const WCHAR *saved=undoTarget;
     undoTarget=b->target;
     int outcome=undoBatchDetailed(kind,b->paths,n,1,b->results);
     undoTarget=saved;
-    *done=0;
-    if(outcome==2)for(UINT i=0;i<n;i++)*done+=b->results[i]!=0;
     return outcome;
 }
 void lx_batch_partial(FileBatch *b,UINT n,UINT done)
@@ -357,11 +216,6 @@ static int selectionCommand(FileBatch *b,int code)
     busy=1;
     int same=b->target && !lstrcmpiW(b->source,b->target);
     int status=lx_selection(b,code,win,b->list,searchMode,same);
-    while(b->used)free(b->paths[--b->used]);
-    free(b->paths);
-    free(b->results);
-    b->paths=NULL;
-    b->results=NULL;
     busy=0;
     if(status==-2)shell("paste");
     if(status>0)issue(UI(status));
@@ -401,20 +255,9 @@ int lx_undo_discard(void)
 
 static void undoLast(void)
 {
-    if (busy)
-        return;
-    if (!canUndo())
-    {
-        SetWindowTextW(status,UI(145));
-        return;
-    }
-    busy = 1;
-    U *top = &undoHistory[undoCount - 1];
-    int refresh = 0;
-    *top = lx_undo_apply(*top,&refresh);
-    if (!*top)
-        undoCount--;
-    if (refresh)
-        post(4);
-    busy = 0;
+    if(busy)return;
+    if(!canUndo()){SetWindowTextW(status,UI(145));return;}
+    busy=1;
+    if(lx_undo_apply(undoHistory,ARRAYSIZE(undoHistory),&undoCount))post(4);
+    busy=0;
 }

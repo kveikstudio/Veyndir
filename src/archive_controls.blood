@@ -1,0 +1,324 @@
+namespace veyndir
+
+// Windows x64. The browser only allocates names, metadata and visible row
+// references. No archive member is decompressed to build the folder list.
+const browse_source: u64 = 68
+const browse_prefix: u64 = 65604
+const browse_index: u64 = 131144
+
+@derive(Copy)
+@repr(C)
+struct BrowserIndex {
+    items: u64 = 0
+    rows: u64 = 0
+    count: i32 = 0
+    shown: i32 = 0
+    incomplete: i32 = 0
+    failed: i32 = 0
+    job: u64 = 0
+}
+
+@derive(Copy)
+@repr(C)
+struct BrowserNode {
+    path: u64 = 0
+    bytes: i64 = 0
+    locked: u16 = 0
+    units: u16 = 0
+    pad: u32 = 0
+}
+
+@derive(Copy)
+@repr(C)
+struct BrowserRow {
+    item: u64
+    length: i32
+    folder: i32
+}
+
+extern service BrowserIO {
+    fn open(path: u64) -> u64 = "lx_ab_open"
+    fn next(reader: u64, mut node: BrowserNode, @ptr mut path: [u16]) -> i32 = "lx_ab_next"
+    fn close(reader: u64) = "lx_ab_close"
+    fn resize(items: u64,size: u64) -> u64 = "realloc"
+    fn duplicate(@ptr name: [u16]) -> u64 = "_wcsdup"
+    fn release(ptr: u64) = "free"
+    fn sort(items: u64,count: i32) = "lx_ab_sort"
+    fn stopped(ctx: u64) -> i32 = "lx_ab_stopped"
+    fn stop(ctx: u64) = "lx_ab_stop"
+    fn finished(ctx: u64) = "lx_ab_finished"
+    fn drop(ctx: u64) -> i32 = "lx_ab_drop"
+    fn length(path: u64) -> u64 = "wcslen"
+    fn segment(node: u64,prefix: u64,length: u64,previous: u64,pass: i32) -> i32 = "lx_ab_segment"
+    fn copy(target: u64,source: u64,limit: i32) -> u64 = "lstrcpynW"
+    fn pretty(bytes: i64,@ptr mut text: [u16]) = "lx_ab_pretty"
+    fn busy(delta: i32) = "lx_ab_busy"
+    fn start(job: u64) = "lx_ab_start"
+    fn parent(hwnd: u64) -> u64 = "GetLastActivePopup"
+    fn programFiles(hwnd: u64,id: i32,token: u64,flags: u32,@ptr mut path: [u16]) -> i32 = "SHGetFolderPathW"
+    fn launch(@ptr exe: [u16], @ptr mut command: [u16], proc: u64, thread: u64, inherit: i32, flags: u32,
+             env: u64, @ptr cwd: [u16], startup: GrepStartup, mut result: GrepProcess) -> i32 = "CreateProcessW"
+}
+
+@export("lx_ab_release")
+pub fn browser_release(ctx: u64) {
+    provide { BrowserIO, std.Unsafe } {
+        if BrowserIO.drop(ctx) != 0 { return }
+        let index = std.ffi.Ptr.from_raw<BrowserIndex>(ctx+browse_index).read()
+        let nodes = std.ffi.Ptr.from_raw<BrowserNode>(index.items)
+        for i in 0..index.count.to_u64() { BrowserIO.release(nodes.read_at(i).path) }
+        BrowserIO.release(index.items)
+        BrowserIO.release(index.rows)
+        BrowserIO.release(ctx)
+    }
+}
+
+fn browser_limit(seen: i32,bytes: u64) -> bool {
+    seen > 100000 || bytes > 12*1024*1024
+}
+
+@export("lx_ab_read")
+pub fn browser_read(ctx: u64) -> u32 {
+    provide { BrowserIO, ArchiveJobs, std.Unsafe } {
+        let index = BrowserIndex {}
+        let reader = BrowserIO.open(ctx+browse_source)
+        let path = [0u16;32768]
+        let capacity = 0i32
+        let bytes = 0u64
+        let seen = 0i32
+        if reader == 0 { index.failed = 1 }
+        index.incomplete = 1
+        let skipped = 0i32
+        while reader != 0 && BrowserIO.stopped(ctx) == 0 {
+            let item = BrowserNode {}
+            let status = BrowserIO.next(reader,mut item,mut path)
+            if status == 1 { index.incomplete = skipped; break }
+            if status != 0 {
+                if status < 0 && index.count == 0 { index.failed = 1 }
+                break
+            }
+            seen += 1
+            if browser_limit(seen,bytes) { break }
+            if item.units == 0 { skipped = 1; continue }
+            bytes += (item.units.to_u64()+1)*2
+            if browser_limit(seen,bytes) { break }
+            if capacity == index.count {
+                capacity = if capacity == 0 { 128 } else { capacity*2 }
+                let block = BrowserIO.resize(index.items,capacity.to_u64()*24)
+                if block == 0 { break }
+                index.items = block
+            }
+            item.path = BrowserIO.duplicate(path)
+            if item.path == 0 { break }
+            std.ffi.MutPtr.from_raw<BrowserNode>(index.items).write_at(index.count.to_u64(),item)
+            index.count += 1
+        }
+        if reader != 0 { BrowserIO.close(reader) }
+        if BrowserIO.stopped(ctx) == 0 && index.count > 0 {
+            BrowserIO.sort(index.items,index.count)
+            index.rows = ArchiveJobs.allocate(index.count.to_u64(),16)
+            if index.rows == 0 { index.failed = 1 }
+        }
+        std.ffi.MutPtr.from_raw<BrowserIndex>(ctx+browse_index).write(index)
+        BrowserIO.finished(ctx)
+        browser_release(ctx)
+    }
+    0
+}
+
+@export("lx_ab_build")
+pub fn browser_build(ctx: u64) -> i32 {
+    provide { BrowserIO, std.Unsafe } {
+        let slot = std.ffi.MutPtr.from_raw<BrowserIndex>(ctx+browse_index)
+        let index = slot.read()
+        if index.rows == 0 { return 0 }
+        let prefix = ctx+browse_prefix
+        let length = BrowserIO.length(prefix)
+        let rows = std.ffi.MutPtr.from_raw<BrowserRow>(index.rows)
+        index.shown = 0
+        let previous = 0u64
+        let pass = 1i32
+        while pass >= 0 {
+            for i in 0..index.count.to_u64() {
+                let item = index.items+i*24
+                let n = BrowserIO.segment(item,prefix,length,previous,pass)
+                if n != 0 {
+                    rows.write_at(index.shown.to_u64(),BrowserRow { item, length: n, folder: pass })
+                    index.shown += 1
+                    previous = item
+                }
+            }
+            pass -= 1
+        }
+        slot.write(index)
+        index.shown
+    }
+}
+
+@export("lx_ab_move")
+pub fn browser_move(ctx: u64, idx: i32, command: i32, mut prefix: [u16]) -> i32 {
+    provide { BrowserIO, std.Unsafe } {
+        let index = std.ffi.Ptr.from_raw<BrowserIndex>(ctx+browse_index).read()
+        if index.rows == 0 { return 0 }
+        if command == 3 { return 2 }
+        let length = path_length(prefix)
+        if command == 1 {
+            if length == 0 { return 0 }
+            prefix[archive_parent(prefix[..length])] = 0
+            return 1
+        }
+        if idx < 0 || idx >= index.shown { return 0 }
+        let row = std.ffi.Ptr.from_raw<BrowserRow>(index.rows).read_at(idx.to_u64())
+        if command == 0 && row.folder != 0 {
+            let path = std.ffi.Ptr.from_raw<BrowserNode>(row.item).read().path
+            let _ = BrowserIO.copy(ctx+browse_prefix,path,length.to_i32()+row.length+1)
+            return 1
+        }
+        2
+    }
+}
+
+@export("lx_ab_choose")
+pub fn browser_choose(ctx: u64,idx: i32,bytes: u64) -> i32 {
+    provide { BrowserIO, ArchiveJobs, std.Unsafe } {
+        let slot = std.ffi.MutPtr.from_raw<BrowserIndex>(ctx+browse_index)
+        let index = slot.read()
+        if idx >= index.shown || index.job != 0 { return 0 }
+        let job = ArchiveJobs.allocate(1,bytes)
+        if job == 0 { return 0 }
+        let _ = BrowserIO.copy(job,ctx+browse_source,32768)
+        if idx >= 0 {
+            let row = std.ffi.Ptr.from_raw<BrowserRow>(index.rows).read_at(idx.to_u64())
+            let path = std.ffi.Ptr.from_raw<BrowserNode>(row.item).read().path
+            let units = BrowserIO.length(ctx+browse_prefix)+row.length.to_u64()+1
+            let selected = ArchiveJobs.allocate(units,2)
+            if selected == 0 { BrowserIO.release(job); return 0 }
+            let _ = BrowserIO.copy(selected,path,units.to_i32())
+            std.ffi.MutPtr.from_raw<u64>(job+archive_state_at+8).write(selected)
+        }
+        index.job = job
+        slot.write(index)
+        1
+    }
+}
+
+@export("lx_ab_display")
+pub fn browser_display(ctx: u64,idx: i32,column: i32,dest: u64,capacity: i32) {
+    provide { BrowserIO, Windows, ArchiveJobs, std.Unsafe } {
+        let index = std.ffi.Ptr.from_raw<BrowserIndex>(ctx+browse_index).read()
+        if idx < 0 || idx >= index.shown || capacity <= 0 { return }
+        let row = std.ffi.Ptr.from_raw<BrowserRow>(index.rows).read_at(idx.to_u64())
+        let item = std.ffi.Ptr.from_raw<BrowserNode>(row.item).read()
+        if column == 0 {
+            let from = item.path+BrowserIO.length(ctx+browse_prefix)*2
+            let cap = row.length-row.folder+1
+            let _ = BrowserIO.copy(dest,from,if cap < capacity { cap } else { capacity })
+        } else if column == 1 {
+            let label = if row.folder != 0 { 19 } else if item.locked != 0 { 488 } else { 177 }
+            let _ = BrowserIO.copy(dest,Windows.string(label),capacity)
+        } else {
+            let text = [0u16;260]
+            if row.folder == 0 && item.bytes >= 0 { BrowserIO.pretty(item.bytes,mut text) }
+            let _ = ArchiveJobs.copy(dest,text,capacity)
+        }
+    }
+}
+
+@export("lx_ab_show")
+pub fn browser_show(path: [u16],owner: u64,list: u64,cls: u64,proc: u64,title: u64,entry: u64) {
+    provide { BrowserIO, ArchiveJobs, Ui, JobSystem, DirectoryPage, std.Unsafe, Windows, ArchiveUI } {
+        if archive_available(path) != 1 { Ui.alertUser(489); return }
+        let ctx = ArchiveJobs.allocate(1,131184)
+        if ctx == 0 { return }
+        let refs = std.ffi.MutPtr.from_raw<i32>(ctx+56)
+        refs.write(1)
+        let _ = ArchiveJobs.copy(ctx+browse_source,path,32768)
+        let h = archive_browser_frame(owner,cls,proc,title,ctx)
+        if h == 0 { browser_release(ctx); return }
+        refs.write(2)
+        let worker = JobSystem.create(0,0,entry,ctx,0,0)
+        if worker == 0 {
+            browser_release(ctx)
+            let _ = Windows.destroy(h)
+            browser_release(ctx)
+            Ui.alertUser(492)
+            return
+        }
+        let _ = JobSystem.close(worker)
+        BrowserIO.busy(1)
+        modal_begin(owner,h,0)
+        let _ = DirectoryPage.timer(h,1,45,0)
+        dialog_loop(dialog_browser,h,std.ffi.Ptr.from_raw<ArchiveControls>(ctx).read().table,ctx)
+        BrowserIO.stop(ctx)
+        modal_end(owner,h,list)
+        BrowserIO.busy(-1)
+        // The worker may still be filling its private index on early close.
+        // Only the UI owns the job pointer.
+        let job = if ArchiveUI.ready(ctx) == 1 { std.ffi.Ptr.from_raw<u64>(ctx+browse_index+32).read() } else { 0u64 }
+        if job != 0 { BrowserIO.start(job) }
+        browser_release(ctx)
+    }
+}
+
+fn browser_command(exe: [u16],source: [u16],mut cmd: [u16]) -> bool {
+    if exe.len()+source.len()+6 > cmd.len() { return false }
+    let at = 1u64
+    cmd[0] = 34
+    for i in 0..exe.len() { cmd[at] = exe[i]; at += 1 }
+    cmd[at] = 34
+    cmd[at+1] = 32
+    cmd[at+2] = 34
+    at += 3
+    for i in 0..source.len() {
+        if source[i] == 34 || source[i] == 0 { return false }
+        cmd[at] = source[i]
+        at += 1
+    }
+    cmd[at] = 34
+    cmd[at+1] = 0
+    true
+}
+
+// Only the absolute Program Files executable may be offered. Never inherit
+// process handles or search in the directory containing the archive.
+@export("lx_ab_offer")
+pub fn browser_offer(owner: u64,source: [u16]) -> i32 {
+    provide { BrowserIO, Directory, ArchiveUI, Windows, Ui, JobSystem } {
+        if source.len() <= 1 || source[source.len()-1] != 0 || Ui.relative(source) != 0 { return 0 }
+        let directory = [0u16;260]
+        let exe = [0u16;260]
+        let active = BrowserIO.parent(owner)
+        let ok = BrowserIO.programFiles(0,38,0,0,mut directory) >= 0
+        let used = path_length(directory)
+        let n = append_leaf(mut directory,used,[55u16,45,90,105,112])
+        for i in 0..n { exe[i] = directory[i] }
+        let k = append_leaf(mut exe,n,[55u16,122,70,77,46,101,120,101])
+        if !ok || k == 0 || Directory.attributes(exe) == 0xffffffff {
+            let _ = ArchiveUI.ask(active,Windows.string(694),Windows.string(482),64)
+            return 0
+        }
+        if ArchiveUI.ask(active,Windows.string(693),Windows.string(482),0x124) != 6 { return 0 }
+        let command = [0u16;32768]
+        if !browser_command(exe[..k],source[..source.len()-1],mut command) { Ui.alertUser(415); return 0 }
+        let process = GrepProcess {}
+        let startup = GrepStartup { size: 104, flags: 0 }
+        if BrowserIO.launch(exe,mut command,0,0,0,0,0,directory,startup,mut process) == 0 {
+            Ui.alertUser(492)
+            return 0
+        }
+        let _ = JobSystem.close(process.thread)
+        let _ = JobSystem.close(process.process)
+        1
+    }
+}
+
+test "archive browser limits and quoted external arguments" {
+    assert !browser_limit(100000,12582912)
+    assert browser_limit(100001,0)
+    assert browser_limit(1,12582913)
+    let cmd = [0u16;10]
+    assert browser_command([65u16],[66u16,32,67],mut cmd)
+    assert cmd[0] == 34 && cmd[4] == 34 && cmd[8] == 34 && cmd[9] == 0
+    assert !browser_command([65u16],[66u16,34,67],mut cmd)
+    assert !browser_command([65u16],[66u16,32,67,68],mut cmd)
+}

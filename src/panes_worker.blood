@@ -13,7 +13,6 @@ struct PaneMail {
 
 extern service PaneWorker {
     fn scan(item: u64) = "lx_pane_scan_native"
-    fn release(item: u64) = "lx_pane_dispose"
 }
 
 @export("lx_pane_worker")
@@ -40,7 +39,7 @@ pub fn pane_worker(lock: u64) -> u32 {
                 ptr.write(ready)
             }
             JobSystem.unlock(lock)
-            if !publish { PaneWorker.release(data) }
+            if !publish { pane_dispose(data) }
         }
         0
     }
@@ -68,7 +67,7 @@ pub fn pane_submit(lock: u64, proc: u64, data: u64) -> i32 {
 
 @export("lx_pane_receive")
 pub fn pane_receive(lock: u64, cancel: i32) -> u64 {
-    provide { std.Unsafe, JobSystem, PaneWorker } {
+    provide { std.Unsafe, JobSystem } {
         let ptr = std.ffi.MutPtr.from_raw<PaneMail>(lock+8)
         JobSystem.lock(lock)
         let slot = ptr.read()
@@ -79,8 +78,8 @@ pub fn pane_receive(lock: u64, cancel: i32) -> u64 {
         ptr.write(slot)
         JobSystem.unlock(lock)
         if cancel != 0 {
-            if old != 0 { PaneWorker.release(old) }
-            if pending != 0 { PaneWorker.release(pending) }
+            if old != 0 { pane_dispose(old) }
+            if pending != 0 { pane_dispose(pending) }
             return 0
         }
         old

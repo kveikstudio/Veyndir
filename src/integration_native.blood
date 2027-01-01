@@ -1,0 +1,341 @@
+namespace veyndir
+
+extern service AgentNative {
+    fn module(id: u64, @ptr mut exe: [u16], count: u32) -> u32 = "GetModuleFileNameW"
+    fn allow(pid: u32) -> i32 = "AllowSetForegroundWindow"
+    fn notify(action: u32, data: u64) -> i32 = "Shell_NotifyIconW"
+    fn down() -> i32 = "lx_key_down"
+    fn setDown(down: i32) = "lx_key_set"
+    fn callback() -> u64 = "lx_key_proc"
+    fn host() -> u64 = "lx_badge_owner"
+    fn state(key: i32) -> i16 = "GetAsyncKeyState"
+    fn next(hook: u64, code: i32, word: u64, data: u64) -> i64 = "CallNextHookEx"
+    fn mask(count: u32, @ptr input: [u32], size: i32) -> u32 = "SendInput"
+    fn instance(name: u64) -> u64 = "GetModuleHandleW"
+    fn install(kind: i32, proc: u64, module: u64, thread: u32) -> u64 = "SetWindowsHookExW"
+    fn remove(hook: u64) -> i32 = "UnhookWindowsHookEx"
+}
+
+@export("lx_tray_icon")
+pub fn tray_icon(action: u32, data: u64) -> i32 {
+    provide { AgentNative } { AgentNative.notify(action,data) }
+}
+
+@export("lx_do_launch")
+pub fn do_launch(args: [u16]) -> i32 {
+    provide { AgentNative, GrepProcessIO } {
+        let exe = [0u16;2048]
+        let n = AgentNative.module(0,mut exe,2048).to_u64()
+        if n == 0 || n >= exe.len() || n+3+args.len() >= 2400 { return 0 }
+        let cmd = [0u16;2400]
+        cmd[0] = 34
+        for i in 0..n { cmd[i+1] = exe[i] }
+        cmd[n+1] = 34
+        cmd[n+2] = 32
+        for i in 0..args.len() { cmd[n+3+i] = args[i] }
+        let startup = GrepStartup { size: 104, flags: 0 }
+        let child = GrepProcess {}
+        if GrepProcessIO.start(exe,mut cmd,0,0,0,0,0,0,startup,mut child) == 0 { return 0 }
+        let _ = AgentNative.allow(child.pid)
+        let _ = GrepProcessIO.close(child.thread)
+        let _ = GrepProcessIO.close(child.process)
+        1
+    }
+}
+
+@export("lx_shortcut")
+pub fn shortcut_hook(on: i32, mut hook: u64) -> i32 {
+    provide { AgentNative } {
+        if on != 0 {
+            if hook == 0 { hook = AgentNative.install(13,AgentNative.callback(),AgentNative.instance(0),0) }
+            return if hook == 0 { 0 } else { 1 }
+        }
+        if hook != 0 { let _ = AgentNative.remove(hook) }
+        hook = 0
+        AgentNative.setDown(0)
+        1
+    }
+}
+
+// 0 forwards, 1 consumes repeats, 2 consumes release, 3 opens a window.
+fn agent_chord(up: bool, down: bool, win: bool, extra: bool) -> i32 {
+    if up { return if down { 2 } else { 0 } }
+    if down { return 1 }
+    if win && !extra { 3 } else { 0 }
+}
+
+@export("lx_remap")
+pub fn agent_remap(code: i32, word: u64, data: u64) -> i64 {
+    provide { AgentNative, Integration, std.Unsafe } {
+        if code == 0 && data != 0 && std.ffi.Ptr.from_raw<u32>(data).read() == 69 {
+            let up = (std.ffi.Ptr.from_raw<u32>(data+8).read() & 128) != 0
+            let down = AgentNative.down() != 0
+            let win = !up && !down && (AgentNative.state(91) < 0 || AgentNative.state(92) < 0)
+            let extra = win && (AgentNative.state(16) < 0 || AgentNative.state(17) < 0 || AgentNative.state(18) < 0)
+            let action = agent_chord(up,down,win,extra)
+            if action == 1 { return 1 }
+            if action == 2 { AgentNative.setDown(0); return 1 }
+            if action == 3 && Integration.post(AgentNative.host(),0x80b0,0,0) != 0 {
+                AgentNative.setDown(1)
+                // Mark Win as used with an unassigned non-text virtual key.
+                let input = [0u32;20]
+                input[0] = 1
+                input[2] = 0xe8
+                input[10] = 1
+                input[12] = 0xe8
+                input[13] = 2
+                let _ = AgentNative.mask(2,input,40)
+                return 1
+            }
+        }
+        AgentNative.next(0,code,word,data)
+    }
+}
+
+extern service LinkFile {
+    fn folder(hwnd: u64, id: i32, token: u64, flags: u32, @ptr mut out: [u16]) -> i32 = "SHGetFolderPathW"
+    fn append(@ptr mut path: [u16], @ptr name: [u16]) -> i32 = "PathAppendW"
+    fn init(reserved: u64, mode: u32) -> i32 = "CoInitializeEx"
+    fn finish() = "CoUninitialize"
+    fn create(mut link: u64, mut file: u64) -> i32 = "lx_link_create"
+    fn read(link: u64, file: u64, @ptr path: [u16], @ptr mut dest: [u16], @ptr mut args: [u16]) -> i32 = "lx_link_read"
+    fn write(link: u64, file: u64, @ptr path: [u16], @ptr exe: [u16], @ptr args: [u16]) -> i32 = "lx_link_write"
+    fn close(link: u64, file: u64) = "lx_link_close"
+    fn pid() -> u32 = "GetCurrentProcessId"
+    fn equal(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
+    fn relocate(@ptr old: [u16], @ptr path: [u16], flags: u32) -> i32 = "MoveFileExW"
+    fn deleteFile(@ptr path: [u16]) -> i32 = "DeleteFileW"
+}
+
+fn login_bits(args: [u16]) -> i32 {
+    let prefix = [45u16,45,114,101,115,116,111,114,101,45,0]
+    if args.len() < 12 || args[11] != 0 || args[10] < 49 || args[10] > 55 { return -1 }
+    for i in 0..10 { if args[i] != prefix[i] { return -1 } }
+    args[10].to_i32()-48
+}
+
+fn write_login(link: u64, file: u64, exe: [u16], path: [u16], exists: bool, add: i32, clear: i32) -> i32 needs { LinkFile, Directory } {
+    let mask = 0i32
+    if exists {
+        let dest = [0u16;260]
+        let args = [0u16;96]
+        if LinkFile.read(link,file,path,mut dest,mut args) == 0 || LinkFile.equal(dest,exe) != 0 { return -1 }
+        mask = login_bits(args)
+        if mask < 0 { return -1 }
+    }
+    let next = (mask | add) & (7 ^ clear)
+    if next == mask { return mask }
+    if next == 0 { return if LinkFile.deleteFile(path) != 0 { 0 } else { -1 } }
+    let args = [45u16,45,114,101,115,116,111,114,101,45,48,0]
+    args[10] = 48+next.to_u16()
+    let temp = [0u16;260]
+    let n = path_length(path)
+    let pid = LinkFile.pid()
+    let digits = [0u16;10]
+    let count = 0u64
+    while pid != 0 {
+        digits[count] = 48+(pid%10).to_u16()
+        count += 1
+        pid = pid/10
+    }
+    if n+count+5 >= temp.len() { return -1 }
+    for i in 0..n { temp[i] = path[i] }
+    temp[n] = 46
+    for i in 0..count { temp[n+1+i] = digits[count-1-i] }
+    let ext = [46u16,116,109,112,0]
+    for i in 0..4 { temp[n+1+count+i] = ext[i] }
+    if Directory.attributes(temp) != 0xffffffff || Directory.error() != 2 || LinkFile.write(link,file,temp,exe,args) == 0 { return -1 }
+    if LinkFile.relocate(temp,path,if exists { 1 } else { 0 }) != 0 { return next }
+    let _ = LinkFile.deleteFile(temp)
+    -1
+}
+
+@export("lx_login_mask")
+pub fn login_mask(add: i32, clear: i32) -> i32 {
+    provide { LinkFile, AgentNative, Directory } {
+        let exe = [0u16;260]
+        let path = [0u16;260]
+        let n = AgentNative.module(0,mut exe,260)
+        if n == 0 || n >= 260 || LinkFile.folder(0,7,0,0,mut path) < 0 { return -1 }
+        if LinkFile.append(mut path,[86u16,101,121,110,100,105,114,32,45,32,87,105,110,100,111,119,115,46,108,110,107,0]) == 0 { return -1 }
+        let attr = Directory.attributes(path)
+        let exists = attr != 0xffffffff
+        if !exists && Directory.error() != 2 { return -1 }
+        if !exists && add == 0 { return 0 }
+        if exists && (attr & 0x410) != 0 { return -1 }
+        let hr = LinkFile.init(0,2)
+        if hr < 0 && hr != -2147417850 { return -1 }
+        let link = 0u64
+        let file = 0u64
+        let result = -1i32
+        if LinkFile.create(mut link,mut file) != 0 { result = write_login(link,file,exe,path,exists,add,clear) }
+        LinkFile.close(link,file)
+        if hr >= 0 { LinkFile.finish() }
+        result
+    }
+}
+
+extern service Picker {
+    fn cls(hwnd: u64, @ptr mut out: [u16], count: i32) -> i32 = "GetClassNameW"
+    fn visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn enabled(hwnd: u64) -> i32 = "IsWindowEnabled"
+    fn style(hwnd: u64, index: i32) -> i32 = "GetWindowLongW"
+    fn parent(hwnd: u64) -> u64 = "GetParent"
+    fn id(hwnd: u64) -> i32 = "GetDlgCtrlID"
+    fn enumProc(edit: i32) -> u64 = "lx_enum_callback"
+    fn children(hwnd: u64, proc: u64, mut result: u64) -> i32 = "EnumChildWindows"
+    fn thread(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
+    fn find(hwnd: u64, after: u64, @ptr name: [u16], title: u64) -> u64 = "FindWindowExW"
+    fn path(index: i32, @ptr mut path: [u16]) -> i32 = "lx_picker_path"
+    fn selected() -> i32 = "lx_picker_selected"
+    fn confirm(@ptr path: [u16], multiple: i32) -> i32 = "lx_picker_ask"
+    fn text(hwnd: u64, msg: u32, w: u64, @ptr path: [u16], flags: u32, timeout: u32, mut result: u64) -> i64 = "SendMessageTimeoutW"
+}
+
+fn picker_class(h: u64, name: [u16]) -> bool needs { Picker, LinkFile } {
+    let buf = [0u16;80]
+    h != 0 && Picker.cls(h,mut buf,80) != 0 && LinkFile.equal(buf,name) == 0
+}
+
+@export("lx_enum_parts")
+pub fn enum_picker_parts(h: u64, mut parts: u64) -> i32 {
+    provide { Picker, LinkFile } {
+        if Picker.visible(h) == 0 { return 1 }
+        if picker_class(h,[83u16,72,69,76,76,68,76,76,95,68,101,102,86,105,101,119,0]) { parts = parts | 1 }
+        if picker_class(h,[66u16,117,116,116,111,110,0]) {
+            if Picker.id(h) == 1 { parts = parts | 2 }
+            if Picker.id(h) == 2 { parts = parts | 4 }
+        }
+        if parts == 7 { 0 } else { 1 }
+    }
+}
+
+@export("lx_enum_file")
+pub fn enum_picker_file(h: u64, mut edit: u64) -> i32 {
+    provide { Picker, LinkFile } {
+        if !picker_class(h,[69u16,100,105,116,0]) || Picker.visible(h) == 0 || Picker.enabled(h) == 0 || (Picker.style(h,-16) & 0x824) != 0 { return 1 }
+        let parent = Picker.parent(h)
+        if Picker.id(h) == 0x3e9 && picker_class(parent,[67u16,111,109,98,111,66,111,120,0]) && picker_class(Picker.parent(parent),[70u16,108,111,97,116,78,111,116,105,102,121,83,105,110,107,0]) {
+            edit = h
+            return 0
+        }
+        let a = h
+        for i in 0..4 {
+            if a == 0 { return 1 }
+            let id = Picker.id(a)
+            if (i == 0 && id == 0x480) || (id == 0x47c && (picker_class(a,[67u16,111,109,98,111,66,111,120,69,120,51,50,0]) || picker_class(a,[67u16,111,109,98,111,66,111,120,0]))) {
+                edit = h
+                return 0
+            }
+            a = Picker.parent(a)
+        }
+        1
+    }
+}
+
+fn file_edit(dlg: u64) -> u64 needs { Picker, LinkFile } {
+    if !picker_class(dlg,[35u16,51,50,55,55,48,0]) || Picker.visible(dlg) == 0 || Picker.enabled(dlg) == 0 { return 0 }
+    let parts = 0u64
+    let _ = Picker.children(dlg,Picker.enumProc(0),mut parts)
+    if parts != 7 { return 0 }
+    let edit = 0u64
+    let _ = Picker.children(dlg,Picker.enumProc(1),mut edit)
+    edit
+}
+
+@export("lx_file_edit")
+pub fn file_edit_ffi(dlg: u64) -> u64 {
+    provide { Picker, LinkFile } { file_edit(dlg) }
+}
+
+fn picker_valid(dlg: u64, edit: u64, pid: u32) -> bool needs { Picker, LinkFile } {
+    let id = 0u32
+    dlg != 0 && edit != 0 && Picker.thread(dlg,mut id) != 0 && id == pid &&
+        Picker.thread(edit,mut id) != 0 && id == pid && file_edit(dlg) == edit
+}
+
+@export("lx_file_valid")
+pub fn file_valid_ffi(dlg: u64, edit: u64, pid: u32) -> i32 {
+    provide { Picker, LinkFile } { if picker_valid(dlg,edit,pid) { 1 } else { 0 } }
+}
+
+fn picker_quote(mut path: [u16], pos: u64, one: [u16]) -> u64 {
+    let n = path_length(one)
+    let i = pos
+    if i != 0 { i += 1 }
+    if n == 0 || n+i+2 > 1024 || n+i+2 >= path.len() { return 0 }
+    if i != 0 { path[pos] = 32 }
+    path[i] = 34
+    for j in 0..n {
+        if one[j] == 34 { return 0 }
+        path[i+1+j] = one[j]
+    }
+    path[i+n+1] = 34
+    path[i+n+2] = 0
+    i+n+2
+}
+
+@export("lx_transfer_paths")
+pub fn transfer_paths(dlg: u64, edit: u64, pid: u32, win: u64, list: u64) {
+    provide { Picker, LinkFile, Integration, Events } {
+        if !picker_valid(dlg,edit,pid) { Integration.warn(62); return }
+        let path = [0u16;32768]
+        let index = Picker.selected()
+        let count = Events.send(list,0x1032,0,0).to_i32()
+        if count > 1 {
+            if Picker.id(edit) != 0x47c { Integration.warn(63); return }
+            if count > 8 { Integration.warn(766); return }
+            let one = [0u16;32768]
+            let n = 0u64
+            for i in 0..count.to_u64() {
+                if index < 0 || Picker.path(index,mut one) != 0 { Integration.warn(63); return }
+                n = picker_quote(mut path,n,one)
+                if n == 0 { Integration.warn(766); return }
+                index = Events.send(list,0x100c,index.to_u64(),2).to_i32()
+            }
+            if index >= 0 { Integration.warn(63); return }
+        } else {
+            let dir = Picker.path(index,mut path)
+            if dir < 0 { return }
+            if dir == 0 && Picker.id(edit) == 0x480 && Picker.find(dlg,0,[68u16,85,73,86,105,101,119,87,110,100,67,108,97,115,115,78,97,109,101,0],0) != 0 { Integration.warn(764); return }
+            let n = path_length(path)
+            if n == 0 { return }
+            if dir != 0 && path[n-1] != 92 {
+                if n+1 >= path.len() { return }
+                path[n] = 92
+                path[n+1] = 0
+            }
+        }
+        if Picker.confirm(path,if count > 1 { 1 } else { 0 }) == 0 { return }
+        let ok = 0u64
+        if !picker_valid(dlg,edit,pid) || Picker.text(edit,12,0,path,3,800,mut ok) == 0 || ok == 0 { Integration.warn(67); return }
+        let length = 0u64
+        if !picker_valid(dlg,edit,pid) || Integration.send(edit,14,0,0,3,800,mut length) == 0 || length != path_length(path) { Integration.warn(67); return }
+        let _ = Integration.front(dlg)
+        let _ = Integration.post(win,16,0,0)
+    }
+}
+
+test "Win E shortcut consumes repeats and matched release only" {
+    assert agent_chord(false,false,true,false) == 3
+    assert agent_chord(false,true,true,false) == 1
+    assert agent_chord(true,true,false,false) == 2
+    assert agent_chord(true,false,true,false) == 0
+    assert agent_chord(false,false,true,true) == 0
+    assert agent_chord(false,false,false,false) == 0
+}
+
+test "login arguments require a single mask from one through seven" {
+    assert login_bits([45u16,45,114,101,115,116,111,114,101,45,55,0]) == 7
+    assert login_bits([45u16,45,114,101,115,116,111,114,101,45,48,0]) == -1
+    assert login_bits([45u16,45,114,101,115,116,111,114,101,45,49,55,0]) == -1
+    assert login_bits([45u16,45,114,101,115,116,111,114,101,45,56,0]) == -1
+}
+
+test "dialog transfer quotes each filename and rejects embedded quotes" {
+    let path = [0u16;16]
+    assert picker_quote(mut path,0,[97u16,32,98,0]) == 5
+    assert picker_quote(mut path,5,[99u16,0]) == 9
+    assert path[5] == 32 && path[6] == 34 && path[8] == 34 && path[9] == 0
+    assert picker_quote(mut path,9,[97u16,34,98,0]) == 0
+}

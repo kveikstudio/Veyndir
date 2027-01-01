@@ -1,0 +1,318 @@
+namespace veyndir
+
+@repr(C)
+struct ShellState {
+    owner: u64 = 0
+    list: u64 = 0
+    filter: u64 = 0
+    button: u64 = 0
+    cwd: u64 = 0
+    query: u64 = 0
+    rx: u64 = 0
+    limit: u64 = 0
+    flags: i32 = 0
+    extension: i32 = 0
+    invalid: i32 = 0
+    registered: i32 = 0
+}
+
+extern service FileShell {
+    fn launch(hwnd: u64, @ptr verb: [u16], @ptr path: [u16], @ptr args: [u16], root: u64, show: i32) -> i64 = "ShellExecuteW"
+    fn explore(hwnd: u64, @ptr verb: [u16], path: u64, args: u64, root: u64, show: i32) -> i64 = "ShellExecuteW"
+    fn executable(module: u64, @ptr mut exe: [u16], count: u32) -> u32 = "GetModuleFileNameW"
+    fn parsePath(@ptr path: [u16], ctx: u64, mut pid: u64, attr: u32, out: u64) -> i32 = "SHParseDisplayName"
+    fn reveal(pid: u64, count: u32, children: u64, flags: u32) -> i32 = "SHOpenFolderAndSelectItems"
+    fn state(mut s: ShellState) = "lx_shell_state"
+    fn registered(ready: i32) = "lx_shell_registered"
+    fn guid(id: i32) -> u64 = "lx_shell_guid"
+    fn row(index: i32) -> u64 = "lx_shell_row"
+    fn archive(name: u64) -> i32 = "lx_shell_archive"
+    fn tags(menu: u64) = "lx_shell_tags"
+    fn tagQuery() -> i32 = "lx_shell_tag_query"
+    fn begin(job: u64) = "lx_tree_begin"
+    fn reset() = "lx_tree_reset"
+    fn submit(job: u64) -> i32 = "lx_tree_queue"
+    fn root(path: u64, ctx: u64, mut pid: u64, attr: u32, out: u64) -> i32 = "SHParseDisplayName"
+    fn bind(parent: u64, pid: u64, ctx: u64, iid: u64, mut folder: u64) -> i32 = "SHBindToObject"
+    fn drag(win: u64, data: u64, source: u64, effects: u32, mut result: u32) -> i32 = "SHDoDragDrop"
+    fn register(list: u64, target: u64) -> i32 = "RegisterDragDrop"
+    fn releaseId(pid: u64) = "CoTaskMemFree"
+    fn allocate(count: u64, bytes: u64) -> u64 = "calloc"
+    fn free(addr: u64) = "free"
+    fn copy(dest: u64, src: u64, bytes: u64) -> u64 = "memcpy"
+    fn length(path: u64) -> u64 = "wcslen"
+    fn eq(text: u64, @ptr verb: [u8]) -> i32 = "lstrcmpiA"
+    fn same(@ptr text: [u8], @ptr verb: [u8]) -> i32 = "lstrcmpiA"
+    fn invalidate(hwnd: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
+    @indirect fn release(fp: u64, obj: u64) -> u32
+    @indirect fn create(fp: u64, obj: u64, hwnd: u64, iid: u64, mut result: u64) -> i32
+    @indirect fn background(fp: u64, obj: u64, item: u32, iid: u64, mut result: u64) -> i32
+    @indirect fn parse(fp: u64, obj: u64, owner: u64, ctx: u64, name: u64, read: u64, out: u64, attr: u64) -> i32
+    @indirect fn object(fp: u64, obj: u64, owner: u64, count: u32, ids: u64, iid: u64, reserved: u64, mut result: u64) -> i32
+    @indirect fn query(fp: u64, obj: u64, menu: u64, index: u32, first: u32, last: u32, flags: u32) -> i32
+    @indirect fn name(fp: u64, obj: u64, id: u64, flags: u32, reserved: u64, @ptr mut out: [u8], length: u32) -> i32
+    @indirect fn invoke(fp: u64, obj: u64, @ptr command: [u64]) -> i32
+}
+
+fn folder_method(obj: u64, slot: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(slot)
+}
+
+fn folder_release(obj: u64) needs { std.Unsafe, FileShell } {
+    if obj != 0 { let _ = FileShell.release(folder_method(obj,2),obj) }
+}
+
+fn folder_bind(path: u64) -> u64 needs { std.Unsafe, FileShell } {
+    let pid = 0u64
+    if FileShell.root(path,0,mut pid,0,0) < 0 { return 0 }
+    let folder = 0u64
+    let hr = FileShell.bind(0,pid,0,FileShell.guid(0),mut folder)
+    FileShell.releaseId(pid)
+    if hr < 0 { 0 } else { folder }
+}
+
+@export("lx_folder_drop")
+pub fn folder_drop() {
+    provide { std.Unsafe, FileShell, Navigation } {
+        let s = ShellState {}
+        FileShell.state(mut s)
+        if s.registered != 0 {
+            let _ = Navigation.revoke(s.list)
+            FileShell.registered(0)
+        }
+        if FileShell.length(s.cwd) >= 260 { return }
+        let folder = folder_bind(s.cwd)
+        if folder == 0 { return }
+        let target = 0u64
+        if FileShell.create(folder_method(folder,8),folder,s.owner,FileShell.guid(1),mut target) >= 0 && target != 0 {
+            if FileShell.register(s.list,target) >= 0 { FileShell.registered(1) }
+            folder_release(target)
+        }
+        folder_release(folder)
+    }
+}
+
+fn context_action(id: i32) -> i32 {
+    if id >= 0x7110 && id <= 0x7122 { return id-0x7110+211 }
+    if id < 0x7010 || id > 0x7017 { return 0 }
+    let actions = [37i32,32,22,54,51,55,56,71]
+    actions[(id-0x7010).to_u64()]
+}
+
+fn context_pick(s: ShellState, menu: u64, count: i32, dir: bool, archive: bool) -> i32 needs { std.Unsafe, FileShell, Windows, Integration } {
+    let point = [0i32;2]
+    let _ = Integration.point(mut point)
+    let _ = Integration.add(menu,0x800,0,0)
+    let _ = Integration.add(menu,0,0x7010,Windows.string(243))
+    let _ = Integration.add(menu,0,0x7011,Windows.string(if count > 1 { 244 } else { 245 }))
+    if dir {
+        let _ = Integration.add(menu,0,0x7012,Windows.string(246))
+        let _ = Integration.add(menu,0,0x7013,Windows.string(247))
+    }
+    if count == 1 { let _ = Integration.add(menu,0,0x7014,Windows.string(248)) }
+    let _ = Integration.add(menu,0,0x7017,Windows.string(249))
+    FileShell.tags(menu)
+    let _ = Integration.add(menu,0,0x7015,Windows.string(250))
+    if archive { let _ = Integration.add(menu,0,0x7016,Windows.string(251)) }
+    Integration.track(menu,0x102,point[0],point[1],0,s.owner,0)
+}
+
+fn context_route(cm: u64, id: i32, count: i32) -> i32 needs { std.Unsafe, FileShell } {
+    if id < 1 || id > 0x6fff { return context_action(id) }
+    let name = [0u8;80]
+    if FileShell.name(folder_method(cm,5),cm,(id-1).to_u64(),0,0,mut name,79) >= 0 {
+        if FileShell.same(name,b"delete\0") == 0 { return 36 }
+        if FileShell.same(name,b"rename\0") == 0 { return 32 }
+        if count == 1 && FileShell.same(name,b"open\0") == 0 { return 5 }
+    }
+    0
+}
+
+fn context_run(s: ShellState, cm: u64, verb: u64, count: i32, dir: bool, archive: bool) needs { std.Unsafe, FileShell, Windows, Integration, Ui } {
+    let menu = Integration.menu()
+    if menu == 0 { return }
+    let _ = FileShell.query(folder_method(cm,3),cm,menu,0,1,0x6fff,0)
+    let command = verb
+    let invoke = verb != 0
+    if verb == 0 {
+        let id = context_pick(s,menu,count,dir,archive)
+        let action = context_route(cm,id,count)
+        if action > 0 { let _ = Integration.post(s.owner,0x8001,action.to_u64(),0) }
+        else if id >= 1 && id <= 0x6fff {
+            // Offset zero is the first command, distinct from cancellation.
+            command = (id-1).to_u64()
+            invoke = true
+        }
+    }
+    if invoke {
+        let info = [56u64,s.owner,command,0,0,1,0]
+        if FileShell.invoke(folder_method(cm,4),cm,info) < 0 { Ui.setStatus(252) }
+    }
+    let _ = Integration.freeMenu(menu)
+}
+
+fn context_items(s: ShellState, folder: u64, verb: u64, ids: u64, count: i32) needs { std.Unsafe, FileShell, Windows, Integration, Ui, Events } {
+    let index = 0xffffffffffffffffu64
+    let dir = false
+    let archive = false
+    for i in 0..count.to_u64() {
+        index = Events.send(s.list,0x100c,index,2).to_u64()
+        let name = FileShell.row(index.to_i32())
+        if name == 0 { return }
+        if count == 1 && verb == 0 {
+            dir = Ui.selectedFolder(index.to_i32()) != 0
+            archive = FileShell.archive(name) != 0
+        }
+        if FileShell.parse(folder_method(folder,3),folder,s.owner,0,name,0,ids+i*8,0) < 0 { return }
+    }
+    let drag = verb != 0 && FileShell.eq(verb,b"drag\0") == 0
+    let obj = 0u64
+    let iid = FileShell.guid(if drag { 3 } else { 4 })
+    if FileShell.object(folder_method(folder,10),folder,s.owner,count.to_u32(),ids,iid,0,mut obj) < 0 || obj == 0 { return }
+    if drag {
+        let effect = 0u32
+        let _ = FileShell.drag(s.owner,obj,0,7,mut effect)
+    } else { context_run(s,obj,verb,count,dir,archive) }
+    folder_release(obj)
+}
+
+@export("lx_shell_command")
+pub fn folder_shell_command(verb: u64) {
+    provide { std.Unsafe, FileShell, Windows, Integration, Ui, Events } {
+        let s = ShellState {}
+        FileShell.state(mut s)
+        let folder = folder_bind(s.cwd)
+        if folder == 0 { return }
+        if verb != 0 && FileShell.eq(verb,b"paste\0") == 0 {
+            let view = 0u64
+            if FileShell.create(folder_method(folder,8),folder,s.owner,FileShell.guid(2),mut view) >= 0 && view != 0 {
+                let cm = 0u64
+                if FileShell.background(folder_method(view,15),view,0,FileShell.guid(4),mut cm) >= 0 && cm != 0 {
+                    context_run(s,cm,verb,0,false,false)
+                    folder_release(cm)
+                }
+                folder_release(view)
+            }
+        } else {
+            let count = Events.send(s.list,0x1032,0,0).to_i32()
+            if count > 0 {
+                let ids = FileShell.allocate(count.to_u64(),8)
+                if ids != 0 {
+                    context_items(s,folder,verb,ids,count)
+                    for i in 0..count.to_u64() {
+                        let pid = std.ffi.Ptr.from_raw<u64>(ids).read_at(i)
+                        if pid != 0 { FileShell.releaseId(pid) }
+                    }
+                    FileShell.free(ids)
+                }
+            }
+        }
+        folder_release(folder)
+    }
+}
+
+@export("lx_tree_command")
+pub fn tree_command() {
+    provide { std.Unsafe, FileShell, Ui, Events, Windows, Navigation, MainUI, JobSystem } {
+        let s = ShellState {}
+        FileShell.state(mut s)
+        if FileShell.tagQuery() != 0 { Ui.alertUser(674); return }
+        if s.invalid != 0 || FileShell.length(s.query) == 0 {
+            let _ = Events.focus(s.filter)
+            let _ = Events.send(s.filter,0xb1,0,0xffffffffffffffff)
+            Ui.setStatus(if s.invalid != 0 { 750 } else { 253 })
+            return
+        }
+        let length = FileShell.length(s.cwd)
+        if length == 0 || length >= 32768 { return }
+        let job = FileShell.allocate(1,66632)
+        if job == 0 { return }
+        let hits = FileShell.allocate(4097,8)
+        if hits == 0 { FileShell.free(job); return }
+        std.ffi.MutPtr.from_raw<u64>(job+66600).write(hits)
+        if s.rx != 0 {
+            let rx = FileShell.allocate(1,6920)
+            if rx == 0 { JobSystem.discard(job); Ui.alertUser(751); return }
+            let _ = FileShell.copy(rx,s.rx,6920)
+            std.ffi.MutPtr.from_raw<u64>(job+66592).write(rx)
+        }
+        let _ = Windows.copy(job+65560,s.query,512)
+        std.ffi.MutPtr.from_raw<i32>(job+66584).write(s.extension)
+        let n = if std.ffi.Ptr.from_raw<u16>(s.cwd).read_at(length-1) == 92 { length-1 } else { length }
+        let _ = FileShell.copy(job+24,s.cwd,n*2)
+        std.ffi.MutPtr.from_raw<i32>(job+66612).write(n.to_i32())
+        std.ffi.MutPtr.from_raw<i32>(job+66616).write(s.flags & 1)
+        std.ffi.MutPtr.from_raw<u64>(job+66624).write(s.limit)
+        FileShell.begin(job)
+        let _ = Windows.stop(s.owner,3)
+        if s.registered != 0 {
+            let _ = Navigation.revoke(s.list)
+            FileShell.registered(0)
+        }
+        FileShell.reset()
+        let _ = FileShell.invalidate(s.button,0,1)
+        let _ = Events.send(s.list,0x102f,0,0)
+        let _ = Events.send(s.filter,0xcf,1,0)
+        let _ = Events.focus(s.list)
+        MainUI.summary()
+        if FileShell.submit(job) == 0 {
+            std.ffi.MutPtr.from_raw<i32>(job+8).write(1)
+            let _ = Events.send(s.owner,0x8002,0,job)
+        }
+    }
+}
+
+@export("lx_shell_window")
+pub fn folder_window(mode: i32, index: i32) {
+    provide { std.Unsafe, FileShell } {
+        let s = ShellState {}
+        FileShell.state(mut s)
+        if mode == 2 {
+            let _ = FileShell.explore(s.owner,[101u16,120,112,108,111,114,101,0],s.cwd,0,0,1)
+            return
+        }
+        let n = FileShell.length(s.cwd)
+        if n == 0 || n >= 32768 { return }
+        let args = [0u16;32768]
+        let path = std.ffi.Ptr.from_raw<u16>(s.cwd)
+        if mode == 1 {
+            let name = FileShell.row(index)
+            if name == 0 { return }
+            for i in 0..n { args[i] = path.read_at(i) }
+            let at = n
+            if args[n-1] != 92 { args[n] = 92; at += 1 }
+            let len = FileShell.length(name)
+            if at+len >= args.len() { return }
+            let leaf = std.ffi.Ptr.from_raw<u16>(name)
+            for i in 0..len { args[at+i] = leaf.read_at(i) }
+            let pid = 0u64
+            if FileShell.parsePath(args,0,mut pid,0,0) >= 0 {
+                let _ = FileShell.reveal(pid,0,0,0)
+                FileShell.releaseId(pid)
+            }
+            return
+        }
+        let trailing = path.read_at(n-1) == 92
+        let last = n+1+if trailing { 1u64 } else { 0u64 }
+        if last+1 >= args.len() { return }
+        args[0] = 34
+        for i in 0..n { args[i+1] = path.read_at(i) }
+        if trailing { args[n+1] = 92 }
+        args[last] = 34
+        let exe = [0u16;32768]
+        let size = FileShell.executable(0,mut exe,32768)
+        if size > 0 && size < 32768 {
+            let _ = FileShell.launch(s.owner,[111u16,112,101,110,0],exe,args,0,1)
+        }
+    }
+}
+
+test "file context actions exclude shell verb offsets and preserve custom tag identifiers" {
+    assert context_action(1) == 0
+    assert context_action(0x6fff) == 0
+    assert context_action(0x7012) == 22
+    assert context_action(0x7017) == 71
+    assert context_action(0x7110) == 211
+    assert context_action(0x7122) == 229
+}

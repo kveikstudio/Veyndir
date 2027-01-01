@@ -1,0 +1,240 @@
+namespace veyndir
+
+// These pointers are borrowed synchronously. Layout assertions live with
+// RnPlan and ConflictPlan in native/files. The sort never moves a file record.
+extern service RenameNative {
+    fn allocate(count: u64, size: u64) -> u64 = "calloc"
+    fn release(ptr: u64) = "free"
+    fn duplicate(path: u64) -> u64 = "_wcsdup"
+    fn compare(a: u64,b: u64) -> i32 = "wcscmp"
+    fn valid(name: u64) -> i32 = "lx_rn_valid"
+    fn make(item: u64, number: u32, @ptr pattern: [u16], @ptr find: [u16], @ptr replacement: [u16]) -> i32 = "lx_rn_make"
+    fn join(@ptr mut out: [u16], folder: u64, name: u64) -> i32 = "lx_cf_join"
+    fn destStamp(path: u64, info: u64) -> i32 = "lx_cf_stamp"
+    fn stamp(@ptr path: [u16], info: u64) -> i32 = "lx_cf_stamp"
+    fn step(@ptr path: [u16]) -> u64 = "lx_rn_step"
+    fn perform(item: u64, step: u64) -> i32 = "lx_rn_move"
+    fn push(step: u64) = "lx_rn_push"
+    fn label(@ptr mut out: [u16], id: i32, amount: i32, count: i32) = "lx_rn_label"
+    fn partial(done: i32, changed: i32) = "lx_rn_partial"
+    fn dialog(plan: u64) -> i32 = "lx_rn_dialog"
+    fn alert(id: i32) = "lx_ui_alert_user"
+    fn resolve(plan: u64, paths: u64, count: u64, dest: u64, order: u64) -> i32 = "lx_cf_resolve"
+    fn matchEntry(entry: u64) -> i32 = "lx_cf_match"
+}
+
+fn rn_i32(ptr: u64) -> i32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<i32>(ptr).read() }
+fn rn_set(ptr: u64, value: i32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(ptr).write(value) }
+fn rn_ptr(ptr: u64, value: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(ptr).write(value) }
+
+fn rn_compare(a: u64, b: u64) -> i32 needs { TransferNames } {
+    TransferNames.ordinal(a+8,-1,b+8,-1,1)-2
+}
+
+fn rn_sift(order: u64, root: u64, end: u64) needs { std.Unsafe, TransferNames } {
+    let pos = root
+    let entry = cf_handle(order+pos*8)
+    while pos*2+1 < end {
+        let child = pos*2+1
+        if child+1 < end && rn_compare(cf_handle(order+child*8),cf_handle(order+child*8+8)) < 0 { child += 1 }
+        let other = cf_handle(order+child*8)
+        if rn_compare(entry,other) >= 0 { break }
+        rn_ptr(order+pos*8,other)
+        pos = child
+    }
+    rn_ptr(order+pos*8,entry)
+}
+
+fn rn_duplicates(order: u64, n: u64) needs { std.Unsafe, TransferNames, Windows } {
+    let i = n/2
+    while i != 0 { i -= 1; rn_sift(order,i,n) }
+    i = n
+    while i > 1 {
+        i -= 1
+        let first = cf_handle(order)
+        rn_ptr(order,cf_handle(order+i*8))
+        rn_ptr(order+i*8,first)
+        rn_sift(order,0,i)
+    }
+    for k in 1..n {
+        let a = cf_handle(order+k*8-8)
+        let b = cf_handle(order+k*8)
+        if rn_compare(a,b) == 0 {
+            let duplicate = Windows.string(445)
+            rn_ptr(a+520,duplicate)
+            rn_ptr(b+520,duplicate)
+        }
+    }
+}
+
+fn rn_available(path: [u16]) -> bool needs { Directory } {
+    Directory.attributes(path) == 0xffffffff && Directory.error() == 2
+}
+
+fn rn_build(plan: u64, pattern: [u16], find: [u16], replacement: [u16], mut label: [u16]) -> i32 needs { std.Unsafe, RenameNative, TransferNames, Windows, Directory } {
+    let items = cf_handle(plan)
+    let order = cf_handle(plan+8)
+    let n = rn_i32(plan+16).to_u64()
+    let changed = 0i32
+    let errors = 0i32
+    let path = [0u16;32768]
+    for i in 0..n {
+        let entry = items+i*584
+        rn_ptr(order+i*8,entry)
+        rn_ptr(entry+520,0)
+        if RenameNative.make(entry,i.to_u32()+1,pattern,find,replacement) == 0 {
+            rn_ptr(entry+520,Windows.string(443))
+        } else if RenameNative.compare(entry+8,cf_handle(entry)) != 0 {
+            if RenameNative.join(mut path,plan+32,entry+8) == 0 || !rn_available(path) {
+                rn_ptr(entry+520,Windows.string(444))
+            } else { changed += 1 }
+        }
+    }
+    rn_duplicates(order,n)
+    for i in 0..n { if cf_handle(items+i*584+520) != 0 { errors += 1 } }
+    rn_set(plan+20,changed)
+    rn_set(plan+24,errors)
+    if errors != 0 {
+        RenameNative.label(mut label,446,errors,n.to_i32())
+        return 0
+    }
+    RenameNative.label(mut label,447,changed,n.to_i32())
+    if changed != 0 { 1 } else { 0 }
+}
+
+fn rn_finish(plan: u64, result: i32) needs { std.Unsafe } {
+    rn_set(plan+28,result)
+}
+
+fn rn_notify(plan: u64, detail: u64) -> i32 needs { std.Unsafe, RenameNative, Windows } {
+    if std.ffi.Ptr.from_raw<NotifyHeader>(detail).read().code != 0xffffff4f { return 0 }
+    let cell = std.ffi.Ptr.from_raw<ListText>(detail+24).read()
+    if (cell.mask & 1) != 0 && cell.row >= 0 && cell.row < rn_i32(plan+16) && cell.text != 0 && cell.capacity > 0 {
+        let entry = cf_handle(plan)+cell.row.to_u64()*584
+        let name = cf_handle(entry)
+        let value = if cell.column == 0 { name } else if cell.column == 1 { entry+8 }
+            else if cf_handle(entry+520) != 0 { cf_handle(entry+520) }
+            else { Windows.string(if RenameNative.compare(name,entry+8) != 0 { 448 } else { 449 }) }
+        let _ = Windows.copy(cell.text,value,cell.capacity)
+    }
+    1
+}
+
+fn rn_commit(plan: u64, n: u64) -> i32 needs { std.Unsafe, RenameNative, TransferNames, UndoNative } {
+    if rn_i32(plan+24) != 0 { return 0 }
+    let path = [0u16;32768]
+    let batch = 0u64
+    let done = 0i32
+    let items = cf_handle(plan)
+    for i in 0..n {
+        let entry = items+i*584
+        let name = cf_handle(entry)
+        if RenameNative.compare(name,entry+8) == 0 { continue }
+        if RenameNative.join(mut path,plan+32,name) == 0 { break }
+        let step = RenameNative.step(path)
+        if step == 0 { break }
+        if RenameNative.join(mut path,plan+32,entry+8) == 0 { let _ = undo_consume(step); break }
+        let current = TransferNames.duplicate(path)
+        rn_ptr(step+24,current)
+        // The handle identity and non-overwrite check apply at commit time too.
+        if current == 0 || RenameNative.perform(entry,step) == 0 { let _ = undo_consume(step); break }
+        rn_ptr(step,batch)
+        batch = step
+        done += 1
+    }
+    RenameNative.push(batch)
+    done
+}
+
+fn rn_capture(plan: u64, items: u64, n: u64, s: MainState) -> bool needs { std.Unsafe, Drawing, RenameNative } {
+    let path = [0u16;32768]
+    let index = 0xffffffffffffffffu64
+    for i in 0..n {
+        let row = Drawing.send(s.list,0x100c,index,2)
+        if row < 0 || row >= s.visible.to_i64() { return false }
+        index = row.to_u64()
+        let entry = items+i*584
+        let name = cf_handle(s.rows+index*8)+28
+        if RenameNative.valid(name) == 0 { return false }
+        let copy = RenameNative.duplicate(name)
+        rn_ptr(entry,copy)
+        if copy == 0 || RenameNative.join(mut path,plan+32,copy) == 0 || RenameNative.stamp(path,entry+528) == 0 { return false }
+    }
+    true
+}
+
+@export("lx_rn_open")
+pub fn rn_open(plan: u64, hwnd: u64) {
+    provide { std.Unsafe, Drawing, MainUI, RenameNative, TransferNames, UndoNative } {
+        let s = MainState {}
+        MainUI.state(mut s)
+        let count = Drawing.send(s.list,0x1032,0,0)
+        if s.search != 0 || count <= 0 || count > s.visible.to_i64() { RenameNative.alert(457); return }
+        let n = count.to_u64()
+        let items = RenameNative.allocate(n,584)
+        let order = RenameNative.allocate(n,8)
+        rn_ptr(plan,items)
+        rn_ptr(plan+8,order)
+        rn_set(plan+16,n.to_i32())
+        if items != 0 && order != 0 && rn_capture(plan,items,n,s) && RenameNative.dialog(plan) != 0 {
+            if rn_i32(plan+28) > 0 {
+                let done = rn_commit(plan,n)
+                let changed = rn_i32(plan+20)
+                if done != changed { RenameNative.partial(done,changed) }
+                main_post(hwnd,4)
+            }
+        } else { RenameNative.alert(460) }
+        if items != 0 {
+            for i in 0..n { RenameNative.release(cf_handle(items+i*584)) }
+        }
+        RenameNative.release(items)
+        RenameNative.release(order)
+    }
+}
+
+@export("lx_cf_clear")
+pub fn cf_clear(plan: u64) {
+    provide { std.Unsafe, RenameNative } {
+        let entries = cf_handle(plan)
+        if entries != 0 {
+            let count = rn_i32(plan+68).to_u64()
+            for i in 0..count { RenameNative.release(cf_handle(entries+i*120+16)) }
+        }
+        RenameNative.release(entries)
+        RenameNative.release(cf_handle(plan+8))
+        for i in 0..16 { rn_ptr(plan+i*8,0) }
+    }
+}
+
+@export("lx_cf_build")
+pub fn cf_build(plan: u64, paths: u64, count: u32, moving: i32) -> i32 {
+    provide { std.Unsafe, RenameNative, ConflictWindow } {
+        let dest = ConflictWindow.destination()
+        if count == 0 || count > 2147483647 || dest == 0 || RenameNative.destStamp(dest,plan+16) == 0 { return 0 }
+        let n = count.to_u64()
+        rn_set(plan+68,count.to_i32())
+        rn_set(plan+76,moving)
+        let entries = RenameNative.allocate(n,120)
+        let conflicts = RenameNative.allocate(n,8)
+        rn_ptr(plan,entries)
+        rn_ptr(plan+8,conflicts)
+        if entries == 0 || conflicts == 0 { return 0 }
+        let order = RenameNative.allocate(n,4)
+        if order == 0 { return 0 }
+        let ok = RenameNative.resolve(plan,paths,n,dest,order)
+        RenameNative.release(order)
+        ok
+    }
+}
+
+@export("lx_cf_ready")
+pub fn cf_ready(entry: u64) -> i32 {
+    provide { std.Unsafe, RenameNative, ConflictWindow, Directory } {
+        let path = [0u16;32768]
+        let alternate = cf_handle(entry+16)
+        let leaf = if alternate == 0 { cf_handle(entry+8) } else { alternate }
+        if RenameNative.matchEntry(entry) != 0 &&
+           RenameNative.join(mut path,ConflictWindow.destination(),leaf) != 0 &&
+           rn_available(path) { 1 } else { 0 }
+    }
+}

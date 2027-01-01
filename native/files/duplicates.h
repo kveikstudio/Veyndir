@@ -31,19 +31,10 @@ static BOOL dupAllowed(DWORD a)
 }
 extern void lx_dup_paths(DupScan *,WCHAR *,size_t);
 void lx_dup_full(DupScan *d){InterlockedExchange(&d->limited,1);}
-int lx_dup_candidate(DupScan *d,const WCHAR *path,U size,int grow)
-{
-    if(grow){
-        DupFile *p=realloc(d->all,(size_t)grow*sizeof *p);
-        if(!p){InterlockedExchange(&d->error,1);return 0;}
-        d->all=p;
-    }
-    WCHAR *name=_wcsdup(path);
-    if(!name){InterlockedExchange(&d->error,1);return 0;}
-    d->all[d->files]=(DupFile){.path=name,.size=size};
-    InterlockedIncrement(&d->files);
-    return 1;
-}
+void lx_dup_added(DupScan *d){InterlockedIncrement(&d->files);}
+_Static_assert(sizeof(DupScan)==295016 && offsetof(DupScan,files)==60 && offsetof(DupScan,shown)==72 &&
+    offsetof(DupScan,all)==96 && offsetof(DupScan,path)==104 && offsetof(DupScan,rows)==196712 &&
+    sizeof(DupRow)==24 && offsetof(DupRow,group)==16,"Blood duplicate ownership ABI");
 _Static_assert(sizeof(DupFile)==56 && offsetof(DupFile,size)==8 &&
     offsetof(DupFile,id)==16 && offsetof(DupFile,digest)==24 &&
     (FILE_FLAG_SEQUENTIAL_SCAN|FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_OPEN_NO_RECALL)==0x08300000,
@@ -62,31 +53,17 @@ DupFile *lx_dup_begin(DupScan *d)
 }
 void lx_dup_error(DupScan *d){InterlockedExchange(&d->error,1);}
 void lx_dup_hashed(DupScan *d){InterlockedIncrement(&d->hashed);}
-void lx_dup_publish(DupScan *d,int first,int other,int group)
+void lx_dup_publish(DupScan *d,int count,int group)
 {
-    LONG next=d->shown;
-    if(first>=0){
-        InterlockedExchange(&d->groups,group);
-        d->rows[next++]=(DupRow){d->all[first].path,d->all[first].size,group};
-        d->all[first].path=NULL;
-    }
-    d->rows[next++]=(DupRow){d->all[other].path,d->all[other].size,group};
-    d->all[other].path=NULL;
-    // Publish only fully initialized rows. UI owns them until close.
-    InterlockedExchange(&d->shown,next);
+    InterlockedExchange(&d->groups,group);
+    InterlockedExchange(&d->shown,count);
 }
+extern DWORD lx_dup_execute(DupScan *,WCHAR *,size_t,BYTE *,size_t,BYTE *,size_t);
 static DWORD WINAPI dupWorker(void *arg)
 {
     DupScan *d=arg;
-    SetThreadPriority(GetCurrentThread(),THREAD_MODE_BACKGROUND_BEGIN);
-    exposeCloudMetadata();
-    lx_dup_paths(d,d->path,N);
-    lx_duplicates(d,d->files,DUP_MAX_RESULTS,d->left,DUP_CHUNK,d->right,DUP_CHUNK);
-    for(int i=0;i<d->files;i++)free(d->all[i].path);
-    free(d->all);d->all=NULL;
-    return 0;
+    return lx_dup_execute(d,d->path,N,d->left,DUP_CHUNK,d->right,DUP_CHUNK);
 }
-
 extern int lx_dup_status(int,int,int,int,int,int);
 int lx_dup_tick(DupScan *d,int done)
 {
@@ -115,28 +92,8 @@ void lx_dup_display(DupScan *d,int index,int column,WCHAR *dest,int capacity)
     else if(column==1)pretty(row->size,value);
     StringCchCopyW(dest,capacity,column==2?row->path:value);
 }
+extern void lx_dup_open(HWND,HWND,const WCHAR *,const WCHAR *,WNDPROC,LPTHREAD_START_ROUTINE,int *);
 static void duplicatesOpen(void)
 {
-    if(cwd[1]!=':' || GetDriveTypeW((WCHAR[]){cwd[0],':','\\',0})!=DRIVE_FIXED ||
-       !dupAllowed(GetFileAttributesW(cwd))){issue(UI(636));return;}
-    DupScan *d=calloc(1,sizeof *d);
-    if(!d){issue(UI(635));return;}
-    cp(d->path,cwd);
-    HWND h=d->h=lx_window_popup(win,L"VeyndirDuplicates",lx_win_search,630,996,576,NULL,0,
-        WS_EX_DLGMODALFRAME,WS_POPUP|WS_CAPTION|WS_SYSMENU,0,NULL);
-    if(!h){free(d);issue(UI(635));return;}
-    SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)d);
-    SearchControls ui={0};
-    if(!lx_search_controls(h,cwd,&ui)){DestroyWindow(h);free(d);issue(UI(635));return;}
-    d->table=ui.table;d->button=ui.button;d->info=ui.info;
-    if(!d->table || !d->button || !SetTimer(h,1,100,NULL) || !(d->thread=CreateThread(NULL,0,dupWorker,d,0,NULL))){
-        DestroyWindow(h);free(d);issue(UI(635));return;
-    }
-    int was=busy;busy=1;
-    lx_modal_begin(win,h,d->table);
-    lx_dialog(D_SEARCH,h,d->button,NULL);
-    if(d->thread){InterlockedExchange(&d->stop,1);CancelSynchronousIo(d->thread);WaitForSingleObject(d->thread,INFINITE);CloseHandle(d->thread);}
-    lx_modal_end(win,h,list);busy=was;
-    for(int i=0;i<d->shown;i++)free(d->rows[i].path);
-    free(d);
+    lx_dup_open(win,list,cwd,L"VeyndirDuplicates",lx_win_search,dupWorker,&busy);
 }

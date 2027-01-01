@@ -1,0 +1,54 @@
+namespace veyndir
+
+// Called after the initial window is visible. The current directory and
+// profile path stay owned by the UI thread, including during pin reloads.
+extern service PlacesUI {
+    fn local(hwnd: u64, folder: i32, token: u64, flags: u32, @ptr mut out: [u16]) -> i32 = "SHGetFolderPathW"
+    fn append(@ptr mut path: [u16], @ptr name: [u16]) -> i32 = "PathAppendW"
+    fn count() -> i32 = "lx_places_count"
+    fn truncate(count: i32) = "lx_places_truncate"
+    fn seal() -> i32 = "lx_places_seal"
+    fn register() = "lx_places_register"
+}
+
+fn places_refresh(side: u64, base: i32, file: [u16]) needs { PlacesUI, PinStore, Drawing } {
+    let count = PlacesUI.count()
+    while count > base {
+        count -= 1
+        PlacesUI.truncate(count)
+        let _ = Drawing.send(side,0x182,count.to_u64(),0)
+    }
+    pins_load(file)
+}
+
+@export("lx_places_update")
+pub fn places_update(side: u64, fixed: i32, capacity: i32, mut file: [u16], cwd: [u16], action: i32) {
+    if file.len() != 260 || cwd.len() < 260 { return }
+    provide { PlacesUI, PinStore, Drawing, PinDrop, Locale, Ui } {
+        if action == 1 { places_refresh(side,fixed,file); return }
+        let base = fixed
+        if base == 0 {
+            let _ = Drawing.send(side,11,0,0)
+            places()
+            base = PlacesUI.seal()
+            // CSIDL_LOCAL_APPDATA, Veyndir-Orte.ini
+            if PlacesUI.local(0,28,0,0,mut file) >= 0 &&
+               PlacesUI.append(mut file,[86u16,101,121,110,100,105,114,45,79,114,116,101,46,105,110,105,0]) != 0 {
+                places_refresh(side,base,file)
+            } else { file[0] = 0 }
+            PlacesUI.register()
+            let index = sidebar_index(cwd)
+            if index >= 0 { let _ = Drawing.send(side,0x186,index.to_u64(),0) }
+            let _ = Drawing.send(side,11,1,0)
+            let _ = Drawing.invalidate(side,0,1)
+        }
+        if action != 2 { return }
+        if file[0] == 0 || path_length(cwd[..260]) >= 260 { Ui.alertUser(273); return }
+        let duplicates = 0i32
+        let overflow = 0i32
+        let last = -1i32
+        if pins_apply(file[..path_length(file)+1],cwd[..260],1,capacity-base,1,mut duplicates,mut overflow,mut last) != 0 {
+            places_refresh(side,base,file)
+        } else { Ui.alertUser(if overflow != 0 { 274 } else { 275 }) }
+    }
+}

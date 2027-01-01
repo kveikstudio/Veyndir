@@ -50,12 +50,8 @@ static void themeMenu(HMENU settings)
 _Static_assert(offsetof(NMCUSTOMDRAW,dwDrawStage)==24 && offsetof(NMCUSTOMDRAW,hdc)==32 &&
     offsetof(NMCUSTOMDRAW,rc)==40 && offsetof(NMCUSTOMDRAW,dwItemSpec)==56 &&
     NM_CUSTOMDRAW==0xfffffff4 && HDF_SORTUP==0x400 && HDF_SORTDOWN==0x200,"Blood header ABI");
-int lx_theme_heading(HWND header,UINT_PTR index,WCHAR *text,size_t capacity)
-{
-    HDITEMW item={.mask=HDI_TEXT|HDI_FORMAT,.pszText=text,.cchTextMax=(int)capacity};
-    Header_GetItem(header,index,&item);
-    return item.fmt;
-}
+_Static_assert(sizeof(HDITEMW)==72 && offsetof(HDITEMW,pszText)==8 && offsetof(HDITEMW,cchTextMax)==24 &&
+    offsetof(HDITEMW,fmt)==28 && HDM_GETITEMW==0x120b,"Blood header item ABI");
 extern LRESULT CALLBACK lx_theme_header(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 static BOOL CALLBACK themeChild(HWND c,LPARAM unused){return lx_theme_child(c,(LPARAM)lx_theme_header);}
 static void themeWindow(HWND h){lx_theme_apply(h,themeSurfaces,11,white,lx_theme_child,lx_theme_header);}
@@ -65,17 +61,7 @@ static void themeAction(int code)
     if(lx_theme_action(win,code,&appearance,&themeAccent))themeRefresh();
 }
 static void themeSave(int mode){themeAction(200+mode);}
-DWORD lx_theme_pick(DWORD initial)
-{
-    // Resolve the common dialog lazily, from the Windows system directory only.
-    HMODULE dll=LoadLibraryExW(L"comdlg32.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    typedef BOOL (WINAPI *PickColor)(LPCHOOSECOLORW);
-    PickColor choose=dll?(PickColor)GetProcAddress(dll,"ChooseColorW"):NULL;
-    static COLORREF custom[16];
-    CHOOSECOLORW dialog={.lStructSize=sizeof dialog,.hwndOwner=win,.rgbResult=initial,
-        .lpCustColors=custom,.Flags=CC_RGBINIT|CC_FULLOPEN|CC_SOLIDCOLOR};
-    if(!choose)MessageBoxW(win,UI(733),L"Veyndir",MB_ICONERROR);
-    BOOL ok=choose && choose(&dialog);
-    if(dll)FreeLibrary(dll);
-    return ok ? dialog.rgbResult : 0xffffffffu;
-}
+_Static_assert(sizeof(CHOOSECOLORW)==72 && offsetof(CHOOSECOLORW,hwndOwner)==8 &&
+    offsetof(CHOOSECOLORW,rgbResult)==24 && offsetof(CHOOSECOLORW,lpCustColors)==32 &&
+    offsetof(CHOOSECOLORW,Flags)==40 && (CC_RGBINIT|CC_FULLOPEN|CC_SOLIDCOLOR)==0x83,"Blood custom color ABI");
+COLORREF *lx_theme_custom(void){static COLORREF custom[16];return custom;}

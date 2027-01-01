@@ -1,0 +1,289 @@
+namespace veyndir
+
+// Windows x64 QInbox begins with the SRW lock and ends with 8,192
+// intrusive bucket heads. Published items remain valid until UI clear.
+@derive(Copy)
+@repr(C)
+struct QuickBatch {
+    head: u64 = 0
+    used: u64 = 0
+    approx: i32 = 0
+    total: i32 = 0
+    pending: i32 = 0
+    failed: i32 = 0
+}
+
+@derive(Copy)
+@repr(C)
+struct QuickHit {
+    next: u64
+    added: u64
+    rank: i32
+    first: u32 = 0
+}
+
+extern service QuickNative {
+    fn version() -> i32 = "lx_q_version"
+    fn inbox() -> u64 = "lx_q_inbox"
+    fn alloc(size: u64) -> u64 = "malloc"
+    fn resize(block: u64, size: u64) -> u64 = "realloc"
+    fn free(block: u64) = "free"
+    fn copy(target: u64, @ptr source: [u16], bytes: u64) -> u64 = "memcpy"
+    fn compare(a: u64, @ptr b: [u16]) -> i32 = "lstrcmpiW"
+    fn compareHits(a: u64, b: u64) -> i32 = "lstrcmpiW"
+    fn caption(@ptr mut out: [u16], pending: i32, failed: i32) = "lx_q_caption"
+    fn equal(@ptr a: [u16], @ptr b: [u16]) -> i32 = "wcscmp"
+    fn setText(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    fn init(reserved: u64, flags: u32) -> i32 = "CoInitializeEx"
+    fn finish() = "CoUninitialize"
+    fn drives() -> u32 = "GetLogicalDrives"
+    fn index(task: u64) = "lx_q_index"
+    fn setup(task: u64, source: i32) = "lx_q_setup"
+    fn post(hwnd: u64, message: u32, word: u64, data: u64) -> i32 = "PostMessageW"
+    fn zeroed(n: u64, size: u64) -> u64 = "calloc"
+    fn duplicate(target: u64, source: u64, capacity: i32) -> u64 = "lstrcpynW"
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow"
+    fn focus(hwnd: u64) -> u64 = "SetFocus"
+}
+
+@export("lx_q_store")
+pub fn quick_store(base: u64, version: i32, hash: u32, path: [u16], rank: i32, fuzzy: i32) -> i32 {
+    provide { std.Unsafe, QuickNative } {
+        if QuickNative.version() != version { return 0 }
+        let slot = std.ffi.MutPtr.from_raw<u64>(base+40+8*hash.to_u64())
+        let it = slot.read()
+        while it != 0 {
+            if QuickNative.compare(it+20,path) == 0 { return 1 }
+            it = std.ffi.Ptr.from_raw<u64>(it).read()
+        }
+        let queue = std.ffi.MutPtr.from_raw<QuickBatch>(base+8)
+        let batch = queue.read()
+        let bytes = 24+(path.len()-1)*2
+        if fuzzy != 0 && quick_room(batch.approx,batch.used,bytes) == 0 { return 1 }
+        let node = QuickNative.alloc(bytes)
+        if node == 0 {
+            batch.failed = 1
+            queue.write(batch)
+            return 0
+        }
+        std.ffi.MutPtr.from_raw<QuickHit>(node).write(QuickHit { next: slot.read(), added: batch.head, rank })
+        let _ = QuickNative.copy(node+20,path,path.len()*2)
+        slot.write(node)
+        batch.head = node
+        batch.total += 1
+        if fuzzy != 0 {
+            batch.approx += 1
+            batch.used += bytes
+        }
+        queue.write(batch)
+        1
+    }
+}
+
+@export("lx_q_offer")
+pub fn quick_offer(version: i32, path: [u16], term: [u16], source: i32, abbreviate: i32) -> i32 {
+    let bucket = 0u32
+    let rank = quick_match(path,term,source,abbreviate,mut bucket)
+    if rank < 0 { return 1 }
+    provide { QuickNative, JobSystem } {
+        let base = QuickNative.inbox()
+        JobSystem.lock(base)
+        let accepted = quick_store(base,version,bucket,path,rank,if term.len() > 1 && rank >= 10 { 1 } else { 0 })
+        JobSystem.unlock(base)
+        accepted
+    }
+}
+
+@export("lx_q_discard")
+pub fn quick_discard(items: u64) {
+    provide { QuickNative, JobSystem, std.Unsafe } {
+        let base = QuickNative.inbox()
+        JobSystem.lock(base)
+        let slots = std.ffi.MutPtr.from_raw<u64>(base+40)
+        for i in 0..8192 {
+            let item = slots.read_at(i)
+            while item != 0 {
+                let next = std.ffi.Ptr.from_raw<u64>(item).read()
+                QuickNative.free(item)
+                item = next
+            }
+            slots.write_at(i,0)
+        }
+        std.ffi.MutPtr.from_raw<QuickBatch>(base+8).write(QuickBatch {})
+        JobSystem.unlock(base)
+        QuickNative.free(items)
+    }
+}
+
+@export("lx_q_sort_compare")
+pub fn quick_sort_compare(x: u64, y: u64) -> i32 {
+    provide { QuickNative, std.Unsafe } {
+        let a = std.ffi.Ptr.from_raw<u64>(x).read()
+        let b = std.ffi.Ptr.from_raw<u64>(y).read()
+        let delta = std.ffi.Ptr.from_raw<i32>(a+16).read()-std.ffi.Ptr.from_raw<i32>(b+16).read()
+        if delta != 0 { delta } else { QuickNative.compareHits(a+20,b+20) }
+    }
+}
+
+@export("lx_q_publish")
+pub fn quick_publish(hwnd: u64,list: u64,mut items: u64,mut count: i32,manual: i32,dpi: i32) {
+    provide { QuickNative, JobSystem, QuickUi, std.Unsafe } {
+        let old = count
+        let base = QuickNative.inbox()
+        JobSystem.lock(base)
+        let queue = std.ffi.MutPtr.from_raw<QuickBatch>(base+8)
+        let batch = queue.read()
+        if count < batch.total {
+            let arr = QuickNative.resize(items,batch.total.to_u64()*8)
+            if arr != 0 {
+                items = arr
+                let rows = std.ffi.MutPtr.from_raw<u64>(arr)
+                while batch.head != 0 {
+                    rows.write_at(count.to_u64(),batch.head)
+                    count += 1
+                    batch.head = std.ffi.Ptr.from_raw<u64>(batch.head+8).read()
+                }
+                queue.write(batch)
+            } else { batch.failed = 1 }
+        }
+        JobSystem.unlock(base)
+        quick_update(hwnd,list,old,count,manual,batch.pending)
+        let previous = [0u16;200]
+        let label = [0u16;200]
+        QuickNative.caption(mut label,batch.pending,batch.failed)
+        let _ = QuickUi.text(hwnd,mut previous,200)
+        if QuickNative.equal(label,previous) != 0 {
+            let _ = QuickNative.setText(hwnd,label)
+            quick_refresh(hwnd,0,dpi)
+        }
+    }
+}
+
+fn quick_track(version: i32, change: i32, failed: bool) needs { std.Unsafe, QuickNative, JobSystem } {
+    let base = QuickNative.inbox()
+    JobSystem.lock(base)
+    if version == QuickNative.version() {
+        let queue = std.ffi.MutPtr.from_raw<QuickBatch>(base+8)
+        let batch = queue.read()
+        batch.pending += change
+        if failed { batch.failed = 1 }
+        queue.write(batch)
+    }
+    JobSystem.unlock(base)
+}
+
+@export("lx_q_execute")
+pub fn quick_execute(task: u64, version: i32, source: i32, base: [u16], home: [u16]) {
+    provide { QuickNative, JobSystem, std.Unsafe } {
+        JobSystem.metadata()
+        if source == 1 {
+            if QuickNative.init(0,0) >= 0 {
+                if version == QuickNative.version() { QuickNative.index(task) }
+                QuickNative.finish()
+            }
+        } else {
+            let _ = JobSystem.priority(JobSystem.current(),0x10000)
+            quick_tree(task,QuickNative.drives(),base,home)
+        }
+        quick_track(version,-1,false)
+        QuickNative.free(task)
+    }
+}
+
+@export("lx_q_launch")
+pub fn quick_launch(hwnd: u64, source: i32, size: u64, proc: u64) {
+    provide { QuickNative, JobSystem, std.Unsafe } {
+        let task = QuickNative.zeroed(1,size)
+        if task == 0 { return }
+        let version = QuickNative.version()
+        QuickNative.setup(task,source)
+        quick_track(version,1,false)
+        let thread = JobSystem.create(0,0,proc,task,0,0)
+        if thread != 0 { let _ = JobSystem.close(thread) }
+        else {
+            QuickNative.free(task)
+            quick_track(version,-1,true)
+        }
+        quick_timer(hwnd,2,1)
+    }
+}
+
+@export("lx_q_peek_send")
+pub fn quick_peek_send(hwnd: u64, data: u64, seq: i32, mut path: [u16], mut counts: [i32], mut labels: [u16]) {
+    provide { QuickNative, JobSystem, QuickSource } {
+        JobSystem.metadata()
+        quick_peek(seq,mut path,mut counts,mut labels)
+        if QuickSource.current(seq) == 0 || QuickNative.post(hwnd,0x8056,0,data) == 0 {
+            QuickNative.free(data)
+        }
+    }
+}
+
+fn quick_selected(list: u64, count: i32) -> i32 needs { QuickList } {
+    let index = QuickList.send(list,list_get_selection,0,0)
+    if index >= count.to_u64() { -1 } else { index.to_i32() }
+}
+
+@export("lx_q_peek_start")
+pub fn quick_peek_start(list: u64, count: i32, seq: i32, size: u64, proc: u64) {
+    provide { QuickList, QuickNative, JobSystem, std.Unsafe } {
+        let index = quick_selected(list,count)
+        if index < 0 { return }
+        let data = QuickNative.zeroed(1,size)
+        if data == 0 { return }
+        std.ffi.MutPtr.from_raw<i32>(data).write(seq)
+        let _ = QuickNative.duplicate(data+4,QuickList.identity(index)+20,32768)
+        let thread = JobSystem.create(0,0,proc,data,0,0)
+        if thread != 0 { let _ = JobSystem.close(thread) }
+        else { QuickNative.free(data) }
+    }
+}
+
+// Preview results are owned by the UI after posting, even when obsolete.
+@export("lx_q_receive")
+pub fn quick_receive(hwnd: u64, data: u64, seq: i32, mut content: u64, dpi: i32) -> i64 {
+    provide { QuickNative, QuickSource } {
+        if hwnd != 0 && QuickSource.current(seq) != 0 {
+            QuickNative.free(content)
+            content = data
+            quick_refresh(hwnd,1,dpi)
+        } else { QuickNative.free(data) }
+        0
+    }
+}
+
+@export("lx_q_choose_row")
+pub fn quick_choose_row(list: u64, count: i32, row: i32, mut manual: i32) {
+    if count <= 0 { return }
+    let i = if row < 0 { 0 } else if row >= count { count-1 } else { row }
+    manual = 1
+    provide { QuickList } {
+        let _ = QuickList.send(list,list_set_selection,i.to_u64(),0)
+        QuickList.planPeek()
+    }
+}
+
+@export("lx_q_open_row")
+pub fn quick_open_row(list: u64, count: i32, output: u64, tab: i32) -> i32 {
+    provide { QuickList, QuickNative } {
+        let index = quick_selected(list,count)
+        if index < 0 { return 0 }
+        let _ = QuickNative.duplicate(output,QuickList.identity(index)+20,32768)
+        if tab != 0 { 28 } else { 8 }
+    }
+}
+
+@export("lx_q_destroy")
+pub fn quick_destroy(hwnd: u64, list: u64, content: u64) {
+    provide { QuickNative } {
+        QuickNative.free(content)
+        let _ = QuickNative.destroy(hwnd)
+        let _ = QuickNative.focus(list)
+    }
+}
+
+test "quick path abbreviation budget includes the intrusive node header" {
+    assert quick_room(511,262116,24+(3u64-1)*2) == 1
+    assert quick_room(511,262117,24+(3u64-1)*2) == 0
+    assert quick_room(512,0,24) == 0
+}

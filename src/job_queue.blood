@@ -23,7 +23,6 @@ extern service JobSystem {
     fn current() -> u64 = "GetCurrentThread"
     fn priority(thread: u64, value: i32) -> i32 = "SetThreadPriority"
     fn metadata() = "lx_job_metadata"
-    fn run(job: u64) -> i32 = "lx_job_run"
     fn discard(job: u64) = "lx_job_discard"
 }
 
@@ -63,13 +62,13 @@ fn queue_take(base: u64) -> u64 needs { std.Unsafe, JobSystem } {
 
 @export("lx_job_worker")
 pub fn job_worker(base: u64) -> u32 {
-    provide { std.Unsafe, JobSystem } {
+    provide { std.Unsafe, JobSystem, SizePanel, MainUI } {
         JobSystem.metadata()
         let _ = JobSystem.priority(JobSystem.current(),0x10000)
         while true {
             let job = queue_take(base)
             if job == 0 { break }
-            if JobSystem.run(job) == 0 { JobSystem.discard(job) }
+            if size_run(job) == 0 { JobSystem.discard(job) }
         }
         0
     }

@@ -22,11 +22,10 @@ enum { PHOTO, MOVIE, DOCUMENT, COVER };
 // Blood maintains 1-based slot ordering. The UI owns recent and items.
 // Only pending and galJobs are shared, always under galLock.
 extern int lx_tile_lookup(BYTE *,size_t,const int *,size_t,int,const WCHAR *,size_t,U,DWORD,unsigned,int *);
-extern void lx_gallery_push(BYTE *,size_t,BYTE *,size_t,int *,size_t,int,int);
 extern int lx_gallery_pop(BYTE *,size_t);
 static BYTE galRecent[GAL_CAP], galPending[GAL_CAP];
 static int galItems[GAL_CAP];
-static U galTokens[GAL_CAP], galToken;
+static U galTokens[GAL_CAP];
 
 typedef struct
 {
@@ -48,75 +47,41 @@ static GalTile galCache[GAL_CAP];
 static GalRequest *galJobs[GAL_CAP];
 static SRWLOCK galLock = SRWLOCK_INIT;
 static CONDITION_VARIABLE galWork = CONDITION_VARIABLE_INIT;
-static int galRunning;
+static DWORD WINAPI galWorker(void *);
+typedef struct {
+    SRWLOCK *lock;
+    CONDITION_VARIABLE *wake;
+    LPTHREAD_START_ROUTINE worker;
+    GalRequest **jobs;
+    GalTile *cache;
+    U *tokens, generation;
+    int running,reserved;
+} GalleryQueue;
+static GalleryQueue galQueue={&galLock,&galWork,galWorker,galJobs,galCache,galTokens};
+_Static_assert(offsetof(GalRequest,name)==56 && offsetof(GalRequest,data)==48 &&
+               offsetof(GalRequest,token)==24 && offsetof(GalleryQueue,running)==56 &&
+               LVM_REDRAWITEMS==0x1015,"Blood gallery queue ABI");
 
 // Keep the codec library unloaded in default list mode. WIC receives a
 // non-recalling handle, never a path which could trigger a cloud download.
 static const GUID galClass = {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
 static const GUID galIID = {0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}};
-static const GUID galBGRA = {0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
-#define GAL_SKIP                                                                                                       \
-    (DIR | LINK | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-static BYTE *thumbImage(IWICImagingFactory *f, const WCHAR *path,int maxW,int maxH,int *outW,int *outH)
+// The executable uses the Windows x64 WIC ABI directly in gallery_ui.blood.
+_Static_assert(offsetof(IWICImagingFactoryVtbl,CreateDecoderFromFileHandle)==5*sizeof(void *) &&
+               offsetof(IWICImagingFactoryVtbl,CreateBitmapScaler)==11*sizeof(void *) &&
+               offsetof(IWICImagingFactoryVtbl,CreateFormatConverter)==10*sizeof(void *) &&
+               offsetof(IWICBitmapDecoderVtbl,GetFrame)==13*sizeof(void *) &&
+               offsetof(IWICBitmapFrameDecodeVtbl,GetSize)==3*sizeof(void *) &&
+               offsetof(IWICBitmapScalerVtbl,Initialize)==8*sizeof(void *) &&
+               offsetof(IWICFormatConverterVtbl,Initialize)==8*sizeof(void *) &&
+               offsetof(IWICFormatConverterVtbl,CopyPixels)==7*sizeof(void *) &&
+               WICBitmapInterpolationModeFant==3,"Blood WIC ABI");
+BYTE *lx_wic_cached(const WCHAR *path,int mx,int my,int *w,int *h){return thumbCached(path,mx,my,w,h);}
+void lx_wic_blend(BYTE *pixels,size_t bytes){lx_gallery_blend(pixels,bytes);}
+extern BYTE *lx_wic_photo(IWICImagingFactory *,const WCHAR *,size_t,int,int,int *,int *,unsigned);
+static BYTE *thumbImage(IWICImagingFactory *f,const WCHAR *path,int mx,int my,int *w,int *h)
 {
-    BYTE *result = NULL;
-    if ((workerOptions & 16) && (result = thumbCached(path,maxW,maxH,outW,outH)))
-        return result;
-    if (!f)
-        return NULL;
-    HANDLE fd = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                            OPEN_EXISTING, FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (fd == INVALID_HANDLE_VALUE)
-        return NULL;
-    IWICBitmapDecoder *decoder = NULL;
-    IWICBitmapFrameDecode *frame = NULL;
-    IWICBitmapScaler *scaler = NULL;
-    IWICFormatConverter *convert = NULL;
-    UINT w, h;
-    BY_HANDLE_FILE_INFORMATION stat;
-    if (!GetFileInformationByHandle(fd, &stat) || (stat.dwFileAttributes & GAL_SKIP) || stat.nFileSizeHigh ||
-        stat.nFileSizeLow > 64 * 1024 * 1024 ||
-        FAILED(IWICImagingFactory_CreateDecoderFromFileHandle(f, (ULONG_PTR)fd, NULL, WICDecodeMetadataCacheOnDemand,
-                                                              &decoder)) ||
-        FAILED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame)) ||
-        FAILED(IWICBitmapFrameDecode_GetSize(frame, &w, &h)) || !w || !h || (U)w * h > 64000000 || w > 65535 ||
-        h > 65535)
-        goto cleanup;
-    // At most ~80 KiB per cached thumbnail, independent of screen DPI.
-    RasterPlan plan;
-    if (!lx_raster_plan(w, h, maxW, maxH, 1, 1, &plan))
-        goto cleanup;
-    int dw = plan.width, dh = plan.height;
-    if (FAILED(IWICImagingFactory_CreateBitmapScaler(f, &scaler)) ||
-        FAILED(
-            IWICBitmapScaler_Initialize(scaler, (IWICBitmapSource *)frame, dw, dh, WICBitmapInterpolationModeFant)) ||
-        FAILED(IWICImagingFactory_CreateFormatConverter(f, &convert)) ||
-        FAILED(IWICFormatConverter_Initialize(convert, (IWICBitmapSource *)scaler, &galBGRA, WICBitmapDitherTypeNone,
-                                              NULL, 0, WICBitmapPaletteTypeCustom)))
-        goto cleanup;
-    BYTE *p = malloc(dw * dh * 4);
-    if (!p)
-        goto cleanup;
-    if (FAILED(IWICFormatConverter_CopyPixels(convert, NULL, dw * 4, dw * dh * 4, p)))
-    {
-        free(p);
-        goto cleanup;
-    }
-    lx_gallery_blend(p,(size_t)dw*dh*4);
-    result = p;
-    *outW = dw;
-    *outH = dh;
-cleanup:
-    if (convert)
-        IWICFormatConverter_Release(convert);
-    if (scaler)
-        IWICBitmapScaler_Release(scaler);
-    if (frame)
-        IWICBitmapFrameDecode_Release(frame);
-    if (decoder)
-        IWICBitmapDecoder_Release(decoder);
-    CloseHandle(fd);
-    return result;
+    return lx_wic_photo(f,path,wcslen(path)+1,mx,my,w,h,workerOptions);
 }
 #include "thumbfolder.h"
 
@@ -134,7 +99,7 @@ int lx_tile_decode(DecodeContext *ctx,int mode,int mw,int mh)
     }
     return q->data!=NULL;
 }
-extern void lx_gallery_loop(SRWLOCK *,CONDITION_VARIABLE *,IWICImagingFactory *,UINT);
+extern void lx_gallery_loop(SRWLOCK *,CONDITION_VARIABLE *,const GUID *,const GUID *,UINT);
 GalRequest *lx_gallery_take(void)
 {
     if (!galPending[0]) return NULL;
@@ -143,7 +108,7 @@ GalRequest *lx_gallery_take(void)
     galJobs[slot]=NULL;
     return q;
 }
-void lx_gallery_retire(void) { galRunning=0; }
+void lx_gallery_retire(void) { galQueue.running=0; }
 HWND lx_gallery_work(IWICImagingFactory *factory,GalRequest *q)
 {
     workerOptions=q->options;
@@ -151,109 +116,32 @@ HWND lx_gallery_work(IWICImagingFactory *factory,GalRequest *q)
     lx_tile_decode_job(&ctx,q->type,q->compactRow,q->options);
     return q->recipient;
 }
-void lx_gallery_discard(GalRequest *q) { free(q->data);free(q); }
+void lx_gallery_clean(void){thumbCacheClose();}
 static DWORD WINAPI galWorker(void *unused)
 {
-    HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    IWICImagingFactory *factory = NULL;
-    if (SUCCEEDED(init))
-        CoCreateInstance(&galClass, NULL, CLSCTX_INPROC_SERVER, &galIID, (void **)&factory);
-    lx_gallery_loop(&galLock,&galWork,factory,GAL_READY);
-    thumbCacheClose();
-    if (factory) IWICImagingFactory_Release(factory);
-    if (SUCCEEDED(init)) CoUninitialize();
+    lx_gallery_loop(&galLock,&galWork,&galClass,&galIID,GAL_READY);
     return 0;
 }
+extern void lx_tile_clear(GalleryQueue *,BYTE *,size_t,BYTE *,size_t);
+extern void lx_tile_ready(GalleryQueue *,GalRequest *,const int *,size_t,HWND,int);
+extern int lx_tile_in_view(HWND,int);
+extern GalTile *lx_tile_request(GalleryQueue *,BYTE *,size_t,BYTE *,size_t,int *,size_t,
+                                int,const WCHAR *,size_t,U,DWORD,unsigned,int,HWND,const WCHAR *);
 static void galleryReset(void)
 {
-    if (!galRecent[0]) return;
-    AcquireSRWLockExclusive(&galLock);
-    for (int i=0;i<GAL_CAP && galPending[i];i++)
-    {
-        int k=galPending[i]-1;
-        free(galJobs[k]);
-        galJobs[k]=NULL;
-        galPending[i]=0;
-    }
-    ReleaseSRWLockExclusive(&galLock);
-    memset(galRecent,0,sizeof galRecent);
-    memset(galTokens,0,sizeof galTokens);
-    for (int i=0;i<GAL_CAP;i++)
-    {
-        free(galCache[i].data);
-        galCache[i]=(GalTile){0};
-    }
+    if(galRecent[0]) lx_tile_clear(&galQueue,galRecent,GAL_CAP,galPending,GAL_CAP);
 }
 static LRESULT galleryReady(void *ptr)
 {
-    GalRequest *q = ptr;
-    if (!q) return 0;
-    int k = q->slot;
-    // A reset or eviction can race an in-flight decode. The generation
-    // must still match before transferring ownership to the UI.
-    if (galTokens[k] == q->token)
-    {
-        galCache[k]=(GalTile){q->data,(UINT)q->seconds,(WORD)q->w,(WORD)q->h};
-        q->data=NULL;
-        int item=galItems[k];
-        if (galCache[k].data && item<visible)
-            ListView_RedrawItems(list,item,item);
-    }
-    free(q->data);
-    free(q);
+    lx_tile_ready(&galQueue,ptr,galItems,GAL_CAP,list,visible);
     return 0;
 }
-int lx_tile_visible(int item)
-{
-    RECT area,bounds;
-    GetClientRect(list,&area);
-    return ListView_GetItemRect(list,item,&bounds,LVIR_BOUNDS) && IntersectRect(&bounds,&area,&bounds);
-}
+int lx_tile_visible(int item){return lx_tile_in_view(list,item);}
 static GalTile *galGet(int i)
 {
     Row *r=view[i];
-    int type=0;
-    size_t nameLen=wcslen(r->name);
-    int probe=lx_tile_lookup(galRecent,GAL_CAP,galItems,GAL_CAP,i,r->name,nameLen,r->bytes,
-                             r->attr,gallery ? thumbFlags : 0,&type);
-    if(probe>0)return &galCache[probe-1];
-    if(!probe)return NULL;
-    int k=-probe-1;
-    size_t len = wcslen(cwd) + nameLen + 2;
-    if (len >= N)
-        return NULL;
-    GalRequest *q = calloc(1, sizeof *q + len * sizeof(WCHAR));
-    if (!q)
-        return NULL;
-    StringCchPrintfW(q->name, len, L"%s%s%s", cwd, cwd[wcslen(cwd) - 1] == '\\' ? L"" : L"\\", r->name);
-    q->recipient = win;
-    q->options = thumbFlags;
-    q->type = type;
-    q->compactRow = !gallery;
-    q->slot=k;
-    AcquireSRWLockExclusive(&galLock);
-    if (!galRunning)
-    {
-        HANDLE thread = CreateThread(NULL,0,galWorker,NULL,0,NULL);
-        if (!thread)
-        {
-            ReleaseSRWLockExclusive(&galLock);
-            free(q);
-            return NULL;
-        }
-        galRunning=1;
-        CloseHandle(thread);
-    }
-    if (!++galToken) ++galToken;
-    galTokens[k] = q->token = galToken;
-    free(galCache[k].data);
-    galCache[k]=(GalTile){0};
-    free(galJobs[k]);
-    galJobs[k]=q;
-    lx_gallery_push(galRecent,GAL_CAP,galPending,GAL_CAP,galItems,GAL_CAP,k+1,i);
-    WakeConditionVariable(&galWork);
-    ReleaseSRWLockExclusive(&galLock);
-    return &galCache[k];
+    return lx_tile_request(&galQueue,galRecent,GAL_CAP,galPending,GAL_CAP,galItems,GAL_CAP,
+                           i,r->name,wcslen(r->name),r->bytes,r->attr,thumbFlags,gallery,win,cwd);
 }
 static int galleryImage(int row)
 {
@@ -288,45 +176,18 @@ static LRESULT galleryNotify(NMHDR *nm)
     if(cd->nmcd.dwDrawStage!=CDDS_ITEMPREPAINT) return CDRF_DODEFAULT;
     return galleryPaint(cd,0);
 }
-extern int lx_zoom(int,int);
 extern void lx_gallery_spacing(HWND,int,int);
-extern HIMAGELIST lx_gallery_geometry(HWND,int,int,HIMAGELIST,int,int);
-static void gallerySpacing(void) { lx_gallery_spacing(list,dpi,galZoom); }
-static void galleryZoom(int percent)
+extern void lx_tile_mode(HWND,int,int *,int *,HIMAGELIST *,HIMAGELIST *,int,int);
+void lx_tile_reset(void){galleryReset();}
+void lx_tile_store(int value){saveNumber(L"ThumbnailZoom",value);}
+int lx_tile_read(void){return (int)prefNumber(L"ThumbnailZoom");}
+int lx_tile_selected(void){return selected();}
+HIMAGELIST lx_tile_icons(void){return makeIcons(px(52),px(52));}
+static void gallerySpacing(void){lx_gallery_spacing(list,dpi,galZoom);}
+static void galUpdate(int action,int value)
 {
-    percent=lx_zoom(percent,0);
-    if (galZoom==percent) return;
-    galZoom=percent;
-    saveNumber(L"ThumbnailZoom",percent);
-    if(gallery) galImages=lx_gallery_geometry(list,dpi,galZoom,galImages,selected(),0);
+    lx_tile_mode(list,dpi,&gallery,&galZoom,&galImages,&galFallback,action,value);
 }
-static void thumbChanged(int resetZoom)
-{
-    if (resetZoom)
-    {
-        if (!gallery) saveNumber(L"ThumbnailZoom",100);
-        galleryZoom(100);
-        return;
-    }
-    galleryReset();
-    InvalidateRect(list,NULL,TRUE);
-}
-static void galleryMode(int on)
-{
-    if (!!on == gallery)
-        return;
-    int pos=selected();
-    gallery=!!on;
-    galleryReset();
-    if(gallery)
-    {
-        galZoom=lx_zoom((int)prefNumber(L"ThumbnailZoom"),1);
-        galFallback=makeIcons(px(52),px(52));
-    }
-    galImages=lx_gallery_geometry(list,dpi,galZoom,galImages,pos,gallery?1:-1);
-    if(!gallery && galFallback)
-    {
-        ImageList_Destroy(galFallback);
-        galFallback=NULL;
-    }
-}
+static void galleryZoom(int percent){galUpdate(0,percent);}
+static void thumbChanged(int resetZoom){galUpdate(2,resetZoom);}
+static void galleryMode(int on){galUpdate(1,on);}

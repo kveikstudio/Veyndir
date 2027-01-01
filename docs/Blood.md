@@ -2,17 +2,29 @@
 
 Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
 
-## Development build after 0.18.0
+## What moved in 0.19.0
 
-Blood now calls Win32 directly for window messages, keyboard focus, list selection, directory enumeration, process creation and thumbnail decoding. The application still builds as one executable. Some features use separate processes, including bgrep for text search and a short-lived instance of Veyndir for thumbnail codecs.
+Blood calls Win32 directly and uses typed indirect calls for COM interfaces and optional Windows DLLs. The x64 build checks key structure sizes, field offsets and vtable slots against the Windows SDK. The file manager still runs as one native executable. Content search uses bgrep and some thumbnail codecs run in a short-lived second instance.
 
 | Area | Blood entry points | C responsibilities that remain |
 | --- | --- | --- |
-| Desktop UI | [Startup](../src/startup.blood), [main window](../src/main_window.blood), [input](../src/events.blood), [onboarding](../src/welcome.blood) | Shared handles, control state, parts of layout, menus and painting |
-| Browsing | [Navigation](../src/navigation.blood), [row allocation](../src/rows.blood), [listing](../src/listing.blood), [Quick Path](../src/quick_window.blood), [Windows index](../src/folder_index.blood) | List callbacks, sort and view state, typed COM calls |
-| File operations | [Shelf](../src/shelf_window.blood), [conflicts](../src/conflict_window.blood), [archives](../src/archive_job.blood), [undo](../src/undo.blood) | Shell operations, Recycle Bin callbacks, undo records, archive codecs |
-| Preview | [Preview window](../src/preview_window.blood), [video](../src/video_window.blood), [PDF](../src/pdf.blood), [thumbnail worker](../src/thumbnail_worker.blood) | Media Foundation, WinRT, WIC and Shell interface adapters, parts of bitmap and cache management |
-| Windows integration | [Folder association](../src/folder_option.blood), [dialog button](../src/dialog_button.blood), [sidebar drops](../src/pin_drop.blood) | COM vtables, native resource ownership, registration strings and callbacks |
+| Desktop UI | [Startup](../src/startup.blood), [main window](../src/main_window.blood), [input](../src/events.blood), [onboarding](../src/welcome.blood), [drawing](../src/design_native.blood) | Shared handles, control state, resource and menu adapters |
+| Browsing | [Tabs and paths](../src/tab_paths.blood), [row allocation](../src/rows.blood), [sort and selection](../src/list_ui.blood), [cells](../src/cell.blood), [Quick Path](../src/quick_native.blood), [Windows index](../src/folder_index.blood) | List state, status formatting, row buffers and callback entry points |
+| File operations | [Shell](../src/shell_native.blood), [shelf](../src/panes_native.blood), [rename](../src/rename_native.blood), [archives](../src/archive_codec.blood), [undo](../src/undo_native.blood) | Undo records, callback tables, archive browser and password adapters |
+| Preview | [Image decoding](../src/preview_native.blood), [Media Foundation](../src/video_native.blood), [PDF](../src/pdf.blood), [gallery](../src/gallery_ui.blood) | SDK constants and GUIDs, bitmap ownership, drawing and cache state |
+| Windows integration | [Folder association](../src/folder_option.blood), [dialog button](../src/dialog_button.blood), [sidebar drops](../src/pin_drop.blood), [keyboard and login](../src/integration_native.blood) | COM vtables, Shell link creation, registration strings and callbacks |
+
+The port keeps the selection and scroll anchor in the existing rows during the final sort. A second array of selected names would grow with the directory size. Optional codecs are resolved when the relevant feature is used.
+
+### 0.19.0 verification
+
+The Windows build passed 120 Blood checks and 57 native regex cases. The separate Windows storage run passed 21 groups including Recycle Bin recovery, ZIP extraction with byte checks, video seek and playback, folder cover pixels, tags and repeated worker cancellation. The interactive checks covered search, Office documents, navigation, sorting and mixed-media zoom. See the [performance report](../metrics/comparison.md) for measurements and raw data.
+
+The standalone keyboard and login C programs use isolated fixtures. They supplement the Blood tests and do not install a system-wide hook or validate a real login. The storage harness simulates some confirmations while performing actual file operations.
+
+## Intermediate build b62e567
+
+The following local measurements compare two development commits before 0.19.0.
 
 ### Local comparison with 8b730c4
 
@@ -164,7 +176,8 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.17.0 | 4,030 | 10,805 | 27.2% |
 | 0.18.0 | 4,605 | 10,556 | 30.4% |
 | 8b730c4 | 5,809 | 10,066 | 36.6% |
-| Development | 12,180 | 6,122 | 66.6% |
+| b62e567 | 12,180 | 6,122 | 66.6% |
+| 0.19.0 | 16,337 | 3,746 | 81.3% |
 
 Run [`./scripts/source-lines.ps1`](../scripts/source-lines.ps1) in a Git checkout to repeat the count.
 

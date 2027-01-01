@@ -7,21 +7,70 @@ extern service OfficeIO {
     fn stream(@ptr data: [u8], n: u32) -> u64 = "SHCreateMemStream"
     fn storage(@ptr path: [u16], mode: u32, format: u32, attr: u32, opt: u64, sec: u64, @ptr iid: [u32], mut sets: u64) -> i32 = "StgOpenStorageEx"
     fn dup(@ptr value: [u16]) -> u64 = "_wcsdup"
-    fn release(handle: u64) = "lx_of_release"
-    fn props(sets: u64) -> u64 = "lx_of_props"
-    fn property(props: u64, id: u32, mut value: [u16]) = "lx_of_property"
     fn ui(id: i32, mut value: [u16]) = "lx_of_ui"
     fn zip(@ptr path: [u16]) -> u64 = "lx_of_zip"
     fn next(zip: u64, mut name: [u16], mut length: i64) -> i32 = "lx_of_next"
     fn data(zip: u64, mut bytes: [u8]) -> i64 = "lx_of_data"
     fn close(zip: u64) = "lx_of_close"
-    fn reader(factory: u64) -> u64 = "lx_of_reader"
-    fn config(r: u64, key: u32, value: i32) -> i32 = "lx_of_set"
-    fn input(r: u64, stream: u64) -> i32 = "lx_of_input"
-    fn read(r: u64) -> i32 = "lx_of_read"
-    fn empty(r: u64) -> i32 = "lx_of_empty"
-    fn attr(r: u64, which: i32) -> i32 = "lx_of_attr"
-    fn get(r: u64, key: i32, mut buf: [u16]) -> u32 = "lx_of_get"
+    fn clear(@ptr mut variant: [u64]) -> i32 = "PropVariantClear"
+    fn wide(page: u32, flags: u32, text: u64, n: i32, @ptr mut out: [u16], cap: i32) -> i32 = "MultiByteToWideChar"
+    fn copy(@ptr mut out: [u16], source: u64, bytes: u64) -> u64 = "memcpy"
+}
+
+extern service OfficeAbi {
+    @indirect fn props(fp: u64, sets: u64, @ptr fmt: [u32], mode: u32, mut out: u64) -> i32
+    @indirect fn property(fp: u64, p: u64, count: u32, @ptr spec: [u64], @ptr mut value: [u64]) -> i32
+    @indirect fn reader(fp: u64, @ptr iid: [u32], mut out: u64, allocator: u64) -> i32
+    @indirect fn config(fp: u64, r: u64, key: u32, value: i64) -> i32
+    @indirect fn input(fp: u64, r: u64, stream: u64) -> i32
+    @indirect fn read(fp: u64, r: u64, mut node: i32) -> i32
+    @indirect fn call(fp: u64, r: u64) -> i32
+    @indirect fn get(fp: u64, r: u64, mut text: u64, mut size: u32) -> i32
+}
+
+// Windows x64 COM slots from propidl.h and xmllite.h.
+fn of_slot(obj: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let vtable = std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(vtable).read_at(index)
+}
+
+fn of_release(obj: u64) needs { std.Unsafe, OfficeIO, OfficeAbi } {
+    let _ = OfficeAbi.call(of_slot(obj,2),obj)
+}
+
+fn of_property(p: u64, id: u32, mut value: [u16]) needs { std.Unsafe, OfficeIO, OfficeAbi } {
+    let variant = [0u64;3]
+    if OfficeAbi.property(of_slot(p,3),p,1,[1u64,id.to_u64()],mut variant) == 0 && variant[1] != 0 {
+        let kind = variant[0] & 65535
+        if kind == 31 {
+            let text = std.ffi.Ptr.from_raw<u16>(variant[1])
+            for i in 0..value.len()-1 {
+                value[i] = text.read_at(i)
+                if value[i] == 0 { break }
+            }
+        } else if kind == 30 {
+            let _ = OfficeIO.wide(0,0,variant[1],-1,mut value,1023)
+        }
+    }
+    let _ = OfficeIO.clear(mut variant)
+}
+
+// Copy before the next XmlLite call invalidates the borrowed string.
+// Report the original size so the consumer can detect truncation.
+fn of_get(r: u64, key: i32, mut buf: [u16]) -> u32 needs { std.Unsafe, OfficeIO, OfficeAbi } {
+    let slot = if key == 0 { 14u64 } else if key == 1 { 13u64 } else { 16u64 }
+    let text = 0u64
+    let n = 0u32
+    if OfficeAbi.get(of_slot(r,slot),r,mut text,mut n) != 0 || text == 0 { return 0 }
+    let count = if n.to_u64() < buf.len() { n.to_u64() } else { buf.len() }
+    if count > 0 { let _ = OfficeIO.copy(mut buf,text,2*count) }
+    n
+}
+
+fn of_read(r: u64) -> i32 needs { std.Unsafe, OfficeIO, OfficeAbi } {
+    let node = 0i32
+    let hr = OfficeAbi.read(of_slot(r,6),r,mut node)
+    if hr == 0 { node } else if hr < 0 { -1 } else { 0 }
 }
 
 struct OfficePage {
@@ -44,7 +93,7 @@ struct OfficeDoc {
     nodes: u32 = 0
 }
 
-fn of_ui(code: i32) -> Vec<u16> needs { OfficeIO } {
+fn of_ui(code: i32) -> Vec<u16> needs { std.Unsafe, OfficeIO, OfficeAbi } {
     let v = [0u16;512]
     OfficeIO.ui(code,mut v)
     let out = Vec.new<u16>()
@@ -53,19 +102,21 @@ fn of_ui(code: i32) -> Vec<u16> needs { OfficeIO } {
 }
 
 // Reading the summary property set never activates an Office application.
-fn office_legacy(path: [u16]) -> u64 needs { OfficeIO } {
+fn office_legacy(path: [u16]) -> u64 needs { std.Unsafe, OfficeIO, OfficeAbi } {
     let sets = 0u64
     let iid = [0x13au32,0,0xc0,0x46000000]
     if OfficeIO.storage(path,32,0,0,0,0,iid,mut sets) < 0 || sets == 0 { return 0 }
-    let props = OfficeIO.props(sets)
-    OfficeIO.release(sets)
+    let props = 0u64
+    let summary = [0xf29f85e0u32,0x10684ff9,0x000891ab,0xd9b3272b]
+    let _ = OfficeAbi.props(of_slot(sets,4),sets,summary,16,mut props)
+    of_release(sets)
     if props == 0 { return 0 }
-    defer OfficeIO.release(props)
+    defer of_release(props)
     let out = [0u16;8192]
     let used = 0u64
     for i in 0u32..5 {
         let temp = [0u16;1024]
-        OfficeIO.property(props,2+i,mut temp)
+        of_property(props,2+i,mut temp)
         let n = path_length(temp)
         if n == 0 { continue }
         let _ = office_append(mut out,mut used,of_ui(315+i.to_i32()))
@@ -87,7 +138,7 @@ fn office_capacity(length: i64, left: u32) -> u32 {
 
 // Metadata can follow page 128. Keep reading the directory after that point,
 // but charge each allocation to the budget even if the entry was truncated.
-fn office_load(mut doc: OfficeDoc, path: [u16]) needs { OfficeIO } {
+fn office_load(mut doc: OfficeDoc, path: [u16]) needs { std.Unsafe, OfficeIO, OfficeAbi } {
     let zip = OfficeIO.zip(path)
     if zip == 0 { return }
     defer OfficeIO.close(zip)
@@ -128,25 +179,25 @@ fn office_load(mut doc: OfficeDoc, path: [u16]) needs { OfficeIO } {
     doc.sink.partial = 1
 }
 
-fn of_attr(r: u64, attr: [u8], relation: bool, cap: u64) -> Vec<u16> needs { OfficeIO } {
+fn of_attr(r: u64, attr: [u8], relation: bool, cap: u64) -> Vec<u16> needs { std.Unsafe, OfficeIO, OfficeAbi } {
     let out = Vec.new<u16>()
-    if OfficeIO.attr(r,0) != 0 { return out }
+    if OfficeAbi.call(of_slot(r,8),r) != 0 { return out }
     let buf = [0u16;256]
     while true {
-        let n = OfficeIO.get(r,0,mut buf).to_u64()
-        if n <= buf.len() && xml_name(buf[..n],attr) && (!relation || OfficeIO.get(r,1,mut buf) != 0) {
-            let len = OfficeIO.get(r,2,mut buf).to_u64()
+        let n = of_get(r,0,mut buf).to_u64()
+        if n <= buf.len() && xml_name(buf[..n],attr) && (!relation || of_get(r,1,mut buf) != 0) {
+            let len = of_get(r,2,mut buf).to_u64()
             let take = if len >= cap { cap-1 } else { len }
             for i in 0..take { out.push(buf[i]) }
             break
         }
-        if OfficeIO.attr(r,1) != 0 { break }
+        if OfficeAbi.call(of_slot(r,9),r) != 0 { break }
     }
-    let _ = OfficeIO.attr(r,2)
+    let _ = OfficeAbi.call(of_slot(r,11),r)
     out
 }
 
-fn of_map(mut d: OfficeDoc, r: u64, local: [u16], rels: bool) needs { OfficeIO } {
+fn of_map(mut d: OfficeDoc, r: u64, local: [u16], rels: bool) needs { std.Unsafe, OfficeIO, OfficeAbi } {
     if rels {
         if !xml_name(local,b"Relationship") { return }
         let name = of_attr(r,b"Target",false,256)
@@ -161,19 +212,21 @@ fn of_map(mut d: OfficeDoc, r: u64, local: [u16], rels: bool) needs { OfficeIO }
     }
 }
 
-fn of_consume(mut d: OfficeDoc, index: u64) needs { OfficeIO } {
+fn of_consume(mut d: OfficeDoc, index: u64) needs { std.Unsafe, OfficeIO, OfficeAbi } {
     let n = d.pages[index].used
     d.pages[index].used = 0
     if n == 0 || d.sink.clipped != 0 || d.nodes >= 350000 { return }
     let stream = OfficeIO.stream(d.pages[index].bytes,n.to_u32())
     d.pages[index].bytes = []
     if stream == 0 { return }
-    defer OfficeIO.release(stream)
-    let r = OfficeIO.reader(d.factory)
+    defer of_release(stream)
+    let r = 0u64
+    let iid = [0x7279fc81u32,0x4095709d,0xfe693db6,0x30900d4b]
+    if OfficeAbi.reader(d.factory,iid,mut r,0) < 0 { return }
     if r == 0 { return }
-    defer OfficeIO.release(r)
+    defer of_release(r)
     // Set DtdProcessing_Prohibit and MaxElementDepth before attaching bytes.
-    if OfficeIO.config(r,4,0) < 0 || OfficeIO.config(r,6,96) < 0 || OfficeIO.input(r,stream) < 0 { return }
+    if OfficeAbi.config(of_slot(r,5),r,4,0) < 0 || OfficeAbi.config(of_slot(r,5),r,6,96) < 0 || OfficeAbi.input(of_slot(r,3),r,stream) < 0 { return }
     let part = d.pages[index].number
     let shared = if part == -1 { 1i32 } else { 0i32 }
     let state = OfficeState {}
@@ -183,21 +236,21 @@ fn of_consume(mut d: OfficeDoc, index: u64) needs { OfficeIO } {
     while d.sink.clipped == 0 {
         d.nodes += 1
         if d.nodes > 350000 { d.sink.partial = 1; break }
-        let node = OfficeIO.read(r)
+        let node = of_read(r)
         if node < 0 { d.sink.partial = 1; break }
         if node == 0 { break }
         let op = 0i32
         let len = 0u64
         if node == 1 || node == 15 {
             let local = [0u16;64]
-            let size = OfficeIO.get(r,0,mut local).to_u64()
+            let size = of_get(r,0,mut local).to_u64()
             if size > local.len() { continue }
             if part == -2 || part == -3 {
                 if node == 1 { of_map(mut d,r,local[..size],part == -3) }
                 continue
             }
             let opening = if node == 1 { 1i32 } else { 0i32 }
-            let empty = if node == 1 { OfficeIO.empty(r) } else { 0i32 }
+            let empty = if node == 1 { OfficeAbi.call(of_slot(r,20),r) } else { 0i32 }
             op = office_tag(mut state,d.kind,shared,local[..size],opening,empty)
             if op == 0 { continue }
             if op == 4 {
@@ -208,7 +261,7 @@ fn of_consume(mut d: OfficeDoc, index: u64) needs { OfficeIO } {
                 for j in 0..len { text[j] = addr[j] }
             }
         } else if (node == 3 || node == 4 || node == 13) && (state.text != 0 || state.value != 0 || state.formula != 0) {
-            len = OfficeIO.get(r,2,mut text).to_u64()
+            len = of_get(r,2,mut text).to_u64()
             if len == 0 { continue }
             if len > text.len() { len = text.len(); d.sink.partial = 1 }
             op = office_text(mut state,d.kind,shared,cell,text[..len],d.sink.count)
@@ -228,7 +281,7 @@ fn of_equal(a: [u16], b: [u16]) -> bool {
     true
 }
 
-fn of_order(mut d: OfficeDoc) needs { OfficeIO } {
+fn of_order(mut d: OfficeDoc) needs { std.Unsafe, OfficeIO, OfficeAbi } {
     if d.pages.len() == 0 { return }
     if d.kind == 1 { of_consume(mut d,0); return }
     for step in 0u64..3 {
@@ -283,7 +336,7 @@ pub fn office_preview(path: [u16]) -> u64 {
     if path.len() < 2 || path_length(path) != path.len()-1 { return 0 }
     let kind = office_format(path[..path.len()-1])
     if kind == 0 { return 0 }
-    provide { OfficeIO } {
+    provide { std.Unsafe, OfficeIO, OfficeAbi } {
         if kind == 4 { return office_legacy(path) }
         let xml = OfficeIO.load([120u16,109,108,108,105,116,101,46,100,108,108,0],0,0x800)
         if xml == 0 { return 0 }

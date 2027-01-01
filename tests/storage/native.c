@@ -200,6 +200,7 @@ static int galleryTest(void)
     free(q->data);
     free(q);
     IWICImagingFactory_Release(factory);
+    extern int lx_tile_lookup(BYTE *,size_t,const int *,size_t,int,const WCHAR *,size_t,U,DWORD,unsigned,int *);
     BYTE recent[2]={0};
     int items[2]={0},type=-1;
     MUST(lx_tile_lookup(recent,2,items,2,4,L"red.bmp",7,58,0,0,&type)==-1 && type==PHOTO);

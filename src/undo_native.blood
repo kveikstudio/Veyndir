@@ -1,0 +1,139 @@
+namespace veyndir
+
+// IUnknown, IShellItem and IFileOperation on x64. undo.h checks the
+// offsets against the Windows SDK at compile time. No dynamic dispatch
+// tables are allocated when the application starts.
+fn undo_slot(obj: u64, slot: u64) -> u64 needs { std.Unsafe } {
+    undo_field(undo_field(obj,0),slot*8)
+}
+
+fn undo_retain(obj: u64) needs { std.Unsafe, UndoNative } {
+    let _ = UndoNative.refCount(undo_slot(obj,1),obj)
+}
+
+fn undo_release(obj: u64) needs { std.Unsafe, UndoNative } {
+    let _ = UndoNative.refCount(undo_slot(obj,2),obj)
+}
+
+// One COM object per source. Only successful callbacks retain an item.
+// The worker and shell each hold references until the call has returned.
+fn progress_sink() -> u64 needs { std.Unsafe, UndoNative } {
+    let sink = UndoNative.calloc(1,24)
+    if sink != 0 {
+        std.ffi.MutPtr.from_raw<u64>(sink).write(UndoNative.table())
+        std.ffi.MutPtr.from_raw<i32>(sink+8).write(1)
+    }
+    sink
+}
+
+@export("lx_sink_query")
+pub fn progress_query(sink: u64, iid: u64, out: u64) -> i32 {
+    if out == 0 { return -2147467261 }
+    provide { std.Unsafe, UndoNative } {
+        let target = std.ffi.MutPtr.from_raw<u64>(out)
+        target.write(0)
+        if iid == 0 || UndoNative.supports(iid) == 0 { return -2147467262 }
+        undo_retain(sink)
+        target.write(sink)
+        0
+    }
+}
+
+@export("lx_sink_release")
+pub fn progress_release(sink: u64) -> u32 {
+    provide { std.Unsafe, UndoNative } {
+        let refs = UndoNative.dropRef(sink)
+        if refs == 0 {
+            let item = undo_field(sink,16)
+            if item != 0 { undo_release(item) }
+            UndoNative.free(sink)
+        }
+        refs
+    }
+}
+
+fn progress_capture(sink: u64, hr: i32, item: u64) -> i32 needs { std.Unsafe, UndoNative } {
+    provide { std.Unsafe, UndoNative } {
+        if hr >= 0 && item != 0 && undo_field(sink,16) == 0 {
+            undo_retain(item)
+            std.ffi.MutPtr.from_raw<u64>(sink+16).write(item)
+        }
+        0
+    }
+}
+
+@export("lx_sink_moved")
+pub fn progress_moved(sink: u64, flags: u32, src: u64, dst: u64, name: u64, hr: i32, item: u64) -> i32 {
+    provide { std.Unsafe, UndoNative } { progress_capture(sink,hr,item) }
+}
+
+@export("lx_sink_deleted")
+pub fn progress_deleted(sink: u64, flags: u32, src: u64, hr: i32, item: u64) -> i32 {
+    provide { std.Unsafe, UndoNative } { progress_capture(sink,hr,item) }
+}
+
+// TSF_DELETE_RECYCLE_IF_POSSIBLE must be present even on remote drives.
+// Return E_ABORT if the shell proposes permanent deletion.
+@export("lx_sink_delete")
+pub fn progress_delete(sink: u64, flags: u32, src: u64) -> i32 {
+    if (flags & 0x80) != 0 { 0 } else { -2147467260 }
+}
+
+@export("lx_sink_start")
+pub fn progress_start(sink: u64) -> i32 { 0 }
+@export("lx_sink_finish")
+pub fn progress_finish(sink: u64, hr: i32) -> i32 { 0 }
+@export("lx_sink_rename")
+pub fn progress_rename(sink: u64, flags: u32, src: u64, name: u64) -> i32 { 0 }
+@export("lx_sink_renamed")
+pub fn progress_renamed(sink: u64, flags: u32, src: u64, name: u64, hr: i32, result: u64) -> i32 { 0 }
+@export("lx_sink_move")
+pub fn progress_move(sink: u64, flags: u32, src: u64, dst: u64, name: u64) -> i32 { 0 }
+@export("lx_sink_created")
+pub fn progress_created(sink: u64, flags: u32, src: u64, name: u64, template: u64, attr: u32, hr: i32, result: u64) -> i32 { 0 }
+@export("lx_sink_progress")
+pub fn progress_update(sink: u64, total: u32, done: u32) -> i32 { 0 }
+
+fn shell_flags(recycle: bool) -> u32 {
+    // No connected files, early failure and no shell error UI.
+    // Recycle with undo, or disambiguate while preserving extensions.
+    if recycle { 0x102400u32 | 0x84040 } else { 0x102400u32 | 0x200008 }
+}
+
+fn shell_operation(recycle: bool) -> u64 needs { std.Unsafe, UndoNative } {
+    let op = 0u64
+    if UndoNative.create(UndoNative.classId(),0,1,UndoNative.interfaceId(),mut op) >= 0 && op != 0 &&
+       UndoNative.setOwner(undo_slot(op,9),op,UndoNative.owner()) >= 0 && UndoNative.options(undo_slot(op,5),op,shell_flags(recycle)) >= 0 { return op }
+    if op != 0 { undo_release(op) }
+    0
+}
+
+fn shell_item(path: u64) -> u64 needs { std.Unsafe, UndoNative } {
+    let item = 0u64
+    if path != 0 && UndoNative.parse(path,0,UndoNative.itemId(),mut item) >= 0 { item } else { 0 }
+}
+
+fn shell_name(item: u64) -> u64 needs { std.Unsafe, UndoNative } {
+    let name = 0u64
+    if UndoNative.display(undo_slot(item,5),item,0x80058000,mut name) >= 0 { name } else { 0 }
+}
+
+fn shell_queue(op: u64, kind: i32, item: u64, dest: u64, name: u64, sink: u64) -> bool needs { std.Unsafe, UndoNative } {
+    if kind == undo_bin { return UndoNative.recycleItem(undo_slot(op,18),op,item,sink) >= 0 }
+    if kind == undo_copy { return UndoNative.transfer(undo_slot(op,16),op,item,dest,name,sink) >= 0 }
+    kind == undo_move && UndoNative.transfer(undo_slot(op,14),op,item,dest,name,sink) >= 0
+}
+
+fn shell_perform(op: u64) -> bool needs { std.Unsafe, UndoNative } {
+    let cancelled = 1i32
+    UndoNative.execute(undo_slot(op,21),op) >= 0 && UndoNative.aborted(undo_slot(op,22),op,mut cancelled) >= 0 && cancelled == 0
+}
+
+test "shell deletion refuses permanent fallback even with unrelated transfer flags" {
+    assert progress_delete(0,0,0) == -2147467260
+    assert progress_delete(0,0xffffff7f,0) == -2147467260
+    assert progress_delete(0,0x80,0) == 0
+    assert progress_delete(0,0x81,0) == 0
+    assert shell_flags(true) == 0x186440
+    assert shell_flags(false) == 0x302408
+}

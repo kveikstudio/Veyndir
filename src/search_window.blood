@@ -72,13 +72,10 @@ struct SearchState {
 }
 
 extern service SearchWindow {
-    fn start(ctx: u64) -> i32 = "lx_grep_start"
-    fn textTick(ctx: u64, done: i32) = "lx_grep_tick"
     fn duplicateTick(ctx: u64, done: i32) -> i32 = "lx_dup_tick"
     fn stop(ctx: u64) = "lx_search_stop"
     fn cancel(thread: u64) -> i32 = "CancelSynchronousIo"
     fn wait(thread: u64, delay: u32) -> u32 = "WaitForSingleObject"
-    fn textPath(ctx: u64, row: i32) -> u64 = "lx_grep_path"
     fn duplicatePath(ctx: u64, row: i32) -> u64 = "lx_dup_path"
     fn display(ctx: u64, index: i32, col: i32, dest: u64, length: i32) = "lx_dup_display"
     fn parse(name: u64, bind: u64, mut item: u64, flags: u32, attr: u64) -> i32 = "SHParseDisplayName"
@@ -86,14 +83,14 @@ extern service SearchWindow {
     fn release(item: u64) = "CoTaskMemFree"
 }
 
-fn search_tick(ctx: u64, s: SearchState) needs { std.Unsafe, SearchWindow, JobSystem, Windows, Popup, Dialog } {
+fn search_tick(ctx: u64, s: SearchState) needs { std.Unsafe, SearchWindow, JobSystem, Windows, Popup, Dialog, GrepPanel } {
     let done = SearchWindow.wait(s.thread,0) == 0
     let flag = if done { 1i32 } else { 0i32 }
     let focus = s.table
     if s.edit == 0 {
         if SearchWindow.duplicateTick(ctx,flag) == 0 { focus = s.button }
     } else {
-        SearchWindow.textTick(ctx,flag)
+        grep_tick(ctx,s.table,flag)
     }
     if !done { return }
     let _ = Windows.stop(s.hwnd,1)
@@ -108,7 +105,7 @@ fn search_tick(ctx: u64, s: SearchState) needs { std.Unsafe, SearchWindow, JobSy
     let _ = Dialog.select(focus)
 }
 
-fn search_request(ctx: u64, s: SearchState, close: bool) needs { std.Unsafe, SearchWindow, Windows, Popup, Dialog } {
+fn search_request(ctx: u64, s: SearchState, close: bool) needs { std.Unsafe, SearchWindow, Windows, Popup, Dialog, GrepPanel, DirectoryPage, JobSystem, Drawing } {
     if s.thread != 0 {
         if close { std.ffi.MutPtr.from_raw<i32>(ctx+48).write(1) }
         SearchWindow.stop(ctx)
@@ -119,7 +116,7 @@ fn search_request(ctx: u64, s: SearchState, close: bool) needs { std.Unsafe, Sea
     } else if close || s.edit == 0 {
         let _ = Windows.destroy(s.hwnd)
     } else {
-        let started = SearchWindow.start(ctx)
+        let started = grep_start(ctx,s)
         if started < 0 {
             let _ = Windows.stop(s.hwnd,1)
             let _ = Windows.title(s.info,Windows.string(167))
@@ -148,7 +145,7 @@ fn search_notify(ctx: u64, s: SearchState, l: u64) -> bool needs { std.Unsafe, S
         std.ffi.Ptr.from_raw<i32>(l+24).read()
     } else { Drawing.send(s.table,0x100c,0xffffffffffffffff,2).to_i32() }
     if index < 0 || index.to_i64() >= Drawing.send(s.table,0x1004,0,0) { return true }
-    let path = if s.edit == 0 { SearchWindow.duplicatePath(ctx,index) } else { SearchWindow.textPath(ctx,index) }
+    let path = if s.edit == 0 { SearchWindow.duplicatePath(ctx,index) } else { grep_shown(ctx,index) }
     let item = 0u64
     if path != 0 && SearchWindow.parse(path,0,mut item,0,0) >= 0 && item != 0 {
         let _ = SearchWindow.reveal(item,0,0,0)
@@ -159,7 +156,7 @@ fn search_notify(ctx: u64, s: SearchState, l: u64) -> bool needs { std.Unsafe, S
 
 @export("lx_win_search")
 pub fn search_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { std.Unsafe, Windows, Drawing, SearchWindow, JobSystem, Popup, Dialog } {
+    provide { std.Unsafe, Windows, Drawing, SearchWindow, JobSystem, Popup, Dialog, GrepPanel, DirectoryPage } {
         if msg == 0x138 || msg == 0x133 { return window_static(w) }
         if msg == 20 {
             let rect = WinRect {}

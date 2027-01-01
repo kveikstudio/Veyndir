@@ -83,52 +83,31 @@ static int conflictChoose(ConflictPlan *p)
     return lx_cf_show(p,owner,h,head);
 }
 #endif
-static void conflictFree(ConflictPlan *plan)
-{
-    if (plan->entries)
-        for (UINT i = 0; i < plan->countItems; i++)
-            free(plan->entries[i].alternate);
-    free(plan->entries);
-    free(plan->conflicts);
-    *plan = (ConflictPlan){0};
-}
-static int conflictCompare(const WCHAR *a, const WCHAR *b)
-{
-    return CompareStringOrdinal(a, -1, b, -1, TRUE) - CSTR_EQUAL;
-}
-static int conflictAbsent(const WCHAR *path)
-{
-    return GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
-}
-
-// The dialog owns the strings. Blood borrows this array, selects every
-// target and fills the metadata displayed by the native controls.
 _Static_assert(sizeof(ConflictEntry) == 120 && offsetof(ConflictEntry,leaf) == 8 &&
                offsetof(ConflictEntry,alternate) == 16 && offsetof(ConflictEntry,stamp) == 24 &&
                offsetof(ConflictEntry,existing) == 76 && offsetof(ConflictEntry,otherSource) == 112 &&
-               sizeof(WIN32_FILE_ATTRIBUTE_DATA) == 36, "Blood conflict record layout");
+               sizeof(WIN32_FILE_ATTRIBUTE_DATA) == 36 && offsetof(ConflictPlan,destination)==16 &&
+               offsetof(ConflictPlan,countItems)==68 && offsetof(ConflictPlan,moving)==76,
+               "Blood conflict record layout");
 extern int lx_cf_plan(ConflictPlan *,WCHAR **,size_t,const WCHAR *,size_t,
                       ConflictEntry *,size_t,UINT *,size_t,int);
-
-static int conflictBuild(ConflictPlan *plan, WCHAR **paths, UINT countItems, int moving)
+int lx_cf_join(WCHAR *out,const WCHAR *folder,const WCHAR *leaf)
 {
-    const WCHAR *dest = undoDestination();
-    if (!countItems || countItems > INT_MAX || !undoStamp(dest, &plan->destination))
-        return 0;
-    plan->countItems = countItems;
-    plan->moving = moving;
-    plan->entries = calloc(countItems, sizeof *plan->entries);
-    plan->conflicts = calloc(countItems, sizeof *plan->conflicts);
-    UINT *order = calloc(countItems, sizeof *order);
-    int ok = order && plan->entries && plan->conflicts &&
-             lx_cf_plan(plan,paths,countItems,dest,wcslen(dest),plan->entries,countItems,order,countItems,moving);
-    free(order);
-    return ok;
+    return SUCCEEDED(join(out,folder,leaf));
 }
-static int conflictReady(const ConflictEntry *entry)
+int lx_cf_stamp(const WCHAR *path,BY_HANDLE_FILE_INFORMATION *stamp){return undoStamp(path,stamp);}
+int lx_cf_resolve(ConflictPlan *plan,WCHAR **paths,size_t n,const WCHAR *dest,UINT *order)
 {
-    UndoStep guard = {.kind = UN_COPY, .current = (WCHAR *)entry->source, .stamp = entry->stamp};
-    WCHAR path[N];
-    return undoUnchanged(&guard) && SUCCEEDED(join(path, undoDestination(), entry->alternate ? entry->alternate : entry->leaf)) &&
-           conflictAbsent(path);
+    return lx_cf_plan(plan,paths,n,dest,wcslen(dest),plan->entries,n,order,n,plan->moving);
 }
+int lx_cf_match(const ConflictEntry *entry)
+{
+    UndoStep guard={.kind=UN_COPY,.current=(WCHAR *)entry->source,.stamp=entry->stamp};
+    return undoUnchanged(&guard);
+}
+extern void lx_cf_clear(ConflictPlan *);
+extern int lx_cf_build(ConflictPlan *,WCHAR **,UINT,int);
+extern int lx_cf_ready(const ConflictEntry *);
+#define conflictFree lx_cf_clear
+#define conflictBuild lx_cf_build
+#define conflictReady lx_cf_ready

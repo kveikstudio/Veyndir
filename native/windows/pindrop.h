@@ -26,7 +26,7 @@ void lx_pin_format(WCHAR *text, int added, int full, int skipped)
     StringCchPrintfW(text, 240, UI(520), (UINT)added, full ? UI(full) : L"", skipped ? UI(skipped) : L"");
 }
 extern DWORD lx_pin_drop(PinData *, int, DWORD, HWND, HWND, const WCHAR *, size_t, const WCHAR *, size_t, int);
-static DWORD pinDispatch(IDataObject *data, int hover, DWORD allowed)
+DWORD lx_pin_dispatch(IDataObject *data, int hover, DWORD allowed)
 {
     PinData ctx = {.data=data};
     return lx_pin_drop(&ctx, hover, allowed, side, status, pinFile, wcslen(pinFile)+1,
@@ -53,36 +53,16 @@ static HRESULT STDMETHODCALLTYPE pinQuery(IDropTarget *p, REFIID iid, void **out
     pinAddRef(p);
     return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE pinOver(IDropTarget *p, DWORD keys, POINTL pt, DWORD *effect)
-{
-    if (!effect)
-        return E_POINTER;
-    *effect = ((PinTarget *)p)->hovering ? *effect & DROPEFFECT_LINK : DROPEFFECT_NONE;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE pinEnter(IDropTarget *p, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect)
-{
-    ((PinTarget *)p)->hovering = pinDispatch(data, 1, effect ? *effect : 0) != 0;
-    return pinOver(p, keys, pt, effect);
-}
-static HRESULT STDMETHODCALLTYPE pinLeave(IDropTarget *p)
-{
-    ((PinTarget *)p)->hovering = FALSE;
-    summary();
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE pinDrop(IDropTarget *p, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect)
-{
-    if (!effect) return E_POINTER;
-    ((PinTarget *)p)->hovering = FALSE;
-    *effect = pinDispatch(data, 0, *effect);
-    return S_OK;
-}
+_Static_assert(offsetof(PinTarget,hovering)==12 && sizeof(POINTL)==8,"Blood IDropTarget ABI");
+extern HRESULT STDMETHODCALLTYPE lx_pin_over(IDropTarget *,DWORD,POINTL,DWORD *);
+extern HRESULT STDMETHODCALLTYPE lx_pin_enter(IDropTarget *,IDataObject *,DWORD,POINTL,DWORD *);
+extern HRESULT STDMETHODCALLTYPE lx_pin_leave(IDropTarget *);
+extern HRESULT STDMETHODCALLTYPE lx_pin_commit(IDropTarget *,IDataObject *,DWORD,POINTL,DWORD *);
 extern LRESULT CALLBACK lx_win_pin(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 extern void lx_register_pin_drop(HWND, IDropTarget *, SUBCLASSPROC);
-static void registerPinDrop(void)
+void lx_places_register(void)
 {
-    static IDropTargetVtbl methods = {pinQuery, pinAddRef, pinRelease, pinEnter, pinOver, pinLeave, pinDrop};
+    static IDropTargetVtbl methods = {pinQuery, pinAddRef, pinRelease, lx_pin_enter, lx_pin_over, lx_pin_leave, lx_pin_commit};
     static PinTarget target = {{&methods}, 1, FALSE};
     lx_register_pin_drop(side, &target.iface, lx_win_pin);
 }

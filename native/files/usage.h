@@ -41,13 +41,9 @@ extern LRESULT CALLBACK lx_win_usage(HWND,UINT,WPARAM,LPARAM);
 extern void lx_usage_modal(HWND,HWND,HWND);
 #define usageProc lx_win_usage
 
-int lx_usage_refresh(UsagePanel *p,int timer)
-{
-    if(p->serial!=generation) return -1;
-    if(!timer || (p->seen==count && p->left==pending && p->loadingNow==loading)) return 0;
-    usageRank(p);
-    return 1;
-}
+void lx_usage_snapshot(int *n,int *left,int *reading){*n=count;*left=pending;*reading=loading;}
+void lx_usage_update(UsagePanel *p){usageRank(p);}
+void lx_usage_attach(HWND h){usageWindow=h;busy=h!=NULL;}
 COLORREF lx_usage_highlight(void) { return highlight; }
 
 // Text formatting uses the active native locale and the shared size formatter.
@@ -67,41 +63,19 @@ const WCHAR *lx_usage_caption(UsagePanel *p,int index,unsigned per,WCHAR *size,W
     StringCchPrintfW(text,512,L"%s%s  ·  %u,%u %%",item->partial?L"≥ ":L"",size,per/10,per%10);
     return item->id<0 ? UI(6) : rows[item->id]->name;
 }
+int lx_usage_reveal(int id)
+{
+    if(id<0 || id>=count) return 0;
+    Row *r=rows[id];
+    if(r->attr & DIR) return SUCCEEDED(join(crumbTarget,cwd,r->name));
+    if(*query) { SetWindowTextW(filter,L""); rebuild(); }
+    selectName(r->name,0);
+    return 0;
+}
+extern void lx_usage_open(HWND,HWND,const WCHAR *,WNDPROC,UsagePanel *,const WCHAR *,int,int);
 static void usageOpen(void)
 {
     if(busy) return;
-    if(searchMode) { issue(UI(12)); return; }
-    if(!(flags&2) && MessageBoxW(win,UI(13),L"Veyndir",MB_YESNO)==IDYES)
-    {
-        post(25);
-        return;
-    }
-    UsagePanel panel={.serial=generation};
-    usageRank(&panel);
-    HWND h=lx_window_popup(win,L"VeyndirUsage",usageProc,16,984,632,NULL,CS_DBLCLKS,
-        WS_EX_DLGMODALFRAME,WS_POPUP|WS_CAPTION|WS_SYSMENU,1,&panel);
-    if(!h) return;
-    usageWindow=h;
-    busy=1;
-    lx_usage_modal(win,h,list);
-    usageWindow=NULL;
-    busy=0;
-    if(!panel.action || panel.serial!=generation) return;
-    if(panel.action==2)
-    {
-        if(!PathIsRootW(cwd)) { post(3); post(USAGE_ACTION); }
-        return;
-    }
-    int id=panel.items[panel.current].id;
-    if(id<0 || id>=count) return;
-    Row *r=rows[id];
-    if(r->attr & DIR)
-    {
-        if(SUCCEEDED(join(crumbTarget,cwd,r->name))) { post(8); post(USAGE_ACTION); }
-    }
-    else
-    {
-        if(*query) { SetWindowTextW(filter,L""); rebuild(); }
-        selectName(r->name,0);
-    }
+    UsagePanel panel={0};
+    lx_usage_open(win,list,L"VeyndirUsage",usageProc,&panel,cwd,flags,searchMode);
 }

@@ -35,7 +35,6 @@ extern service Pane {
     fn load(@ptr path: [u16]) = "lx_pane_load_buffer"
     fn layout() = "lx_pane_layout"
     fn toggle() = "lx_pane_toggle"
-    fn transfer(right: i32) = "lx_pane_transfer"
     fn drop() = "lx_pane_drop"
     fn take() -> u64 = "lx_pane_take"
     fn replace(data: u64) -> i32 = "lx_pane_replace"
@@ -158,7 +157,7 @@ fn pane_cell(item: ListText, raw: u64) needs { Pane, Windows, std.Unsafe } {
 
 @export("lx_win_pane")
 pub fn pane_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { Pane, Windows, Drawing, std.Unsafe, SizeWatch, Ui, DirectoryPage } {
+    provide { PaneNative, MainUI, Pane, Windows, Drawing, std.Unsafe, SizeWatch, Ui, DirectoryPage } {
         if msg == 0x138 || msg == 0x133 { return window_static(w) }
         if msg == 0x14 {
             let style = PaintStyle {}
@@ -181,8 +180,8 @@ pub fn pane_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
             if id == 10 { pane_up(p) }
             else if id == 11 && p.path != 0 { Pane.init(p.path) }
             else if id == 12 { Pane.toggle() }
-            else if id == 13 { Pane.transfer(0) }
-            else if id == 14 { Pane.transfer(1) }
+            else if id == 13 { pane_transfer(0) }
+            else if id == 14 { pane_transfer(1) }
             return 0
         }
         if msg == 0x4e && l != 0 && p.path != 0 {
@@ -248,7 +247,7 @@ pub fn pane_toggle_ui(cls: u64, proc: u64, up: u64, refresh: u64, close: u64) {
 
 @export("lx_pane_keys")
 pub fn pane_keys(mut msg: WindowMessage) -> i32 {
-    provide { Events, Pane, Dialog, Ui, Drawing, Windows } {
+    provide { PaneNative, MainUI, Events, Pane, Dialog, Ui, Drawing, Windows } {
         if msg.code != 0x100 && msg.code != 0x104 { return 0 }
         let p = PaneWindow {}
         Pane.state(mut p)
@@ -260,7 +259,7 @@ pub fn pane_keys(mut msg: WindowMessage) -> i32 {
         let action = pane_key(focus,msg.word.to_i32(),mods & 1,mods & 4,if (msg.detail & 0x40000000) != 0 { 1 } else { 0 })
         if action == 0 { return 0 }
         let every = 0xffffffffffffffffu64
-        if action == 2 { Pane.transfer(1) }
+        if action == 2 { pane_transfer(1) }
         else if action == 3 { let _ = Dialog.select(p.table) }
         else if action == 4 { let _ = Dialog.select(p.left) }
         else if action == 5 {
@@ -276,7 +275,7 @@ pub fn pane_keys(mut msg: WindowMessage) -> i32 {
             let _ = Ui.readEdit(p.address,mut path,32768)
             Pane.load(path)
             let _ = Dialog.select(p.table)
-        } else if action == 9 { Pane.transfer(0) }
+        } else if action == 9 { pane_transfer(0) }
         else if action == 10 { let _ = Pane.mark(p.table,0x102b,every,[0u32,0,0,2,2,0,0,0,0,0]) }
         else if action == 11 {
             let index = Drawing.send(p.table,0x100c,every,1).to_i32()

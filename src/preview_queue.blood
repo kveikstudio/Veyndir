@@ -15,14 +15,12 @@ struct PreviewQueue {
 extern service PreviewJobs {
     fn init(reserved:u64,mode:u32) -> i32 = "CoInitializeEx"
     fn leave() = "CoUninitialize"
-    fn read(data:u64) = "lx_preview_process"
-    fn drop(data:u64) = "lx_preview_free"
     fn timer(hwnd:u64,id:u64,ms:u32,callback:u64) -> u64 = "SetTimer"
 }
 
 @export("lx_preview_worker")
 pub fn preview_worker(base:u64) -> u32 {
-    provide { std.Unsafe,JobSystem,PreviewJobs } {
+    provide { std.Unsafe,JobSystem,PreviewJobs,Peek,Windows } {
         let hr = PreviewJobs.init(0,0)
         let ptr = std.ffi.MutPtr.from_raw<PreviewQueue>(base+8)
         while true {
@@ -35,13 +33,13 @@ pub fn preview_worker(base:u64) -> u32 {
             ptr.write(q)
             JobSystem.unlock(base)
             if data == 0 { break }
-            PreviewJobs.read(data)
+            peek_process(data)
             JobSystem.lock(base)
             q = ptr.read()
             let stale = q.serial != serial
             if !stale { q.ready = data; ptr.write(q) }
             JobSystem.unlock(base)
-            if stale { PreviewJobs.drop(data) }
+            if stale { peek_free(data) }
         }
         if hr >= 0 { PreviewJobs.leave() }
         0
@@ -50,7 +48,7 @@ pub fn preview_worker(base:u64) -> u32 {
 
 @export("lx_preview_clear")
 pub fn preview_clear(base:u64,hwnd:u64,edit:u64,current:u64) {
-    provide { std.Unsafe,JobSystem,PreviewJobs,Windows } {
+    provide { std.Unsafe,JobSystem,PreviewJobs,Windows,Peek } {
         let _ = Windows.stop(hwnd,1)
         let ptr = std.ffi.MutPtr.from_raw<PreviewQueue>(base+8)
         JobSystem.lock(base)
@@ -58,10 +56,10 @@ pub fn preview_clear(base:u64,hwnd:u64,edit:u64,current:u64) {
         let serial = if q.serial == 0xffffffff { 0u32 } else { q.serial+1 }
         ptr.write(PreviewQueue {serial,running:q.running})
         JobSystem.unlock(base)
-        PreviewJobs.drop(q.waiting)
-        PreviewJobs.drop(q.ready)
+        peek_free(q.waiting)
+        peek_free(q.ready)
         if edit != 0 { let _ = Windows.destroy(edit) }
-        PreviewJobs.drop(current)
+        peek_free(current)
     }
 }
 

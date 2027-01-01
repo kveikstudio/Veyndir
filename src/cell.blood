@@ -1,0 +1,124 @@
+namespace veyndir
+
+// LVN_GETDISPINFOW supplies a caller-owned buffer. Refer to the row only
+// during this notification. Name and type cells need no scratch buffer.
+extern service Cell {
+    fn image(index: i32, fallback: i32) -> i32 = "lx_cell_image"
+    fn kind(row: u64) -> u64 = "lx_cell_kind"
+    fn estimate(row: u64, mut size: u64) -> i32 = "lx_cell_estimate"
+    fn local(mut source: u64, mut target: u64) -> i32 = "FileTimeToLocalFileTime"
+    fn time(mut source: u64, @ptr mut parts: [u16]) -> i32 = "FileTimeToSystemTime"
+    fn copy(dest: u64, @ptr source: [u16], capacity: i32) -> u64 = "lstrcpynW"
+    fn rename(old: u64, name: u64) -> i32 = "lx_cell_rename"
+}
+
+fn cell_decimal(mut text: [u16], start: u64, width: u64, number: u64) {
+    let value = number
+    for i in 0..width {
+        text[start+width-1-i] = (48+value%10).to_u16()
+        value /= 10
+    }
+}
+
+fn cell_date(mut text: [u16], t: [u16]) {
+    cell_decimal(mut text,0,2,t[3].to_u64())
+    cell_decimal(mut text,3,2,t[1].to_u64())
+    text[2] = 46
+    text[5] = 46
+    let year = if t[0] > 9999 { 5u64 } else { 4u64 }
+    cell_decimal(mut text,6,year,t[0].to_u64())
+    let at = 6+year
+    for i in 0..3 { text[at+i] = 32 }
+    cell_decimal(mut text,at+3,2,t[4].to_u64())
+    text[at+5] = 58
+    cell_decimal(mut text,at+6,2,t[5].to_u64())
+    text[at+8] = 0
+}
+
+fn cell_size(mut text: [u16], bytes: u64, state: u32, estimated: bool) {
+    if state == 3 || (state == 1 && !estimated) {
+        text[0] = if state == 3 { 0x2014 } else { 0x2026 }
+        text[1] = 0
+        return
+    }
+    let at = 0u64
+    if state == 1 || state == 2 {
+        text[0] = if state == 1 { 0x2248 } else { 0x2265 }
+        text[1] = 32
+        at = 2
+    }
+    let whole = 0u64
+    let digit = 0u32
+    let unit = size_parts_core(bytes,mut whole,mut digit)
+    let width = if whole >= 1000 { 4u64 } else if whole >= 100 { 3u64 } else if whole >= 10 { 2u64 } else { 1u64 }
+    cell_decimal(mut text,at,width,whole)
+    at += width
+    if unit > 0 {
+        let names = [0u16,75,77,71,84,80,69]
+        text[at] = 44
+        text[at+1] = 48+digit.to_u16()
+        text[at+2] = 32
+        text[at+3] = names[unit.to_u64()]
+        text[at+4] = 105
+        at += 5
+    } else {
+        text[at] = 32
+        at += 1
+    }
+    text[at] = 66
+    text[at+1] = 0
+}
+
+fn list_cell(note: u64, s: MainState) needs { std.Unsafe, Cell, Windows } {
+    let item = std.ffi.Ptr.from_raw<ListText>(note+24).read()
+    if item.row < 0 || item.row >= s.visible { return }
+    let row = std.ffi.Ptr.from_raw<u64>(s.rows).read_at(item.row.to_u64())
+    let meta = std.ffi.Ptr.from_raw<ListingRow>(row).read()
+    if (item.mask & 2) != 0 {
+        let image = Cell.image(item.row,if (meta.attr & 16) != 0 { 0 } else { 1 })
+        std.ffi.MutPtr.from_raw<i32>(note+60).write(image)
+    }
+    if (item.mask & 1) == 0 || item.text == 0 || item.capacity <= 0 { return }
+    if item.column == 0 { let _ = Windows.copy(item.text,row+28,item.capacity); return }
+    if item.column == 2 { let _ = Windows.copy(item.text,Cell.kind(row),item.capacity); return }
+    let text = [0u16;24]
+    if item.column == 1 {
+        let state = meta.bits & 7
+        let size = meta.bytes
+        let estimated = state == 1 && Cell.estimate(row,mut size) != 0
+        cell_size(mut text,size,state,estimated)
+    } else if item.column == 3 {
+        let stamp = meta.modified
+        let local = 0u64
+        let t = [0u16;8]
+        if Cell.local(mut stamp,mut local) != 0 && Cell.time(mut local,mut t) != 0 { cell_date(mut text,t) }
+    } else if item.column == 4 && meta.cloud > 0 && meta.cloud <= 6 {
+        let id = if meta.cloud == 6 { 291 } else { 535+meta.cloud }
+        let _ = Windows.copy(item.text,Windows.string(id),item.capacity)
+        return
+    }
+    let _ = Cell.copy(item.text,text,item.capacity)
+}
+
+fn list_rename(hwnd: u64, note: u64, s: MainState) needs { std.Unsafe, MainUI, Ui, Cell } {
+    let item = std.ffi.Ptr.from_raw<ListText>(note+24).read()
+    if item.row < 0 || item.row >= s.visible || item.text == 0 { return }
+    if std.ffi.Ptr.from_raw<u16>(item.text).read() == 0 { return }
+    let old = std.ffi.Ptr.from_raw<u64>(s.rows).read_at(item.row.to_u64())+28
+    if Cell.rename(old,item.text) != 0 { main_post(hwnd,4) }
+    else { Ui.alertUser(269) }
+}
+
+test "list cells show local date and distinguish partial, estimated and pending sizes" {
+    let text = [0u16;24]
+    cell_date(mut text,[2027u16,1,5,8,9,3,0,0])
+    assert text[0] == 48 && text[1] == 56 && text[9] == 55 && text[15] == 58 && text[17] == 51 && text[18] == 0
+    cell_size(mut text,1536,1,true)
+    assert text[0] == 0x2248 && text[2] == 49 && text[3] == 44 && text[4] == 53 && text[6] == 75 && text[9] == 0
+    cell_size(mut text,1023,2,false)
+    assert text[0] == 0x2265 && text[5] == 51 && text[7] == 66 && text[8] == 0
+    cell_size(mut text,0,1,false)
+    assert text[0] == 0x2026 && text[1] == 0
+    cell_size(mut text,0,3,false)
+    assert text[0] == 0x2014 && text[1] == 0
+}

@@ -21,13 +21,9 @@ const WCHAR *lx_ui_string(int index){return (UINT)index<ARRAYSIZE(messages[0])?U
 void lx_theme_window(HWND hwnd){themeWindow(hwnd);}
 // Native controls, custom paint. Locations and styles stay at system DPI.
 static HFONT glyph, brand, mini;
-static const WCHAR *labels(int i) {
-    const WCHAR *names[] = {
-    L"+",        L"×",          UI(106),      UI(107),   UI(108), UI(109), UI(110),
-    UI(45), UI(111), UI(112),    UI(113),   UI(114), UI(115),   UI(116),
-    UI(117),    UI(118),    UI(119), UI(120)};
-    return names[i];
-}
+extern const WCHAR *lx_design_label(int);
+static const WCHAR *labels(int i){return lx_design_label(i);}
+const WCHAR *lx_design_symbol(int i){return i?L"×":L"+";}
 extern void lx_frame_fonts(int,HFONT *,size_t);
 static void initDesign(void)
 {
@@ -78,76 +74,38 @@ static void layout(void)
     lx_frame_resize(win,controls,ARRAYSIZE(controls),dpi,!!dualHost,gallery,columns,ARRAYSIZE(columns));
 }
 extern void lx_frame_sync(HWND,HWND,const WCHAR *);
-extern int lx_frame_path(HDC,const RECT *,const WCHAR *,size_t,int *,size_t);
-extern int lx_frame_hit(HWND,const WCHAR *,size_t,const int *,size_t);
-extern void lx_frame_place(HWND,HDC,const RECT *,int,int,int);
-extern void lx_frame_button(HWND,HDC,const RECT *,size_t,const WCHAR *,unsigned,unsigned);
 static void pathSync(void){lx_frame_sync(pathBar,addr,cwd);}
 static int crumbs[9],crumbCount;
-static void pathClick(void)
-{
-    int end=lx_frame_hit(pathBar,cwd,wcslen(cwd),crumbs,3*crumbCount);
-    if(end>0){
-        StringCchCopyNW(crumbTarget,N,cwd,end);
-        post(8);
-        return;
-    }
-    ShowWindow(pathBar,SW_HIDE);
-    focusEdit(addr);
-}
+extern void lx_design_path(HWND,HWND,HWND,const WCHAR *,size_t,const int *,size_t,WCHAR *,size_t);
+static void pathClick(void){lx_design_path(win,pathBar,addr,cwd,wcslen(cwd),crumbs,3*crumbCount,crumbTarget,N);}
+_Static_assert(offsetof(DRAWITEMSTRUCT,hwndItem)==24 && offsetof(DRAWITEMSTRUCT,hDC)==32 &&
+    offsetof(DRAWITEMSTRUCT,rcItem)==40 && offsetof(DRAWITEMSTRUCT,itemState)==16 &&
+    offsetof(DRAWITEMSTRUCT,CtlID)==4 && offsetof(DRAWITEMSTRUCT,itemID)==8,"Blood owner draw ABI");
+extern void lx_design_draw(DRAWITEMSTRUCT *,HWND,HWND,int,int,int,int,UINT,const WCHAR *,size_t,int *,size_t,int *);
+int lx_design_undo(void){return canUndo();}
 static void draw(DRAWITEMSTRUCT *d)
 {
-    int down=d->itemState & ODS_SELECTED;
-    if(d->hwndItem==pathBar)
-        crumbCount=lx_frame_path(d->hDC,&d->rcItem,cwd,wcslen(cwd),crumbs,ARRAYSIZE(crumbs));
-    else if(d->hwndItem==side)
-        lx_frame_place(side,d->hDC,&d->rcItem,(int)d->itemID,down,basePlaces);
-    else if(d->CtlID>=100 && d->CtlID<=117) {
-        UINT i=d->CtlID-100;
-        unsigned flags=down | (uiLang?2:0) | (gallery?4:0) | (i==8&&!canUndo()?8:0) | (searchMode?16:0);
-        lx_frame_button(d->hwndItem,d->hDC,&d->rcItem,i,labels(i),flags,shelfCount);
-    }
+    lx_design_draw(d,pathBar,side,basePlaces,uiLang,gallery,searchMode,shelfCount,cwd,N,crumbs,9,&crumbCount);
 }
 _Static_assert(LVM_GETSUBITEMRECT==0x1038 && LVM_GETCOLUMNWIDTH==0x101d &&
     LVM_SETCOLUMNWIDTH==0x101e && CDDS_ITEMPOSTPAINT==0x10002 &&
-    (CDDS_ITEMPREPAINT|CDDS_SUBITEM)==0x30001, "Blood detail ABI");
-extern int lx_frame_detail(UINT,int,DWORD,U,U,HWND,size_t,HDC,COLORREF *);
-static LRESULT detailNotify(NMHDR *nm)
-{
-    NMLVCUSTOMDRAW *cd=(void *)nm;
-    DWORD stage=cd->nmcd.dwDrawStage;
-    size_t i=cd->nmcd.dwItemSpec;
-    int sub=stage==(CDDS_ITEMPREPAINT|CDDS_SUBITEM);
-    if(stage==CDDS_ITEMPOSTPAINT){
-        if(thumbFlags&1) thumbDetail(cd);
-        tagsDetail(cd);
-    }
-    Row *row=(sub || stage==CDDS_ITEMPOSTPAINT) && i<(size_t)visible ? view[i] : NULL;
-    if(sub && !row) return CDRF_DODEFAULT;
-    COLORREF color=0;
-    int result=lx_frame_detail(stage,sub?cd->iSubItem:0,row?row->attr:0,row?row->bytes:0,
-                               largest,list,i,cd->nmcd.hdc,&color);
-    if(sub) cd->clrText=color;
-    return result;
-}
+    (CDDS_ITEMPREPAINT|CDDS_SUBITEM)==0x30001 && offsetof(NMLVCUSTOMDRAW,clrText)==80 &&
+    offsetof(NMLVCUSTOMDRAW,iSubItem)==88 && offsetof(Row,attr)==16,"Blood detail ABI");
+extern LRESULT lx_design_detail(NMHDR *,UINT,Row **,int,U,HWND);
+void lx_design_thumb(NMLVCUSTOMDRAW *cd){thumbDetail(cd);}
+void lx_design_tags(NMLVCUSTOMDRAW *cd){tagsDetail(cd);}
+static LRESULT detailNotify(NMHDR *nm){return lx_design_detail(nm,thumbFlags,view,visible,largest,list);}
 extern LRESULT CALLBACK lx_win_hover(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 extern LRESULT CALLBACK lx_win_tabs(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
-int lx_tab_caption(HWND h,int index,WCHAR *label,size_t capacity)
-{
-    TCITEMW item={.mask=TCIF_TEXT,.pszText=label,.cchTextMax=(int)capacity};
-    return TabCtrl_GetItem(h,index,&item);
-}
+WCHAR *lx_design_text(WCHAR *text){return text;}
+_Static_assert(sizeof(TCITEMW)==40 && offsetof(TCITEMW,pszText)==16 &&
+    offsetof(TCITEMW,cchTextMax)==24 && TCM_GETITEMW==0x133c,"Blood tab item ABI");
 extern void lx_frame_bind(HWND,SUBCLASSPROC,SUBCLASSPROC,int,const HWND *,size_t);
-extern int lx_frame_tips(HWND,HWND,const HWND *,size_t,const WCHAR *const *,size_t);
+extern int lx_design_tips(HWND,HWND,const HWND *,size_t);
 _Static_assert(sizeof(TOOLINFOW)==72 && offsetof(TOOLINFOW,lpszText)==48 && TTM_ADDTOOLW==0x432 &&
                TCM_SETITEMSIZE==0x1329 && LB_GETTEXT==0x189 && LB_GETTEXTLEN==0x18a,"Blood toolbar ABI");
 static void ensureTips(HWND target)
 {
     static int ready;
-    if(ready || GetParent(target)!=win) return;
-    int id=GetDlgCtrlID(target);
-    if(id<100 || id>=118) return;
-    const WCHAR *names[18];
-    for(int i=0;i<18;i++) names[i]=labels(i);
-    ready=lx_frame_tips(win,target,buttons,ARRAYSIZE(buttons),names,ARRAYSIZE(names));
+    if(!ready)ready=lx_design_tips(win,target,buttons,ARRAYSIZE(buttons));
 }

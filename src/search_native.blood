@@ -1,0 +1,213 @@
+namespace veyndir
+
+// The SDK layout is checked beside each native job type. Only the worker
+// mutates the candidate vector. Rows are published after transferring both
+// path pointers, so the owner-data list never sees a partial group.
+const dup_array_offset: u64 = 96
+const dup_path_offset: u64 = 104
+const dup_rows_offset: u64 = 196712
+const cmp_first_offset: u64 = 32816
+const cmp_second_offset: u64 = 98352
+
+@derive(Copy)
+@repr(C)
+struct DuplicateResult {
+    path: u64
+    size: u64
+    group: i32
+    padding: i32 = 0
+}
+
+extern service ScanTasks {
+    fn allocate(count: u64, bytes: u64) -> u64 = "calloc"
+    fn release(block: u64) = "free"
+    fn attributes(path: u64) -> u32 = "GetFileAttributesW"
+    fn pick(path: u64) -> i32 = "lx_cmp_pick"
+    fn roots(job: u64) -> i32 = "lx_cmp_roots"
+    fn dialog(job: u64) -> u64 = "lx_cmp_dialog"
+    fn releaseRef(job: u64) -> i32 = "lx_cmp_unref"
+    fn ready(job: u64) = "lx_cmp_ready"
+    fn launch(job: u64) = "lx_cmp_run"
+    fn commit(job: u64, controls: CompareControls) = "lx_cmp_commit"
+}
+
+fn duplicate_add(job: u64, path: [u16], bytes: u64, grow: i32, index: i32) -> bool needs { std.Unsafe, DuplicateFiles } {
+    let slot = std.ffi.MutPtr.from_raw<u64>(job+dup_array_offset)
+    if grow > 0 {
+        let data = DuplicateFiles.resize(slot.read(),grow.to_u64()*56)
+        if data == 0 { DuplicateFiles.error(job); return false }
+        slot.write(data)
+    }
+    let name = DuplicateFiles.duplicate(path)
+    if name == 0 { DuplicateFiles.error(job); return false }
+    let entry = DuplicateEntry { path: name, size: bytes, id: 0, digest: DuplicateDigest {} }
+    std.ffi.MutPtr.from_raw<DuplicateEntry>(slot.read()).write_at(index.to_u64(),entry)
+    DuplicateFiles.added(job)
+    true
+}
+
+fn duplicate_transfer(ctx: u64, base: u64, index: i32, group: i32, slot: i32) needs { std.Unsafe } {
+    let entry = duplicate_entry(base,index)
+    let row = DuplicateResult { path: entry.path, size: entry.size, group }
+    std.ffi.MutPtr.from_raw<DuplicateResult>(ctx+dup_rows_offset).write_at(slot.to_u64(),row)
+    std.ffi.MutPtr.from_raw<u64>(base+56*index.to_u64()).write(0)
+}
+
+@export("lx_dup_execute")
+pub fn duplicate_execute(ctx: u64, mut path: [u16], mut left: [u8], mut right: [u8]) -> u32 {
+    provide { std.Unsafe, JobSystem, ScanTasks } {
+        let _ = JobSystem.priority(JobSystem.current(),0x10000)
+        JobSystem.metadata()
+        duplicate_paths(ctx,mut path)
+        let count = std.ffi.Ptr.from_raw<i32>(ctx+60).read()
+        duplicates(ctx,count,4096,mut left,mut right)
+        let slot = std.ffi.MutPtr.from_raw<u64>(ctx+dup_array_offset)
+        let base = slot.read()
+        for i in 0..count.to_u64() { ScanTasks.release(duplicate_entry(base,i.to_i32()).path) }
+        ScanTasks.release(base)
+        slot.write(0)
+        0
+    }
+}
+
+fn duplicate_local(attr: u32) -> bool { (attr & 0x441400) == 0 }
+
+@export("lx_duplicate_session")
+pub fn duplicate_session(ctx: u64, owner: u64, list: u64, cls: u64, proc: u64, worker: u64, mut busy: i32) -> bool {
+    provide { std.Unsafe, Windows, DirectoryPage, JobSystem, SearchWindow } {
+        let hwnd = window_popup(owner,cls,proc,630,996,576,0,0,1,0x80c80000,0,0)
+        if hwnd == 0 { return false }
+        std.ffi.MutPtr.from_raw<u64>(ctx).write(hwnd)
+        let _ = Windows.set(hwnd,-21,ctx)
+        let ui = SearchControls {}
+        if search_controls(hwnd,ctx+dup_path_offset,mut ui) == 0 || DirectoryPage.timer(hwnd,1,100,0) == 0 {
+            let _ = Windows.destroy(hwnd)
+            return false
+        }
+        let thread = JobSystem.create(0,0,worker,ctx,0,0)
+        if thread == 0 { let _ = Windows.destroy(hwnd); return false }
+        let state = SearchState { hwnd, edit: 0, button: ui.button, info: ui.info, table: ui.table, thread, closing: 0, padding: 0 }
+        std.ffi.MutPtr.from_raw<SearchState>(ctx).write(state)
+        let previous = busy
+        busy = 1
+        modal_begin(owner,hwnd,ui.table)
+        dialog_loop(3,hwnd,ui.button,0)
+        let pending = std.ffi.Ptr.from_raw<u64>(ctx+40).read()
+        if pending != 0 {
+            SearchWindow.stop(ctx)
+            let _ = SearchWindow.cancel(pending)
+            let _ = SearchWindow.wait(pending,0xffffffff)
+            let _ = JobSystem.close(pending)
+        }
+        modal_end(owner,hwnd,list)
+        busy = previous
+        true
+    }
+}
+
+@export("lx_dup_open")
+pub fn duplicate_open(owner: u64, list: u64, cwd: u64, cls: u64, proc: u64, worker: u64, mut busy: i32) {
+    provide { std.Unsafe, ScanTasks, Ui, Directory, DirectoryPage, JobSystem, SearchWindow, Windows } {
+        let path = std.ffi.Ptr.from_raw<u16>(cwd)
+        if path.read_at(1) != 58 || Directory.drive([path.read(),58u16,92u16,0u16]) != 3 || !duplicate_local(ScanTasks.attributes(cwd)) {
+            Ui.alertUser(636)
+            return
+        }
+        let job = ScanTasks.allocate(1,295016)
+        if job == 0 { Ui.alertUser(635); return }
+        let _ = Windows.copy(job+dup_path_offset,cwd,32768)
+        if !duplicate_session(job,owner,list,cls,proc,worker,mut busy) { Ui.alertUser(635) }
+        let count = std.ffi.Ptr.from_raw<i32>(job+72).read()
+        let rows = std.ffi.Ptr.from_raw<DuplicateResult>(job+dup_rows_offset)
+        for i in 0..count.to_u64() { ScanTasks.release(rows.read_at(i).path) }
+        ScanTasks.release(job)
+    }
+}
+
+@export("lx_cmp_release")
+pub fn comparison_release(job: u64) {
+    provide { std.Unsafe, ScanTasks } {
+        if ScanTasks.releaseRef(job) != 0 { return }
+        let used = std.ffi.Ptr.from_raw<i32>(job+16).read()
+        let rows = std.ffi.Ptr.from_raw<u64>(job+48)
+        for i in 0..used.to_u64() { ScanTasks.release(rows.read_at(i)) }
+        ScanTasks.release(job)
+    }
+}
+
+@export("lx_cmp_worker")
+pub fn comparison_worker(job: u64) -> u32 {
+    provide { JobSystem, ScanTasks } {
+        JobSystem.metadata()
+        let _ = JobSystem.priority(JobSystem.current(),0x10000)
+        ScanTasks.launch(job)
+        ScanTasks.ready(job)
+        comparison_release(job)
+        0
+    }
+}
+
+@export("lx_cmp_window")
+pub fn comparison_window(job: u64, owner: u64, cls: u64, proc: u64, brush: u64) -> u64 {
+    provide { ScanTasks, Windows } {
+        let hwnd = window_popup(owner,cls,proc,505,1120,640,brush,0,0x10000,0x82c80000,0,job)
+        if hwnd == 0 { return 0 }
+        let ui = CompareControls {}
+        if compare_controls(hwnd,job+cmp_first_offset,job+cmp_second_offset,mut ui) == 0 {
+            let _ = Windows.destroy(hwnd)
+            return 0
+        }
+        ScanTasks.commit(job,ui)
+        hwnd
+    }
+}
+
+@export("lx_comparison_session")
+pub fn comparison_session(job: u64, owner: u64, other: u64, worker: u64) {
+    provide { Ui, std.Unsafe, Windows, ScanTasks, DirectoryPage, JobSystem } {
+        let target = job+cmp_second_offset
+        if other != 0 && std.ffi.Ptr.from_raw<u16>(other).read() != 0 {
+            let _ = Windows.copy(target,other,32768)
+        } else if ScanTasks.pick(target) == 0 { return }
+        if ScanTasks.roots(job) == 0 { Ui.alertUser(514); return }
+        let hwnd = ScanTasks.dialog(job)
+        if hwnd == 0 { Ui.alertUser(515); return }
+        let table = std.ffi.Ptr.from_raw<u64>(job+163888).read()
+        // Both references exist before CreateThread can publish the result.
+        std.ffi.MutPtr.from_raw<i32>(job).write(2)
+        let thread = JobSystem.create(0,0,worker,job,0,0)
+        if thread == 0 || DirectoryPage.timer(hwnd,1,100,0) == 0 {
+            if thread == 0 { comparison_release(job) } else { let _ = JobSystem.close(thread) }
+            let _ = Windows.destroy(hwnd)
+            Ui.alertUser(516)
+            return
+        }
+        let _ = JobSystem.close(thread)
+        modal_begin(owner,hwnd,table)
+        dialog_loop(1,hwnd,0,0)
+        modal_end(owner,hwnd,0)
+    }
+}
+
+@export("lx_cmp_open")
+pub fn comparison_open(owner: u64, cwd: u64, other: u64, worker: u64, mut busy: i32) {
+    provide { std.Unsafe, ScanTasks, Ui, Windows, DirectoryPage, JobSystem } {
+        let job = ScanTasks.allocate(1,163912)
+        if job == 0 { Ui.alertUser(513); return }
+        std.ffi.MutPtr.from_raw<i32>(job).write(1)
+        busy += 1
+        let _ = Windows.copy(job+cmp_first_offset,cwd,32768)
+        comparison_session(job,owner,other,worker)
+        busy -= 1
+        comparison_release(job)
+    }
+}
+
+test "duplicate search rejects offline, recall, invalid and reparse roots" {
+    assert duplicate_local(16)
+    assert !duplicate_local(0xffffffff)
+    assert !duplicate_local(1024)
+    assert !duplicate_local(4096)
+    assert !duplicate_local(0x40000)
+    assert !duplicate_local(0x400000)
+}

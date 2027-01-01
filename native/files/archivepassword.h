@@ -26,21 +26,5 @@ static int arPassword(LxArchiveJob *j)
 }
 // Windows libarchive cannot decode all encrypted RAR/7z files. Offer to open the
 // archive in the explicitly installed GUI, never an executable beside the input.
-static int arOfferExternal(const WCHAR *source)
-{
-    WCHAR exe[MAX_PATH],dir[MAX_PATH];
-    if(FAILED(SHGetFolderPathW(NULL,CSIDL_PROGRAM_FILES,NULL,SHGFP_TYPE_CURRENT,dir)) ||
-       FAILED(StringCchCatW(dir,ARRAYSIZE(dir),L"\\7-Zip")) ||
-       FAILED(fmt(exe,L"%s\\7zFM.exe",dir)) || GetFileAttributesW(exe)==INVALID_FILE_ATTRIBUTES){
-        MessageBoxW(GetLastActivePopup(win),UI(694),UI(482),MB_ICONINFORMATION);return 0;
-    }
-    if(MessageBoxW(GetLastActivePopup(win),UI(693),UI(482),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES)return 0;
-    if(wcschr(source,L'"') || PathIsRelativeW(source))return 0;
-    WCHAR command[N];
-    if(FAILED(fmt(command,L"\"%s\" \"%s\"",exe,source))){issue(UI(415));return 0;}
-    STARTUPINFOW si={.cb=sizeof si};
-    PROCESS_INFORMATION process={0};
-    if(!CreateProcessW(exe,command,NULL,NULL,FALSE,0,NULL,dir,&si,&process)){issue(UI(492));return 0;}
-    CloseHandle(process.hThread);CloseHandle(process.hProcess);
-    return 1;
-}
+extern int lx_ab_offer(HWND,const WCHAR*,size_t);
+static int arOfferExternal(const WCHAR *source){return lx_ab_offer(win,source,wcslen(source)+1);}

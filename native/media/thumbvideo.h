@@ -1,50 +1,23 @@
-
 #pragma once
 #include <propsys.h>
 #include <propkey.h>
 
-// Called only by the gallery worker. Reject redirects in the path too, e.g.
-// a junction on a fixed disk pointing at a share. Hold the file against
-// replacement while the source reader or property store has it open.
-static HANDLE thumbVideoLocal(const WCHAR *path)
+const void *lx_mf_guid(unsigned index)
 {
-    if(!path || !videoType(path))return NULL;
-    return lx_video_local(path,wcslen(path),1);
+    static const void *const keys[]={
+        &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,&MF_MT_MAJOR_TYPE,&MFMediaType_Video,
+        &MF_MT_SUBTYPE,&MFVideoFormat_RGB32,&MF_MT_FRAME_SIZE,&MF_MT_DEFAULT_STRIDE,
+        &MF_MT_MINIMUM_DISPLAY_APERTURE,&MF_MT_GEOMETRIC_APERTURE,&MF_PD_DURATION,
+        &IID_IPropertyStore,&PKEY_Media_Duration
+    };
+    return index<ARRAYSIZE(keys)?keys[index]:NULL;
 }
+extern U lx_movie_duration(const WCHAR *,size_t);
+static U thumbVideoDuration(const WCHAR *path){return path?lx_movie_duration(path,wcslen(path)+1):0;}
 
-static U thumbVideoSeconds(PROPVARIANT *pv)
-{
-    U ticks = pv->vt == VT_UI8 ? pv->uhVal.QuadPart : 0;
-    PropVariantClear(pv);
-    return ticks && ticks < 86400000000000ULL ? max(1ULL, ticks / 10000000) : 0;
-}
-
-// A Shell cache hit should not require decoding a frame for the time badge.
-static U thumbVideoDuration(const WCHAR *path)
-{
-    HANDLE file = thumbVideoLocal(path);
-    if (!file)
-        return 0;
-    PROPVARIANT pv = {0};
-    IPropertyStore *store = NULL;
-    if (SUCCEEDED(SHGetPropertyStoreFromParsingName(path, NULL, GPS_HANDLERPROPERTIESONLY,
-                                                   &IID_IPropertyStore, (void **)&store)))
-    {
-        IPropertyStore_GetValue(store, &PKEY_Media_Duration, &pv);
-        IPropertyStore_Release(store);
-    }
-    CloseHandle(file);
-    return thumbVideoSeconds(&pv);
-}
-
-extern BYTE *lx_video_thumb(VideoReader *,const WCHAR *,size_t,int,int,int *,int *,U *);
+extern BYTE *lx_movie_thumbnail(VideoReader *,const WCHAR *,size_t,int,int,int *,int *,U *);
 static BYTE *thumbVideo(const WCHAR *path,int maxW,int maxH,int *w,int *h,U *seconds)
 {
-    *w=*h=0; *seconds=0;
-    HANDLE file=thumbVideoLocal(path);
-    if(!file)return NULL;
     VideoReader session={0};
-    BYTE *result=lx_video_thumb(&session,path,wcslen(path)+1,maxW,maxH,w,h,seconds);
-    CloseHandle(file);
-    return result;
+    return lx_movie_thumbnail(&session,path?path:L"",path?wcslen(path)+1:1,maxW,maxH,w,h,seconds);
 }

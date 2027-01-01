@@ -9,6 +9,7 @@ typedef struct {
     int shown;
     WCHAR exe[N],root[N],path[N],line[256];
     WCHAR *rows[500];
+    LPTHREAD_START_ROUTINE worker;
 } Grep;
 CHECK_SEARCH_STATE(Grep);
 _Static_assert(sizeof(SECURITY_ATTRIBUTES)==24 && sizeof(STARTUPINFOEXW)==112 &&
@@ -39,64 +40,21 @@ static DWORD WINAPI grepWorker(void *arg)
     lx_grep_search(g,g->path,N,g->exe,wcslen(g->exe)+1,g->line,wcslen(g->line));
     return 0;
 }
-static void grepClear(Grep *g)
+_Static_assert(offsetof(Grep,shown)==76 && offsetof(Grep,exe)==80 && offsetof(Grep,root)==65616 &&
+    offsetof(Grep,line)==196688 && offsetof(Grep,rows)==197200 && offsetof(Grep,worker)==201200 &&
+    sizeof(Grep)==201208 && sizeof(LVITEMW)==88,"Blood grep panel ABI");
+int lx_grep_count(Grep *g){return g->hits;}
+int lx_grep_busy(int value){int was=busy;busy=value;return was;}
+void lx_grep_status(Grep *g,int done)
 {
-    ListView_DeleteAllItems(g->table);
-    for(int i=0;i<g->hits;i++)free(g->rows[i]);
-    g->shown=g->hits=g->errors=g->files=g->stop=g->skipped=0;
-}
-void lx_grep_tick(Grep *g,int done)
-{
-    while(g->shown<g->hits){
-        int i=g->shown++;
-        WCHAR *p=g->rows[i],*num=p+wcslen(p)+1,*txt=num+wcslen(num)+1;
-        size_t offset=wcslen(g->root);
-        if(!_wcsnicmp(g->root,p,offset)) {p+=offset; if(*p=='\\')p++;}
-        LVITEMW item={.mask=LVIF_TEXT,.iItem=i,.pszText=p};
-        ListView_InsertItem(g->table,&item);
-        ListView_SetItemText(g->table,i,1,num);
-        ListView_SetItemText(g->table,i,2,txt);
-    }
     WCHAR label[240];
     fmt(label,UI(161),
        !done?UI(162):g->hits==500?UI(163):g->stop?UI(164):UI(165),
        g->hits,g->files,g->skipped,g->errors);
     SetWindowTextW(g->info,label);
 }
-const WCHAR *lx_grep_path(Grep *g,int row)
-{
-    return (UINT)row<(UINT)g->shown?g->rows[row]:NULL;
-}
-int lx_grep_start(Grep *g)
-{
-    if(!GetWindowTextW(g->edit,g->line,256))return 0;
-    grepClear(g);
-    if(SetTimer(g->h,1,80,NULL))g->thread=CreateThread(NULL,0,grepWorker,g,0,NULL);
-    return g->thread?1:-1;
-}
+extern void lx_grep_open(HWND,HWND,const WCHAR *,WNDPROC,LPTHREAD_START_ROUTINE,HBRUSH,const WCHAR *,size_t);
 static void grepOpen(void)
 {
-    if(cwd[1]!=':' || GetDriveTypeW((WCHAR[]){cwd[0],':','\\',0})!=DRIVE_FIXED){
-        issue(UI(169));return;
-    }
-    Grep *g=calloc(1,sizeof *g);
-    if(!g)return;
-    cp(g->root,cwd);
-    DWORD n=GetModuleFileNameW(NULL,g->exe,N);
-    if(!n || n>=N-24){free(g);return;}
-    wcscpy(wcsrchr(g->exe,'\\')+1,L"tools\\bgrep.exe");
-    if(GetFileAttributesW(g->exe)==INVALID_FILE_ATTRIBUTES){free(g);issue(UI(171));return;}
-    HWND h=g->h=lx_window_popup(win,L"VeyndirTextSearch",lx_win_search,173,980,580,white,0,
-        WS_EX_DLGMODALFRAME,WS_POPUP|WS_CAPTION|WS_SYSMENU,0,NULL);
-    if(!h){free(g);return;}
-    SearchControls ui={0};
-    if(!lx_search_controls(h,NULL,&ui)){DestroyWindow(h);free(g);return;}
-    g->edit=ui.edit;g->button=ui.button;g->info=ui.info;g->table=ui.table;
-    SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)g);
-    int was=busy;busy=1;
-    lx_modal_begin(win,h,g->edit);
-    lx_dialog(D_SEARCH,h,g->edit,NULL);
-    if(g->thread){InterlockedExchange(&g->stop,1);WaitForSingleObject(g->thread,INFINITE);CloseHandle(g->thread);}
-    lx_modal_end(win,h,list);busy=was;
-    g->table=NULL;grepClear(g);free(g);
+    lx_grep_open(win,list,L"VeyndirTextSearch",lx_win_search,grepWorker,white,cwd,wcslen(cwd)+1);
 }

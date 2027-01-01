@@ -1,0 +1,257 @@
+namespace veyndir
+
+extern service FileActions {
+    fn module(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
+    @indirect fn expose(proc: u64, mode: i8) -> i8
+    @indirect fn placeholder(proc: u64, attr: u32, tag: u32) -> u32
+    fn local(owner: u64, id: i32, token: u64, flags: u32, @ptr mut path: [u16]) -> i32 = "SHGetFolderPathW"
+    fn system(@ptr mut path: [u16], capacity: u32) -> u32 = "GetSystemDirectoryW"
+    fn append(@ptr mut path: [u16], @ptr tail: [u16]) -> i32 = "PathAppendW"
+    fn launch(mut info: TerminalLaunch) -> i32 = "ShellExecuteExW"
+    fn bounds(hwnd: u64, mut area: WinRect) -> i32 = "GetWindowRect"
+    fn tags(menu: u64) = "lx_action_tags"
+    fn settings(menu: u64) = "lx_action_settings"
+    fn session() -> i32 = "lx_action_session"
+    fn shell() -> i32 = "lx_action_shell"
+}
+
+// Request true placeholder metadata only on enumeration threads.
+@export("lx_cloud_expose")
+pub fn cloud_expose() {
+    provide { std.Unsafe, FileActions, OfficeIO } {
+        let nt = FileActions.module([110u16,116,100,108,108,46,100,108,108,0])
+        if nt == 0 { return }
+        let proc = OfficeIO.symbol(nt,b"RtlSetThreadPlaceholderCompatibilityMode\0")
+        if proc != 0 { let _ = FileActions.expose(proc,2) }
+    }
+}
+
+@export("lx_cloud_proc")
+pub fn cloud_proc() -> u64 {
+    provide { std.Unsafe, OfficeIO } {
+        let dll = OfficeIO.load([99u16,108,100,97,112,105,46,100,108,108,0],0,0x800)
+        if dll == 0 { return 0 }
+        let proc = OfficeIO.symbol(dll,b"CfGetPlaceholderStateFromAttributeTag\0")
+        if proc == 0 { let _ = OfficeIO.unload(dll) }
+        proc
+    }
+}
+
+@export("lx_cloud_status")
+pub fn cloud_status(attr: u32, tag: u32, proc: u64) -> i32 {
+    provide { std.Unsafe, FileActions } {
+        let state = if proc == 0 { 0u32 } else { FileActions.placeholder(proc,attr,tag) }
+        cloud(attr,state)
+    }
+}
+
+@repr(C)
+struct TerminalLaunch {
+    size: u32 = 112
+    mask: u32 = 0x440
+    hwnd: u64
+    verb: u64
+    file: u64
+    arguments: u64
+    directory: u64
+    show: u64 = 1
+    instance: u64 = 0
+    id_list: u64 = 0
+    class_name: u64 = 0
+    class_key: u64 = 0
+    hot_key: u64 = 0
+    icon: u64 = 0
+    process: u64 = 0
+}
+
+// Only the executable path is assembled. The selected folder is never
+// interpolated into shell arguments. The caller owns the MAX_PATH buffer.
+@export("lx_terminal")
+pub fn terminal_launch(hwnd: u64, directory: u64, mut path: [u16], file: u64, verb: u64, wt: u64, ps: u64) {
+    if path.len() != 260 { return }
+    provide { std.Unsafe, FileActions, Ui } {
+        if FileActions.local(0,28,0,0,mut path) >= 0 &&
+           FileActions.append(mut path,[77u16,105,99,114,111,115,111,102,116,92,87,105,110,100,111,119,115,65,112,112,115,92,119,116,46,101,120,101,0]) != 0 {
+            let launch = TerminalLaunch { hwnd,verb,file,arguments: wt,directory }
+            if FileActions.launch(mut launch) != 0 { return }
+        }
+        let n = FileActions.system(mut path,260)
+        if n > 0 && n < 260 && FileActions.append(mut path,[87u16,105,110,100,111,119,115,80,111,119,101,114,83,104,101,108,108,92,118,49,46,48,92,112,111,119,101,114,115,104,101,108,108,46,101,120,101,0]) != 0 {
+            let fallback = TerminalLaunch { hwnd,verb,file,arguments: ps,directory }
+            if FileActions.launch(mut fallback) != 0 { return }
+        }
+        Ui.alertUser(546)
+    }
+}
+
+fn action_check(on: bool) -> u32 { if on { 8 } else { 0 } }
+fn action_enable(on: bool) -> u32 { if on { 0 } else { 1 } }
+fn action_item(menu: u64, command: u64, label: i32, mode: u32) needs { Integration, Windows } {
+    let _ = Integration.add(menu,mode,command,Windows.string(label))
+}
+fn action_views(menu: u64, flags: i32) needs { Integration, Windows } {
+    action_item(menu,24,555,action_check((flags&1) != 0))
+    action_item(menu,25,556,action_check((flags&2) != 0))
+}
+fn action_track(hwnd: u64, menu: u64, flags: u32, x: i32, y: i32) needs { Integration, MainUI } {
+    let id = Integration.track(menu,flags,x,y,0,hwnd,0)
+    let _ = Integration.freeMenu(menu)
+    if id > 0 { main_post(hwnd,id) }
+}
+
+@export("lx_folder_actions")
+pub fn folder_actions(hwnd: u64, flags: i32, gallery: i32, undo: i32) {
+    provide { std.Unsafe, FileActions, Integration, Windows, MainUI } {
+        let menu = Integration.menu()
+        if menu == 0 { return }
+        action_item(menu,53,547,0)
+        action_item(menu,20,548,0)
+        action_item(menu,30,549,0)
+        action_item(menu,35,550,0)
+        action_item(menu,37,551,0)
+        FileActions.tags(menu)
+        action_item(menu,52,552,action_enable(undo != 0))
+        let _ = Integration.add(menu,0x800,0,0)
+        action_item(menu,50,if gallery != 0 { 553 } else { 554 },0)
+        action_views(menu,flags)
+        action_item(menu,4,557,0)
+        let point = [0i32;2]
+        let _ = Integration.point(mut point)
+        action_track(hwnd,menu,0x102,point[0],point[1])
+    }
+}
+
+fn action_settings(menu: u64) needs { std.Unsafe, FileActions, Integration, Windows } {
+    let settings = Integration.menu()
+    if settings == 0 { return }
+    FileActions.settings(settings)
+    action_item(settings,85,566,action_check(FileActions.session() != 0))
+    action_item(settings,86,567,action_check(FileActions.shell() != 0))
+    let _ = Integration.add(settings,0x800,0,0)
+    let saved = Integration.saved()
+    let bits = if saved < 0 { 0 } else { saved }
+    action_item(settings,87,568,action_check((bits&1) != 0 || agent_enabled(1) != 0))
+    action_item(settings,88,569,action_check((bits&2) != 0 || agent_enabled(2) != 0))
+    action_item(settings,89,570,action_check((bits&4) != 0 || Integration.find(Integration.desk(),0) != 0))
+    if Integration.add(menu,16,settings,Windows.string(571)) == 0 { let _ = Integration.freeMenu(settings) }
+}
+
+@export("lx_extra_actions")
+pub fn extra_actions(hwnd: u64, button: u64, flags: i32, dual: i32, search: i32, file: i32, archive: i32) {
+    provide { std.Unsafe, FileActions, Integration, Windows, MainUI } {
+        let menu = Integration.menu()
+        if menu == 0 { return }
+        let local = file != 0 && search == 0
+        action_item(menu,80,558,action_check(dual != 0))
+        action_item(menu,81,559,0)
+        action_item(menu,82,560,0)
+        action_item(menu,84,561,0)
+        action_item(menu,210,630,action_enable(search == 0))
+        FileActions.tags(menu)
+        action_item(menu,83,562,action_enable(local))
+        let _ = Integration.add(menu,0x800,0,0)
+        action_item(menu,51,248,action_enable(file != 0))
+        action_item(menu,55,250,action_enable(local))
+        action_item(menu,56,251,action_enable(local && archive != 0))
+        action_item(menu,38,563,action_enable(file != 0))
+        action_item(menu,53,547,0)
+        action_item(menu,39,564,0)
+        let _ = Integration.add(menu,0x800,0,0)
+        action_views(menu,flags)
+        action_item(menu,26,565,0)
+        action_settings(menu)
+        action_item(menu,203,609,0)
+        action_item(menu,48,572,0)
+        let area = WinRect {}
+        let _ = FileActions.bounds(button,mut area)
+        action_track(hwnd,menu,0x108,area.right,area.bottom)
+    }
+}
+
+// Cached rows borrow offsets within a single UTF-16 record. Allocate only
+// after a non-empty registry hit. A broken or inaccessible value is sticky
+// for this view and must never be treated as an empty record during edits.
+@repr(C)
+struct TagSnapshot {
+    data: u64 = 0
+    order: u64 = 0
+    units: i32 = 0
+    count: i32 = 0
+    loaded: i32 = 0
+    padding: i32 = 0
+}
+
+extern service TagRecord {
+    fn retrieve(@ptr key: [u16], data: u64, length: u64) -> i32 = "lx_tag_retrieve"
+    fn index(data: u64, units: u64, start: u64, order: u64, count: u64) -> i32 = "lx_tag_sort_record"
+    fn save(snapshot: TagSnapshot, color: i32) -> i32 = "lx_tag_save_record"
+    fn count() -> i32 = "lx_tag_count"
+    fn color(i: i32) -> i32 = "lx_tag_at"
+}
+
+fn release_tags(mut cache: TagSnapshot) needs { RowMemory } {
+    if cache.order != 0 { RowMemory.release(cache.order) }
+    if cache.data != 0 { RowMemory.release(cache.data) }
+    cache = TagSnapshot {}
+}
+
+@export("lx_tag_reset")
+pub fn tag_reset(mut cache: TagSnapshot) {
+    provide { RowMemory } { release_tags(mut cache) }
+}
+
+@export("lx_tag_snapshot")
+pub fn tag_snapshot(mut cache: TagSnapshot, hive: u64, root: [u16], dir: [u16], write: i32, color: i32) -> i32 {
+    provide { RowMemory, TagRecord } {
+        if write != 0 { release_tags(mut cache) }
+        if cache.loaded < 0 { return 0 }
+        if cache.loaded > 0 { return 1 }
+        cache.loaded = -1
+        let key = [0u16;17]
+        let units = tag_size(hive,root,dir,mut key)
+        if units < 0 { return 0 }
+        if units > 0 {
+            let size = units.to_u64()
+            let data = RowMemory.allocate(size*2)
+            if data == 0 { return 0 }
+            let count = TagRecord.retrieve(key,data,size)
+            if count < 0 || count > 4096 { RowMemory.release(data); return 0 }
+            let order = 0u64
+            if count > 0 {
+                order = RowMemory.allocate(count.to_u64()*4)
+                if order == 0 || TagRecord.index(data,size,dir.len()+1,order,count.to_u64()) == 0 {
+                    RowMemory.release(data)
+                    if order != 0 { RowMemory.release(order) }
+                    return 0
+                }
+            }
+            cache.data = data
+            cache.order = order
+            cache.units = units
+            cache.count = count
+        }
+        cache.loaded = 1
+        if write == 0 { return 1 }
+        let ok = TagRecord.save(cache,color)
+        release_tags(mut cache)
+        ok
+    }
+}
+
+@export("lx_tag_controls")
+pub fn tag_controls(parent: u64, first: u32, search: i32, index: i32, visible: i32, list: u64,
+                    filtered: i32, dim: i32, mut cache: [u64]) {
+    provide { TagRecord, TagStorage } {
+        let valid = search == 0 && index >= 0 && index < visible
+        let current = if valid && TagStorage.rows(list,0x1032,0,0) == 1 { TagRecord.color(index) } else { 0 }
+        let count = if search == 0 { TagRecord.count() } else { 0 }
+        tag_menu(parent,first,search,if valid { 1 } else { 0 },current,filtered,count,dim,mut cache)
+    }
+}
+
+test "popup commands distinguish disabled and checkmarked options" {
+    assert action_check(true) == 8
+    assert action_check(false) == 0
+    assert action_enable(true) == 0
+    assert action_enable(false) == 1
+}

@@ -5,6 +5,8 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public class PortProbe {
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window,IntPtr dc,int flags);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window,[Out] int[] bounds);
     delegate bool Callback(IntPtr window,IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback,IntPtr data);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out int id);
@@ -170,12 +172,61 @@ try{
         Confirm-Count $main 14 8
     }
     'PASS relative paths, environment expansion, quotes and parent, mouse back and forward'
+    # Exercise the actual tab control, including restoring a closed tab.
+    $tabs=[PortProbe]::GetDlgItem($main,10)
+    foreach($command in 20,21,26,21){
+        Send-ProbeMessage $main 32769 $command
+        $expected=if($command -eq 21){1}else{2}
+        if([PortProbe]::SendMessageW($tabs,0x1304,0,0) -ne $expected){throw "Tab count after $command"}
+        if([PortProbe]::SendMessageW($tabs,0x130b,0,0) -ne ($expected-1)){throw "Active tab after $command"}
+    }
+    'PASS create, close, reopen and select native tabs'
+
+    # Decode a real JPEG through the preview worker. Check the center of the
+    # rendered client area so a working window with a broken decoder fails.
+    Add-Type -AssemblyName System.Drawing
+    $jpg=Join-Path $dir 'PortSample1\Preview.jpg'
+    $sample=[Drawing.Bitmap]::new(240,180)
+    try{
+        $g=[Drawing.Graphics]::FromImage($sample)
+        try{$g.Clear([Drawing.Color]::FromArgb(242,20,35))}finally{$g.Dispose()}
+        $sample.Save($jpg,[Drawing.Imaging.ImageFormat]::Jpeg)
+    }finally{$sample.Dispose()}
+    if(![PortProbe]::SetWindowTextW($address,(Split-Path $jpg))){throw 'Address edit failed'}
+    Send-ProbeMessage $address 256 13
+    Confirm-Count $main 14 1
+    Send-ProbeMessage $list 256 36
+    Send-ProbeMessage $list 256 32
+    $preview=Wait-ProbeWindow VeyndirQuickLook
+    $bounds=[int[]]::new(4)
+    if(![PortProbe]::GetClientRect($preview,$bounds)){throw 'Missing preview bounds'}
+    $frame=[Drawing.Bitmap]::new($bounds[2],$bounds[3])
+    $decoded=$false
+    try{
+        for($attempt=0;$attempt -lt 30;$attempt++){
+            $g=[Drawing.Graphics]::FromImage($frame)
+            try{
+                $dc=$g.GetHdc()
+                try{if(![PortProbe]::PrintWindow($preview,$dc,3)){throw 'Cannot render preview'}}
+                finally{$g.ReleaseHdc($dc)}
+            }finally{$g.Dispose()}
+            $color=$frame.GetPixel([int]($frame.Width/2),[int]($frame.Height/2))
+            if($color.R -gt 220 -and $color.G -lt 45 -and $color.B -lt 60){$decoded=$true;break}
+            Start-Sleep -Milliseconds 100
+        }
+    }finally{$frame.Dispose()}
+    if(!$decoded){throw "Wrong JPEG preview color $color"}
+    Send-ProbeMessage $preview 256 27
+    if([PortProbe]::Find($p.Id,"VeyndirQuickLook") -ne [IntPtr]::Zero){throw "JPEG preview Escape failed"}
+    'PASS JPEG preview pixel and Escape'
+
     Send-ProbeMessage $main 16 0
     if(!$p.WaitForExit(4000) -or $p.ExitCode){throw 'Unclean exit'}
 }finally{
     if($p -and !$p.HasExited){$p.Kill();$p.WaitForExit()}
     if($p){$p.Dispose()}
     foreach($name in 'a.txt','b.txt','c.log'){[IO.File]::Delete("$dir\$name")}
+    [IO.File]::Delete("$dir\PortSample1\Preview.jpg")
     [IO.Directory]::Delete("$dir\PortSample1")
     [IO.Directory]::Delete("$dir\PortSample2")
     [IO.Directory]::Delete("$dir\PortSample10")

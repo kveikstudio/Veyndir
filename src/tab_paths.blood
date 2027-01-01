@@ -1,0 +1,80 @@
+namespace veyndir
+
+@repr(C)
+struct TabItem {
+    mask: u32 = 1
+    state: u32 = 0
+    stateMask: u32 = 0
+    padding: u32 = 0
+    text: u64
+    capacity: i32 = 0
+    image: i32 = 0
+    detail: u64 = 0
+}
+
+extern service NavigationPaths {
+    fn tabs() -> u64 = "lx_tabs_handle"
+    fn part(@ptr path: [u16]) -> u64 = "PathFindFileNameW"
+    fn item(tabs: u64, message: u32, index: u64, info: TabItem) -> i64 = "SendMessageW"
+    fn path(code: i32) -> u64 = "lx_path_source"
+    fn special() -> i32 = "lx_special_start"
+    fn desktop(owner: u64, id: i32, token: u64, flags: i32, @ptr mut out: [u16]) -> i32 = "SHGetFolderPathW"
+    fn command() -> u64 = "GetCommandLineW"
+    fn split(text: u64, mut count: i32) -> u64 = "CommandLineToArgvW"
+    fn release(ptr: u64) -> u64 = "LocalFree"
+    fn environment(@ptr name: [u16], @ptr mut out: [u16], size: u32) -> u32 = "GetEnvironmentVariableW"
+    fn length(ptr: u64) -> u64 = "wcslen"
+    fn copy(@ptr mut out: [u16], ptr: u64, bytes: u64) -> u64 = "memcpy"
+    fn selected() -> u64 = "lx_path_selected"
+}
+
+fn tab_update(index: i32, path: [u16], mode: i32) needs { NavigationPaths, Events } {
+    let tabs = NavigationPaths.tabs()
+    let i = index.to_u64()
+    if mode == 2 {
+        let _ = Events.send(tabs,0x1308,i,0)
+        return
+    }
+    let item = TabItem { text: NavigationPaths.part(path) }
+    let _ = NavigationPaths.item(tabs,if mode == 1 { 0x133e } else { 0x133d },i,item)
+    let _ = Events.send(tabs,0x130c,i,0)
+}
+
+fn copy_source(ptr: u64, mut out: [u16]) -> i32 needs { NavigationPaths } {
+    if ptr == 0 { return 0 }
+    let n = NavigationPaths.length(ptr)
+    if n >= out.len() { return 0 }
+    let _ = NavigationPaths.copy(mut out,ptr,(n+1)*2)
+    1
+}
+
+fn seed_path(code: i32, mut out: [u16]) -> i32 needs { NavigationPaths, std.Unsafe } {
+    if out.len() != 32768 { return 0 }
+    if code == 0 {
+        let mode = NavigationPaths.special()
+        if mode == 1 && NavigationPaths.desktop(0,16,0,0,mut out) >= 0 { return 1 }
+        if mode != 0 { return copy_source(NavigationPaths.path(10),mut out) }
+        let count = 0i32
+        let args = NavigationPaths.split(NavigationPaths.command(),mut count)
+        if args != 0 {
+            let ok = 0i32
+            if count > 1 { ok = copy_source(std.ffi.Ptr.from_raw<u64>(args).read_at(1),mut out) }
+            let _ = NavigationPaths.release(args)
+            if count > 1 { return ok }
+        }
+        let n = NavigationPaths.environment([85u16,83,69,82,80,82,79,70,73,76,69,0],mut out,32768)
+        return if n > 0 && n < 32768 { 1 } else { 0 }
+    }
+    if code == 5 || code == 22 {
+        let row = NavigationPaths.selected()
+        if row == 0 || copy_source(NavigationPaths.path(3),mut out) == 0 { return 0 }
+        let used = path_length(out)
+        let n = NavigationPaths.length(row+28)
+        if used == 0 || n >= 260 || used+n+2 > out.len() { return 0 }
+        let at = used
+        if out[used-1] != 92 { out[used] = 92; at += 1 }
+        let _ = NavigationPaths.copy(mut out[at..],row+28,(n+1)*2)
+        return if (std.ffi.Ptr.from_raw<u32>(row+16).read() & 16) != 0 { 1 } else { 2 }
+    }
+    copy_source(NavigationPaths.path(code),mut out)
+}

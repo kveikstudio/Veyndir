@@ -1,0 +1,115 @@
+namespace veyndir
+
+extern service ListUI {
+    fn logical(a: u64, b: u64) -> i32 = "StrCmpLogicalW"
+    fn compare(a: u64, b: u64) -> i32 = "lstrcmpiW"
+    fn kind(row: u64) -> u64 = "lx_row_kind"
+    fn column(index: i32, descending: i32) -> u64 = "lx_list_column"
+    fn quiet(value: i32) = "lx_list_quiet"
+    fn page(mut first: i32) -> i32 = "lx_list_page"
+    fn extend(first: i32) -> i32 = "lx_list_extend"
+    fn sizes() = "lx_list_sizes"
+    fn finish(keep: i32) = "lx_list_finish"
+}
+
+fn order_rows(a: u64, b: u64, column: i32, desc: i32) -> i32 needs { std.Unsafe, ListUI } {
+    let x = std.ffi.Ptr.from_raw<ListingRow>(a).read()
+    let y = std.ffi.Ptr.from_raw<ListingRow>(b).read()
+    let diff = rank(column,desc,x.bytes,y.bytes,x.attr,y.attr,(x.bits & 7).to_i32(),(y.bits & 7).to_i32())
+    if diff != 0 { return diff }
+    let d = 0i32
+    if column == 2 { d = ListUI.compare(ListUI.kind(a),ListUI.kind(b)) }
+    if column == 4 { d = x.cloud-y.cloud }
+    if column == 3 && x.modified != y.modified { d = if x.modified < y.modified { -1 } else { 1 } }
+    if d == 0 { d = ListUI.logical(a+28,b+28) }
+    if desc != 0 { -d } else { d }
+}
+
+@export("lx_compare_rows")
+pub fn compare_rows(a: u64, b: u64, column: i32, desc: i32) -> i32 {
+    provide { std.Unsafe, ListUI } { order_rows(a,b,column,desc) }
+}
+
+fn sort_list(column: i32, desc: i32) needs { ListUI, Events, MainUI } {
+    let list = ListUI.column(column,desc)
+    let header = Events.send(list,0x101f,0,0).to_u64()
+    for i in 0..5 {
+        let item = [0i32;18]
+        item[0] = 4
+        let _ = Events.buffer(header,0x120b,i,mut item)
+        item[7] = item[7] & -1537
+        if i.to_i32() == column { item[7] = item[7] | (if desc != 0 { 512 } else { 1024 }) }
+        let _ = Events.buffer(header,0x120c,i,mut item)
+    }
+    MainUI.rebuild()
+}
+
+@export("lx_select_name")
+pub fn select_name(name: u64, edit: i32) {
+    provide { MainUI, ListUI, Events, std.Unsafe } {
+        let s = MainState {}
+        MainUI.state(mut s)
+        let rows = std.ffi.Ptr.from_raw<u64>(s.rows)
+        for i in 0..s.visible.to_u64() {
+            if ListUI.compare(rows.read_at(i)+28,name) != 0 { continue }
+            select_row(s.list,invalid_find,0,3)
+            select_row(s.list,i,3,3)
+            let _ = Events.send(s.list,0x1013,i,0)
+            if edit != 0 { let _ = Events.send(s.list,0x1076,i,0) }
+            break
+        }
+    }
+}
+
+// Mark the existing rows in place until the last page is sorted. Never
+// allocate a second selection array, even for a directory with millions of rows.
+@export("lx_list_more")
+pub fn list_more() {
+    provide { MainUI, ListUI, Events, std.Unsafe } {
+        let first = 0i32
+        let status = ListUI.page(mut first)
+        if status < 0 { return }
+        let s = MainState {}
+        MainUI.state(mut s)
+        if status != 0 {
+            let count = ListUI.extend(first)
+            let _ = Events.send(s.list,0x102f,count.to_u64(),3)
+            MainUI.summary()
+            return
+        }
+        let keep = Events.send(s.list,0x1032,0,0).to_i32()
+        let top = Events.send(s.list,0x1027,0,0).to_i32()
+        let rows = std.ffi.Ptr.from_raw<u64>(s.rows)
+        let anchor = if top > 0 && top < s.visible { rows.read_at(top.to_u64()) } else { 0u64 }
+        let after = invalid_find
+        while true {
+            let i = Events.send(s.list,0x100c,after,2).to_i32()
+            if i < 0 || i >= s.visible { break }
+            after = i.to_u64()
+            let flags = std.ffi.MutPtr.from_raw<u32>(rows.read_at(after)+24)
+            let state = Events.send(s.list,0x102c,after,3).to_u32()
+            flags.write((flags.read() & 0xffffffe7) | ((state & 3) << 3))
+        }
+        ListUI.sizes()
+        MainUI.rebuild()
+        if keep != 0 || anchor != 0 {
+            MainUI.state(mut s)
+            ListUI.quiet(1)
+            let sorted = std.ffi.Ptr.from_raw<u64>(s.rows)
+            for i in 0..s.visible.to_u64() {
+                let row = sorted.read_at(i)
+                let flags = std.ffi.MutPtr.from_raw<u32>(row+24)
+                let bits = flags.read()
+                let marked = ((bits >> 3) & 3).to_i32()
+                if row == anchor || (marked & 1) != 0 { let _ = Events.send(s.list,0x1013,i,0) }
+                if marked != 0 {
+                    select_row(s.list,i,marked,3)
+                    flags.write(bits & 0xffffffe7)
+                }
+            }
+            ListUI.quiet(0)
+            MainUI.summary()
+        }
+        ListUI.finish(keep)
+    }
+}

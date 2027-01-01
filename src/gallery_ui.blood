@@ -1,0 +1,281 @@
+namespace veyndir
+
+// Native storage has static lifetime. Only the producer and consumer share
+// pending, jobs and running, all protected by the same SRW lock.
+@repr(C)
+struct GalleryQueue {
+    lock: u64
+    wake: u64
+    worker: u64
+    jobs: u64
+    cache: u64
+    tokens: u64
+    generation: u64
+    running: i32
+    reserved: i32
+}
+
+@derive(Copy)
+@repr(C)
+struct TileJob {
+    recipient: u64
+    options: u32
+    kind: i32
+    compact: i32
+    slot: i32
+    token: u64
+    seconds: u64 = 0
+    width: i32 = 0
+    height: i32 = 0
+    pixels: u64 = 0
+}
+
+@derive(Copy)
+@repr(C)
+struct TileResult {
+    pixels: u64 = 0
+    seconds: u32 = 0
+    width: u16 = 0
+    height: u16 = 0
+}
+
+extern service TileQueue {
+    fn copy(dest: u64, @ptr from: [u16], bytes: u64) -> u64 = "memcpy"
+    fn length(path: u64) -> u64 = "wcslen"
+    fn reset() = "lx_tile_reset"
+    fn storeZoom(percent: i32) = "lx_tile_store"
+    fn savedZoom() -> i32 = "lx_tile_read"
+    fn icons() -> u64 = "lx_tile_icons"
+    fn selected() -> i32 = "lx_tile_selected"
+}
+
+@export("lx_tile_clear")
+pub fn tile_clear(q: GalleryQueue, mut recent: [u8], mut pending: [u8]) {
+    provide { std.Unsafe, JobSystem, ThumbShell } {
+        JobSystem.lock(q.lock)
+        let jobs = std.ffi.MutPtr.from_raw<u64>(q.jobs)
+        for i in 0..pending.len() {
+            if pending[i] == 0 { break }
+            let at = pending[i].to_u64()-1
+            pending[i] = 0
+            ThumbShell.free(std.ffi.Ptr.from_raw<u64>(q.jobs).read_at(at))
+            jobs.write_at(at,0)
+        }
+        JobSystem.unlock(q.lock)
+        let tokens = std.ffi.MutPtr.from_raw<u64>(q.tokens)
+        let cache = std.ffi.MutPtr.from_raw<TileResult>(q.cache)
+        for i in 0..recent.len() {
+            recent[i] = 0
+            tokens.write_at(i,0)
+            ThumbShell.free(std.ffi.Ptr.from_raw<TileResult>(q.cache).read_at(i).pixels)
+            cache.write_at(i,TileResult {})
+        }
+    }
+}
+
+@export("lx_tile_ready")
+pub fn tile_ready(q: GalleryQueue, job: u64, items: [i32], list: u64, visible: i32) {
+    if job == 0 { return }
+    provide { std.Unsafe, ThumbShell, Drawing } {
+        let j = std.ffi.Ptr.from_raw<TileJob>(job).read()
+        let at = j.slot.to_u64()
+        if at < items.len() && std.ffi.Ptr.from_raw<u64>(q.tokens).read_at(at) == j.token {
+            let result = TileResult { pixels: j.pixels, seconds: j.seconds.to_u32(), width: j.width.to_u16(), height: j.height.to_u16() }
+            std.ffi.MutPtr.from_raw<TileResult>(q.cache).write_at(at,result)
+            let i = items[at]
+            if j.pixels != 0 && i >= 0 && i < visible {
+                let _ = Drawing.send(list,0x1015,i.to_u64(),i.to_u64())
+            }
+        } else {
+            // Eviction or navigation raced the completed decode.
+            ThumbShell.free(j.pixels)
+        }
+        ThumbShell.free(job)
+    }
+}
+
+fn next_tile_token(previous: u64) -> u64 {
+    if previous == 0xffffffffffffffff { 1 } else { previous+1 }
+}
+
+@export("lx_tile_request")
+pub fn tile_request(mut q: GalleryQueue, mut recent: [u8], mut pending: [u8], mut items: [i32],
+                    item: i32, name: [u16], bytes: u64, attr: u32, options: u32, gallery: i32, window: u64, cwd: u64) -> u64 {
+    let kind = 0i32
+    let probe = tile_lookup(mut recent,items,item,name,bytes,attr,if gallery != 0 { options } else { 0 },mut kind)
+    if probe > 0 { return q.cache+(probe.to_u64()-1)*16 }
+    if probe == 0 { return 0 }
+    let slot = -probe-1
+    let at = slot.to_u64()
+    provide { std.Unsafe, TileQueue, JobSystem, ThumbShell, ThumbChild } {
+        let n = TileQueue.length(cwd)
+        let len = n+name.len()+2
+        if n == 0 || len >= 32768 { return 0 }
+        let job = ThumbShell.alloc(56+len*2)
+        if job == 0 { return 0 }
+        let path = job+56
+        let _ = ThumbChild.copy(path,cwd,n*2)
+        let end = n
+        if std.ffi.Ptr.from_raw<u16>(cwd).read_at(n-1) != 92 {
+            std.ffi.MutPtr.from_raw<u16>(path).write_at(end,92)
+            end += 1
+        }
+        let _ = TileQueue.copy(path+end*2,name,name.len()*2)
+        std.ffi.MutPtr.from_raw<u16>(path).write_at(end+name.len(),0)
+        JobSystem.lock(q.lock)
+        if q.running == 0 {
+            let thread = JobSystem.create(0,0,q.worker,0,0,0)
+            if thread == 0 {
+                JobSystem.unlock(q.lock)
+                ThumbShell.free(job)
+                return 0
+            }
+            q.running = 1
+            let _ = JobSystem.close(thread)
+        }
+        q.generation = next_tile_token(q.generation)
+        let j = TileJob { recipient: window, options, kind, compact: if gallery == 0 { 1 } else { 0 }, slot, token: q.generation }
+        std.ffi.MutPtr.from_raw<TileJob>(job).write(j)
+        std.ffi.MutPtr.from_raw<u64>(q.tokens).write_at(at,q.generation)
+        ThumbShell.free(std.ffi.Ptr.from_raw<TileResult>(q.cache).read_at(at).pixels)
+        std.ffi.MutPtr.from_raw<TileResult>(q.cache).write_at(at,TileResult {})
+        ThumbShell.free(std.ffi.Ptr.from_raw<u64>(q.jobs).read_at(at))
+        std.ffi.MutPtr.from_raw<u64>(q.jobs).write_at(at,job)
+        gallery_push(mut recent,mut pending,mut items,slot+1,item)
+        JobSystem.wake(q.wake)
+        JobSystem.unlock(q.lock)
+        q.cache+at*16
+    }
+}
+
+@export("lx_tile_in_view")
+pub fn tile_in_view(list: u64, item: i32) -> i32 {
+    provide { Drawing } { if gallery_in_view(list,item) { 1 } else { 0 } }
+}
+
+@export("lx_tile_mode")
+pub fn tile_mode(list: u64, dpi: i32, mut mode: i32, mut zoom: i32, mut images: u64, mut icons: u64, action: i32, value: i32) {
+    provide { TileQueue, GalleryControl, Drawing } {
+        if action == 1 {
+            let on = if value != 0 { 1i32 } else { 0i32 }
+            if mode == on { return }
+            let pos = TileQueue.selected()
+            mode = on
+            TileQueue.reset()
+            if on != 0 {
+                zoom = zoom_level(TileQueue.savedZoom(),1)
+                icons = TileQueue.icons()
+            }
+            images = gallery_geometry(list,dpi,zoom,images,pos,if on != 0 { 1 } else { -1 })
+            if on == 0 && icons != 0 {
+                let _ = GalleryControl.destroy(icons)
+                icons = 0
+            }
+            return
+        }
+        if action == 2 && value == 0 {
+            TileQueue.reset()
+            let _ = Drawing.invalidate(list,0,1)
+            return
+        }
+        let percent = if action == 2 { 100 } else { zoom_level(value,0) }
+        if zoom == percent {
+            if action == 2 && mode == 0 { TileQueue.storeZoom(percent) }
+            return
+        }
+        zoom = percent
+        TileQueue.storeZoom(percent)
+        if mode != 0 { images = gallery_geometry(list,dpi,zoom,images,TileQueue.selected(),0) }
+    }
+}
+
+extern service TileWic {
+    fn cached(@ptr path: [u16], mx: i32, my: i32, mut w: i32, mut h: i32) -> u64 = "lx_wic_cached"
+    fn blend(pixels: u64, size: u64) = "lx_wic_blend"
+    @indirect fn scale(fp: u64, obj: u64, src: u64, width: u32, height: u32, mode: u32) -> i32
+}
+
+// IWICImagingFactory::CreateBitmapScaler and CreateFormatConverter.
+// Use premultiplied BGRA, not the straight-alpha format used for PDFs.
+fn gallery_resample(factory: u64, frame: u64, dw: u32, dh: u32) -> u64 needs { std.Unsafe, PdfAbi, ThumbShell, TileWic } {
+    let scaler = 0u64
+    if PdfAbi.get(pdf_slot(factory,11),factory,mut scaler) < 0 { return 0 }
+    defer pdf_release(scaler)
+    if TileWic.scale(pdf_slot(scaler,8),scaler,frame,dw,dh,3) < 0 { return 0 }
+    let convert = 0u64
+    if PdfAbi.get(pdf_slot(factory,10),factory,mut convert) < 0 { return 0 }
+    defer pdf_release(convert)
+    let pbgra = [0x6fddc324u32,0x4bfe4e03,0x773d85b1,0x10c98d76]
+    if PdfAbi.convert(pdf_slot(convert,8),convert,scaler,pbgra,0,0,0.0,0) < 0 { return 0 }
+    let bytes = dw*dh*4
+    let pixels = ThumbShell.alloc(bytes.to_u64())
+    if pixels == 0 { return 0 }
+    if PdfAbi.copy(pdf_slot(convert,7),convert,0,dw*4,bytes,pixels) < 0 {
+        ThumbShell.free(pixels)
+        return 0
+    }
+    TileWic.blend(pixels,bytes.to_u64())
+    pixels
+}
+
+fn gallery_close_file(file: u64) needs { FileBytes } {
+    let _ = FileBytes.release(file)
+}
+
+fn thumbnail_file_allowed(attrs: u32, high: u32, low: u32) -> bool {
+    (attrs & 0x441410) == 0 && high == 0 && low <= 67108864
+}
+
+fn thumbnail_dimensions(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w <= 65535 && h <= 65535 && w.to_u64()*h.to_u64() <= 64000000
+}
+
+// WIC receives a non-recalling handle. Revalidate attributes and size on
+// that handle so a replaced file cannot bypass the directory scan's limits.
+@export("lx_wic_photo")
+pub fn wic_photo(factory: u64, path: [u16], mx: i32, my: i32, mut w: i32, mut h: i32, options: u32) -> u64 {
+    provide { std.Unsafe, PdfAbi, TileWic, FileIdentity, FileBytes, ThumbShell } {
+        if (options & 16) != 0 {
+            let cached = TileWic.cached(path,mx,my,mut w,mut h)
+            if cached != 0 { return cached }
+        }
+        if factory == 0 { return 0 }
+        let file = FileBytes.open(path,0x80000000,7,0,3,0x00300000,0)
+        if file == invalid_find { return 0 }
+        defer gallery_close_file(file)
+        let info = UndoStamp {}
+        if FileIdentity.stamp(file,mut info) == 0 || !thumbnail_file_allowed(info.attrs,info.size_high,info.size_low) { return 0 }
+        // Slot 5 is CreateDecoderFromFileHandle. Slot 4 takes an IStream.
+        let decoder = 0u64
+        if PdfAbi.decoder(pdf_slot(factory,5),factory,file,0,0,mut decoder) < 0 { return 0 }
+        defer pdf_release(decoder)
+        let frame = 0u64
+        if PdfAbi.item(pdf_slot(decoder,13),decoder,0,mut frame) < 0 { return 0 }
+        defer pdf_release(frame)
+        let sw = 0u32
+        let sh = 0u32
+        if PdfAbi.size(pdf_slot(frame,3),frame,mut sw,mut sh) < 0 || !thumbnail_dimensions(sw,sh) { return 0 }
+        let plan = RasterPlan {}
+        if raster_plan(sw.to_i32(),sh.to_i32(),mx,my,1,1,mut plan) == 0 { return 0 }
+        let pixels = gallery_resample(factory,frame,plan.width.to_u32(),plan.height.to_u32())
+        if pixels != 0 { w = plan.width; h = plan.height }
+        pixels
+    }
+}
+
+test "gallery worker bounds and stale token protection" {
+    assert next_tile_token(0xffffffffffffffff) == 1
+    assert next_tile_token(9) == 10
+    assert thumbnail_file_allowed(32,0,67108864)
+    assert !thumbnail_file_allowed(0,0,67108865)
+    assert !thumbnail_file_allowed(0,1,0)
+    assert !thumbnail_file_allowed(16,0,1)
+    assert !thumbnail_file_allowed(1024,0,1)
+    assert !thumbnail_file_allowed(4096,0,1)
+    assert !thumbnail_file_allowed(0x40000,0,1)
+    assert !thumbnail_file_allowed(0x400000,0,1)
+    assert thumbnail_dimensions(8000,8000)
+    assert !thumbnail_dimensions(8001,8000)
+    assert !thumbnail_dimensions(65536,1)
+    assert !thumbnail_dimensions(0,1)
+}

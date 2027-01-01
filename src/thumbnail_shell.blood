@@ -64,3 +64,44 @@ pub fn thumbnail_bitmap(bitmap: u64, alpha: i32, mx: i32, my: i32, mut w: i32, m
         result
     }
 }
+
+// IThumbnailCache is apartment-local. The native worker owns only the
+// thread-local pointer. Keep cache-only lookups from invoking a codec.
+extern service ThumbCache {
+    fn item(path: u64, bind: u64, @ptr iid: [u32], mut out: u64) -> i32 = "SHCreateItemFromParsingName"
+    @indirect fn lookup(fp: u64, obj: u64, item: u64, edge: u32, flags: u32, mut shared: u64, result: u64, id: u64) -> i32
+}
+
+@export("lx_thumb_store_close")
+pub fn thumb_store_close(mut store: u64) {
+    provide { std.Unsafe, PdfAbi } {
+        pdf_release(store)
+        store = 0
+    }
+}
+
+@export("lx_thumb_store")
+pub fn thumb_store(mut store: u64, path: u64, mx: i32, my: i32, mut w: i32, mut h: i32) -> u64 {
+    if mx < 1 || my < 1 || mx > 1024 || my > 1024 { return 0 }
+    provide { std.Unsafe, PdfAbi, ThumbCache } {
+        if store == 0 {
+            let cls = [0x50ef4544u32,0x4a8eac9f,0x268a1bb2,0x3fb10d18]
+            let iid = [0xf676c15du32,0x4ce2596a,0x99333482,0xb15d446f]
+            if PdfAbi.create(cls,0,1,iid,mut store) < 0 { return 0 }
+        }
+        let item = 0u64
+        let iid_item = [0x43826d1eu32,0x42eee718,0xe2a155bc,0xfe7bc361]
+        if ThumbCache.item(path,0,iid_item,mut item) < 0 { return 0 }
+        let shared = 0u64
+        let edge = if mx > my { mx } else { my }
+        let hr = ThumbCache.lookup(pdf_slot(store,3),store,item,edge.to_u32(),0x41,mut shared,0,0)
+        pdf_release(item)
+        if hr < 0 || shared == 0 { return 0 }
+        defer pdf_release(shared)
+        let bitmap = 0u64
+        if PdfAbi.get(pdf_slot(shared,3),shared,mut bitmap) < 0 { return 0 }
+        let format = 0u32
+        let _ = PdfAbi.number(pdf_slot(shared,5),shared,mut format)
+        thumbnail_bitmap(bitmap,if format == 2 { 1 } else { 0 },mx,my,mut w,mut h)
+    }
+}

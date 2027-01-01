@@ -1,27 +1,61 @@
 namespace veyndir
 
-// The caller initializes the Windows Search worker's COM apartment. All COM
-// lifetimes remain on that worker; C supplies only typed vtable calls.
+// OLE DB on Windows x64, with offsets checked against oledb.h in index.h.
+// Bind one DBTYPE_WSTR column after the 32-bit DBSTATUS in each result.
+@repr(C)
+struct FolderBinding {
+    ordinal: u64 = 1
+    value_at: u64 = 4
+    length_at: u64 = 0
+    status_at: u64 = 0
+    info: u64 = 0
+    object: u64 = 0
+    extension: u64 = 0
+    parts: u32 = 5
+    owner: u32 = 0
+    parameter: u32 = 0
+    reserved: u32 = 0
+    bytes: u64 = 65536
+    flags: u32 = 0
+    kind: u16 = 130
+    precision: u8 = 0
+    scale: u8 = 0
+}
+
+// The caller initializes COM. Keep each interface and rowset on that worker.
 extern service FolderIndex {
     fn create(@ptr cls: [u32], outer: u64, mode: u32, @ptr iid: [u32], mut factory: u64) -> i32 = "CoCreateInstance"
-    fn source(factory: u64, @ptr config: [u16], mut value: u64) -> i32 = "lx_index_source"
-    fn initialize(source: u64) -> i32 = "lx_index_init"
-    fn uninitialize(source: u64) = "lx_index_uninit"
-    fn release(object: u64) = "lx_index_release"
-    fn session(source: u64, mut creator: u64) -> i32 = "lx_index_session"
-    fn builder(creator: u64, mut value: u64) -> i32 = "lx_index_builder"
-    fn statement(builder: u64, mut value: u64) -> i32 = "lx_index_statement"
-    fn text(stmt: u64, @ptr sql: [u16]) -> i32 = "lx_index_text"
-    fn execute(stmt: u64, mut rows: u64) -> i32 = "lx_index_execute"
-    fn accessor(rows: u64, mut value: u64) -> i32 = "lx_index_accessor"
-    fn bind(acc: u64, chars: u64, mut handle: u64) -> i32 = "lx_index_bind"
-    fn unbind(acc: u64, handle: u64) = "lx_index_unbind"
-    fn next(rows: u64, limit: i64, mut count: u64, mut batch: u64) -> i32 = "lx_index_next"
-    fn read(rows: u64, batch: u64, i: u64, handle: u64, @ptr mut row: [u16]) -> i32 = "lx_index_read"
-    fn releaseRows(rows: u64, count: u64, batch: u64) = "lx_index_release_rows"
     fn freeBatch(batch: u64) = "CoTaskMemFree"
     fn decode(@ptr url: [u16], @ptr mut path: [u16], mut length: u32, flags: u32) -> i32 = "PathCreateFromUrlW"
-    fn accept(target: u64, @ptr path: [u16]) -> i32 = "lx_index_accept"
+    @indirect fn source(fp: u64, factory: u64, outer: u64, mode: u32, @ptr config: [u16], @ptr iid: [u32], mut value: u64) -> i32
+    @indirect fn call(fp: u64, obj: u64) -> i32
+    @indirect fn query(fp: u64, obj: u64, @ptr iid: [u32], mut value: u64) -> i32
+    @indirect fn make(fp: u64, obj: u64, outer: u64, @ptr iid: [u32], mut value: u64) -> i32
+    @indirect fn text(fp: u64, stmt: u64, @ptr dialect: [u32], @ptr sql: [u16]) -> i32
+    @indirect fn execute(fp: u64, stmt: u64, outer: u64, @ptr iid: [u32], params: u64, affected: u64, mut rows: u64) -> i32
+    @indirect fn bind(fp: u64, acc: u64, flags: u32, columns: u64, mut binding: FolderBinding, bytes: u64, mut handle: u64, mut status: u32) -> i32
+    @indirect fn unbind(fp: u64, acc: u64, handle: u64, refs: u64) -> i32
+    @indirect fn next(fp: u64, rows: u64, chapter: u64, offset: i64, limit: i64, mut count: u64, mut batch: u64) -> i32
+    @indirect fn read(fp: u64, rows: u64, item: u64, handle: u64, @ptr mut row: [u16]) -> i32
+    @indirect fn releaseRows(fp: u64, rows: u64, count: u64, batch: u64, options: u64, refs: u64, status: u64) -> i32
+    @indirect fn accept(fp: u64, context: u64, @ptr path: [u16]) -> i32
+}
+
+fn folder_slot(obj: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let vtable = std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(vtable).read_at(index)
+}
+
+fn folder_cleanup(obj: u64, slot: u64) needs { std.Unsafe, FolderIndex } {
+    let _ = FolderIndex.call(folder_slot(obj,slot),obj)
+}
+
+fn folder_unbind(acc: u64, handle: u64) needs { std.Unsafe, FolderIndex } {
+    let _ = FolderIndex.unbind(folder_slot(acc,6),acc,handle,0)
+}
+
+fn folder_release_batch(rows: u64, count: u64, batch: u64) needs { std.Unsafe, FolderIndex } {
+    let _ = FolderIndex.releaseRows(folder_slot(rows,6),rows,count,batch,0,0,0)
 }
 
 // Localized display names can differ from on-disk paths. Request the URL,
@@ -40,77 +74,86 @@ fn folder_url(url: [u16]) -> bool {
         (url[2] | 32) == 108 && (url[3] | 32) == 101 && url[4] == 58
 }
 
-fn folder_rows(rows: u64, handle: u64, target: u64) -> i32 needs { FolderIndex } {
+fn folder_rows(rows: u64, handle: u64, target: u64, callback: u64) -> i32 needs { FolderIndex, std.Unsafe } {
     let row = Vec.filled<u16>(32770,0)
     let path = Vec.filled<u16>(32768,0)
     let total = 0i32
     while true {
         let count = 0u64
         let batch = 0u64
-        let hr = FolderIndex.next(rows,32,mut count,mut batch)
+        let hr = FolderIndex.next(folder_slot(rows,5),rows,0,0,32,mut count,mut batch)
         defer FolderIndex.freeBatch(batch)
         if hr < 0 { return -1 }
         if count == 0 { break }
-        defer FolderIndex.releaseRows(rows,count,batch)
+        defer folder_release_batch(rows,count,batch)
         for i in 0..count {
-            if FolderIndex.read(rows,batch,i,handle,mut row) < 0 { continue }
+            if FolderIndex.read(folder_slot(rows,4),rows,std.ffi.Ptr.from_raw<u64>(batch).read_at(i),handle,mut row) < 0 { continue }
             // DBSTATUS_S_OK only. Skip missing or truncated values.
             if row[0] != 0 || row[1] != 0 || !folder_url(row[2..]) { continue }
             let length = path.len().to_u32()
             if FolderIndex.decode(row[2..],mut path,mut length,0) < 0 { continue }
             if length < 3 || path[1] != 58 || path[2] != 92 { continue }
             total += 1
-            if FolderIndex.accept(target,path) == 0 { return total }
+            if FolderIndex.accept(callback,target,path) == 0 { return total }
         }
     }
     total
 }
 
-fn folder_query(sql: [u16], target: u64) -> i32 needs { FolderIndex } {
+fn folder_query(sql: [u16], target: u64, callback: u64) -> i32 needs { FolderIndex, std.Unsafe } {
     // CLSID_MSDAINITIALIZE and IID_IDataInitialize (little-endian DWORDs).
     let cls = [0x2206cdb0u32,0x11d119c1,0xc000e089,0x29a8d74f]
     let iid = [0x2206ccb1u32,0x11d119c1,0xc000e089,0x29a8d74f]
     let factory = 0u64
     if FolderIndex.create(cls,0,1,iid,mut factory) < 0 { return -1 }
-    defer FolderIndex.release(factory)
+    defer folder_cleanup(factory,2)
     let config = std.utf16.utf8_to_utf16("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';")
     config.push(0)
     let source = 0u64
-    if FolderIndex.source(factory,config,mut source) < 0 { return -1 }
-    defer FolderIndex.release(source)
-    if FolderIndex.initialize(source) < 0 { return -1 }
-    defer FolderIndex.uninitialize(source)
+    let db = [0x0c733a8bu32,0x11ce2a1c,0xaa00e5ad,0x3d774400]
+    if FolderIndex.source(folder_slot(factory,3),factory,0,1,config,db,mut source) < 0 { return -1 }
+    defer folder_cleanup(source,2)
+    if FolderIndex.call(folder_slot(source,3),source) < 0 { return -1 }
+    defer folder_cleanup(source,4)
     let creator = 0u64
-    if FolderIndex.session(source,mut creator) < 0 { return -1 }
-    defer FolderIndex.release(creator)
+    let session = [0x0c733a5du32,0x11ce2a1c,0xaa00e5ad,0x3d774400]
+    if FolderIndex.query(folder_slot(source,0),source,session,mut creator) < 0 { return -1 }
+    defer folder_cleanup(creator,2)
     let builder = 0u64
-    if FolderIndex.builder(creator,mut builder) < 0 { return -1 }
-    defer FolderIndex.release(builder)
+    let command = [0x0c733a1du32,0x11ce2a1c,0xaa00e5ad,0x3d774400]
+    if FolderIndex.make(folder_slot(creator,3),creator,0,command,mut builder) < 0 { return -1 }
+    defer folder_cleanup(builder,2)
     let stmt = 0u64
-    if FolderIndex.statement(builder,mut stmt) < 0 { return -1 }
-    defer FolderIndex.release(stmt)
-    if FolderIndex.text(stmt,sql) < 0 { return -1 }
+    let text = [0x0c733a27u32,0x11ce2a1c,0xaa00e5ad,0x3d774400]
+    if FolderIndex.make(folder_slot(builder,3),builder,0,text,mut stmt) < 0 { return -1 }
+    defer folder_cleanup(stmt,2)
+    let dialect = [0xc8b521fbu32,0x11ce5cf3,0xaa00e5ad,0x3d774400]
+    if FolderIndex.text(folder_slot(stmt,7),stmt,dialect,sql) < 0 { return -1 }
     let rows = 0u64
-    if FolderIndex.execute(stmt,mut rows) < 0 { return -1 }
-    defer FolderIndex.release(rows)
+    let rowset = [0x0c733a7cu32,0x11ce2a1c,0xaa00e5ad,0x3d774400]
+    if FolderIndex.execute(folder_slot(stmt,4),stmt,0,rowset,0,0,mut rows) < 0 || rows == 0 { return -1 }
+    defer folder_cleanup(rows,2)
     let acc = 0u64
-    if FolderIndex.accessor(rows,mut acc) < 0 { return -1 }
-    defer FolderIndex.release(acc)
+    let accessor = [0x0c733a8cu32,0x11ce2a1c,0xaa00e5ad,0x3d774400]
+    if FolderIndex.query(folder_slot(rows,0),rows,accessor,mut acc) < 0 { return -1 }
+    defer folder_cleanup(acc,2)
     let handle = 0u64
-    let hr = FolderIndex.bind(acc,32770,mut handle)
+    let binding = FolderBinding {}
+    let status = 0u32
+    let hr = FolderIndex.bind(folder_slot(acc,4),acc,2,1,mut binding,65540,mut handle,mut status)
     if handle == 0 { return -1 }
-    defer FolderIndex.unbind(acc,handle)
-    if hr < 0 { return -1 }
-    folder_rows(rows,handle,target)
+    defer folder_unbind(acc,handle)
+    if hr < 0 || status != 0 { return -1 }
+    folder_rows(rows,handle,target,callback)
 }
 
 @export("lx_folder_index")
-pub fn folder_index(query: [u16], target: u64) -> i32 {
-    if query.is_empty() || target == 0 { return 0 }
+pub fn folder_index(query: [u16], target: u64, callback: u64) -> i32 {
+    if query.is_empty() || target == 0 || callback == 0 { return 0 }
     let operand = [0u16;512]
     if quick_filter(query,mut operand) == 0 { return 0 }
     let sql = folder_sql(operand)
-    provide { FolderIndex } { folder_query(sql,target) }
+    provide { FolderIndex, std.Unsafe } { folder_query(sql,target,callback) }
 }
 
 test "Folder index uses local file URLs and a terminated query" {

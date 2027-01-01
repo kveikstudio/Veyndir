@@ -46,138 +46,38 @@ extern int lx_preview_submit(PreviewQueue *,HWND,LPTHREAD_START_ROUTINE,PreviewD
 extern LRESULT CALLBACK lx_win_preview(HWND,UINT,WPARAM,LPARAM);
 extern HWND lx_preview_create(HWND,const WCHAR *,WNDPROC,PreviewScene *);
 extern int lx_preview_input(HWND,HWND,UINT,WPARAM,LPARAM,int);
-void lx_preview_free(PreviewData *d)
-{
-    if (!d)
-        return;
-    free(d->pixels);
-    free(d->text);
-    free(d);
-}
-static void previewDecode(PreviewData *d)
-{
-    // Private GUIDs keep WindowsCodecs out of the import table at startup.
-    static const GUID factoryClass = {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
-    static const GUID factoryIid = {0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}};
-    static const GUID pbgra = {0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
-    IWICImagingFactory *f = NULL;
-    IWICBitmapDecoder *decoder = NULL;
-    IWICBitmapFrameDecode *frame = NULL;
-    IWICBitmapScaler *scaler = NULL;
-    IWICFormatConverter *convert = NULL;
-    IWICBitmapFlipRotator *rotator = NULL;
-    IWICMetadataQueryReader *meta = NULL;
-    if (FAILED(CoCreateInstance(&factoryClass, NULL, CLSCTX_INPROC_SERVER, &factoryIid, (void **)&f)) ||
-        FAILED(IWICImagingFactory_CreateDecoderFromFilename(f, d->path, NULL, GENERIC_READ,
-                                                            WICDecodeMetadataCacheOnDemand, &decoder)) ||
-        FAILED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame)))
-        goto done;
-    IWICBitmapSource *src = (IWICBitmapSource *)frame;
-    UINT w = 0, h = 0;
-    if (FAILED(IWICBitmapSource_GetSize(src, &w, &h)) || !w || !h || (U)w * h > 120000000 || w > 65536 || h > 65536)
-        goto done;
-    int orientation = 1;
-    if (SUCCEEDED(IWICBitmapFrameDecode_GetMetadataQueryReader(frame, &meta)))
-    {
-        PROPVARIANT v = {0};
-        if (SUCCEEDED(IWICMetadataQueryReader_GetMetadataByName(meta, L"/app1/ifd/{ushort=274}", &v)) && v.vt == VT_UI2)
-            orientation = v.uiVal;
-        PropVariantClear(&v);
-    }
-    RasterPlan plan;
-    if (!lx_raster_plan(w, h, d->width, d->height, orientation, 0, &plan))
-        goto done;
-    int swap = plan.swap;
-    d->sourceWidth = swap ? h : w;
-    d->sourceHeight = swap ? w : h;
-    if (w != (UINT)plan.width || h != (UINT)plan.height)
-    {
-        w = plan.width;
-        h = plan.height;
-        if (FAILED(IWICImagingFactory_CreateBitmapScaler(f, &scaler)) ||
-            FAILED(IWICBitmapScaler_Initialize(scaler, src, w, h, WICBitmapInterpolationModeFant)))
-            goto done;
-        src = (IWICBitmapSource *)scaler;
-    }
-    if (FAILED(IWICImagingFactory_CreateFormatConverter(f, &convert)) ||
-        FAILED(IWICFormatConverter_Initialize(convert, src, &pbgra, WICBitmapDitherTypeNone, NULL, 0,
-                                              WICBitmapPaletteTypeCustom)))
-        goto done;
-    src = (IWICBitmapSource *)convert;
-    if (plan.transform)
-    {
-        if (FAILED(IWICImagingFactory_CreateBitmapFlipRotator(f, &rotator)) ||
-            FAILED(IWICBitmapFlipRotator_Initialize(rotator, src, (WICBitmapTransformOptions)plan.transform)))
-            goto done;
-        src = (IWICBitmapSource *)rotator;
-    }
-    d->width = swap ? h : w;
-    d->height = swap ? w : h;
-    d->pixels = malloc((size_t)w * h * 4);
-    if (!d->pixels)
-        goto done;
-    if (FAILED(IWICBitmapSource_CopyPixels(src, NULL, d->width * 4, w * h * 4, d->pixels)))
-    {
-        free(d->pixels);
-        d->pixels = NULL;
-        goto done;
-    }
-    lx_preview_blend(d->pixels,(size_t)w*h*4);
-done:
-    if (meta)
-        IWICMetadataQueryReader_Release(meta);
-    if (rotator)
-        IWICBitmapFlipRotator_Release(rotator);
-    if (convert)
-        IWICFormatConverter_Release(convert);
-    if (scaler)
-        IWICBitmapScaler_Release(scaler);
-    if (frame)
-        IWICBitmapFrameDecode_Release(frame);
-    if (decoder)
-        IWICBitmapDecoder_Release(decoder);
-    if (f)
-        IWICImagingFactory_Release(f);
-}
+_Static_assert(offsetof(PreviewData,title)==65536 && offsetof(PreviewData,note)==66392 &&
+    offsetof(PreviewData,text)==66776 && offsetof(PreviewData,video)==66800 &&
+    sizeof(PreviewData)==66832,"Blood PeekResult");
+
+extern void lx_preview_free(PreviewData *);
 extern int lx_preview_read(PreviewData *,const WCHAR *,size_t,const WCHAR *,size_t,DWORD);
 extern size_t lx_preview_decode_text(const BYTE *,size_t,int,WCHAR *,size_t,size_t *);
 extern void lx_text_expand(WCHAR *,size_t,U);
-extern int lx_preview_key(int,int,int,int,int,int);
-int lx_preview_store(PreviewData *d,const BYTE *data,size_t bytes,int bom,size_t capacity)
+extern void lx_peek_select(HWND,HWND,int,UINT,int,int);
+
+int lx_peek_read(PreviewData *d)
 {
-    size_t original=0;
-    WCHAR *text=malloc(capacity*sizeof *text);
-    if(!text)return 0;
-    size_t needed=lx_preview_decode_text(data,bytes,bom,text,capacity,&original);
-    if(!needed){free(text);return 0;}
-    if(needed>capacity){
-        WCHAR *lines=realloc(text,needed*sizeof *text);
-        if(!lines){free(text);return 0;}
-        text=lines;
-    }
-    if(needed>original+1)lx_text_expand(text,needed,original);
-    d->text=text;
-    return 1;
+    return lx_preview_read(d,d->path,wcslen(d->path)+1,d->title,wcslen(d->title),d->attr);
 }
-int lx_preview_media(PreviewData *d,int kind)
+size_t lx_peek_text(const BYTE *data,size_t bytes,int bom,WCHAR *out,size_t cap,size_t *original)
 {
-    switch(kind){
-    case 1:
-        if(SUCCEEDED(pdfRender(d->path,d->page,&d->width,&d->height,&d->pixels,&d->pages)))
-            fmt(d->note,UI(23),d->page+1,d->pages);
-        break;
-    case 2:previewDecode(d);break;
-    case 4:d->text=officePreview(d->path);break;
-    case 5:d->text=archiveListing(d->path);break;
-    }
-    return d->pixels || d->text;
+    return lx_preview_decode_text(data,bytes,bom,out,cap,original);
 }
-void lx_preview_process(PreviewData *d)
+void lx_peek_expand(WCHAR *text,size_t n,U original){lx_text_expand(text,n,original);}
+void lx_peek_pdf(PreviewData *d)
 {
-    int note=lx_preview_read(d,d->path,wcslen(d->path)+1,d->title,wcslen(d->title),d->attr);
-    if(note<0)d->video=1;
-    else if(note)cp(d->note,UI(note));
+    if(SUCCEEDED(pdfRender(d->path,d->page,&d->width,&d->height,&d->pixels,&d->pages)))
+        fmt(d->note,UI(23),d->page+1,d->pages);
 }
+WCHAR *lx_peek_office(const WCHAR *path){return officePreview(path);}
+WCHAR *lx_peek_archive(const WCHAR *path){return archiveListing(path);}
+
+int lx_peek_plan(int w,int h,int mx,int my,int orientation,RasterPlan *p)
+{
+    return lx_raster_plan(w,h,mx,my,orientation,0,p);
+}
+void lx_peek_blend(BYTE *dst,size_t bytes){lx_preview_blend(dst,bytes);}
 static void previewClear(void)
 {
     videoClose();
@@ -197,22 +97,14 @@ static void previewSelectPage(int i, UINT page)
     if (i < 0 || i >= visible || !previewWindow)
         return;
     previewClear();
-    PreviewData *d = calloc(1, sizeof *d);
-    if (!d || FAILED(join(d->path, cwd, view[i]->name)))
-    {
-        free(d);
-        previewClose();
-        return;
-    }
-    previewIndex = i;
-    ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
-    ListView_SetItemState(list, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-    ListView_EnsureVisible(list, i, FALSE);
-    Row *r = view[i];
-    cp(d->title, PathFindFileNameW(r->name));
-    d->page = page;
-    d->index = i;
-    d->count = visible;
+    previewIndex=i;
+    lx_peek_select(previewWindow,list,i,page,visible,dpi);
+}
+int lx_peek_row(PreviewData *d,int i)
+{
+    if(FAILED(join(d->path,cwd,view[i]->name)))return 0;
+    Row *r=view[i];
+    cp(d->title,PathFindFileNameW(r->name));
     d->attr = r->attr;
     if (r->state == 1 || r->state == 3)
         cp(d->size, UI(19));
@@ -222,13 +114,11 @@ static void previewSelectPage(int i, UINT page)
     SYSTEMTIME t;
     if (FileTimeToLocalFileTime(&r->time, &local) && FileTimeToSystemTime(&local, &t))
         fmt(d->date, L"%02d.%02d.%04d   %02d:%02d", t.wDay, t.wMonth, t.wYear, t.wHour, t.wMinute);
-    RECT client;
-    GetClientRect(previewWindow, &client);
-    d->width = max(1, min(2400, client.right - px(36)));
-    d->height = max(1, min(1800, client.bottom - px(126)));
-    SetWindowTextW(previewWindow, d->title);
-    if(!lx_preview_submit(&previewQueue,previewWindow,lx_preview_worker,d))
-        cp(d->note,UI(31));
+    return 1;
+}
+int lx_peek_submit(PreviewData *d)
+{
+    return lx_preview_submit(&previewQueue,previewWindow,lx_preview_worker,d);
 }
 static void previewSelect(int i) { previewSelectPage(i,0); }
 void lx_preview_scene(PreviewScene *s)

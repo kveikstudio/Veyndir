@@ -14,12 +14,7 @@ extern void lx_shelf_refresh(void);
 static BY_HANDLE_FILE_INFORMATION shelfDestination;
 static int shelfHasDestination;
 
-static void shelfChanged(void)
-{
-    for (size_t i = 0; i < ARRAYSIZE(buttons); i++)
-        if (buttons[i])
-            InvalidateRect(buttons[i], NULL, TRUE);
-}
+extern void lx_shelf_changed(HWND *,size_t);
 extern void lx_shelf_add(int,int,int);
 extern int lx_shelf_action(int,int);
 extern int lx_shelf_relation(const WCHAR *,const WCHAR *,size_t,const WCHAR *,size_t,int);
@@ -46,86 +41,52 @@ int lx_shelf_candidate(int row,WCHAR *path)
 {
     return row>=0 && row<visible && SUCCEEDED(join(path,cwd,view[row]->name));
 }
-void lx_shelf_status(int added, int duplicate, int skipped)
+void lx_shelf_changed_ui(void){lx_shelf_changed(buttons,ARRAYSIZE(buttons));}
+HWND lx_shelf_summary(WCHAR *message,HWND *label,int added,int duplicate,int skipped)
 {
-    WCHAR message[300];
-    if (added + skipped + duplicate)
-        fmt(message, UI(180), added, shelfCount,
-            duplicate ? UI(181) : L"",
-            skipped ? UI(182) : L"");
-    else
-        cp(message, UI(183));
-    KillTimer(win, 2);
-    SetWindowTextW(status, message);
-    shelfChanged();
+    if(added + skipped + duplicate)
+        StringCchPrintfW(message,300,UI(180),added,shelfCount,duplicate?UI(181):L"",skipped?UI(182):L"");
+    else StringCchCopyW(message,300,UI(183));
+    *label=status;
+    return win;
 }
-
+extern int lx_shelf_check(const WCHAR *,const WCHAR *,size_t,const WCHAR *,size_t,const BY_HANDLE_FILE_INFORMATION *);
 int lx_shelf_probe(int i)
 {
-    ShelfItem *item = &shelfItems[i];
-    UndoStep check = {.kind = UN_MOVE, .current = item->path, .stamp = item->stamp};
-    if (!undoUnchanged(&check))
-        return 0;
-    return lx_shelf_relation(item->path,item->path,wcslen(item->path),cwd,wcslen(cwd),
-                             !!(item->stamp.dwFileAttributes & DIR));
+    ShelfItem *item=&shelfItems[i];
+    return lx_shelf_check(item->path,item->path,wcslen(item->path)+1,cwd,wcslen(cwd),&item->stamp);
 }
 int lx_shelf_nested(int parent,int row)
 {
     const WCHAR *a=shelfItems[parent].path,*b=shelfItems[row].path;
     return lx_shelf_relation(a,a,wcslen(a),b,wcslen(b),1) & 8;
 }
+extern int lx_shelf_target(const WCHAR *,size_t,const BY_HANDLE_FILE_INFORMATION *,int);
 int lx_shelf_destination(void)
 {
-    UndoStep check = {.kind = UN_MOVE, .current = cwd, .stamp = shelfDestination};
-    return shelfHasDestination && (shelfDestination.dwFileAttributes & DIR) && undoUnchanged(&check);
+    return lx_shelf_target(cwd,wcslen(cwd)+1,&shelfDestination,shelfHasDestination);
 }
-int lx_shelf_confirm(void)
-{
-    WCHAR prompt[N + 256];
-    fmt(prompt, UI(189), shelfCount, cwd);
-    return MessageBoxW(shelfWindow, prompt, UI(190), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
-}
+void lx_shelf_prompt(WCHAR *prompt){StringCchPrintfW(prompt,N+256,UI(189),shelfCount,cwd);}
 int lx_shelf_execute(WCHAR **paths,BYTE *completed, int moving)
 {
     return undoBatchDetailed(moving ? UN_MOVE : UN_COPY, paths, (UINT)shelfCount, 1, completed);
 }
+extern void lx_shelf_shrink(int,int *,int *,ShelfItem **);
 void lx_shelf_resize(int kept)
 {
-    shelfCount = kept;
-    if (!kept)
-    {
-        free(shelfItems);
-        shelfItems = NULL;
-        shelfCapacity = 0;
-    }
+    lx_shelf_shrink(kept,&shelfCount,&shelfCapacity,&shelfItems);
     lx_shelf_refresh();
-    shelfChanged();
+    lx_shelf_changed_ui();
 }
-void lx_shelf_report(int transferred, int result)
+int lx_shelf_finish(void){shelfNeedsRefresh=1;return undoMissingCount;}
+void lx_shelf_report(WCHAR *msg,int transferred,int missing)
 {
-    shelfNeedsRefresh = 1;
-    if (shelfCount || undoMissingCount)
-    {
-        WCHAR msg[640], note[192] = L"";
-        if (undoMissingCount)
-            fmt(note, UI(195), undoMissingCount);
-        fmt(msg, UI(196), transferred, shelfCount,
-            shelfCount
-                ? UI(197)
-                : L"",
-            note);
-        MessageBoxW(shelfWindow, msg, UI(120), !result || undoMissingCount ? MB_ICONWARNING : MB_ICONINFORMATION);
-    }
+    WCHAR note[192]=L"";
+    if(missing)fmt(note,UI(195),missing);
+    StringCchPrintfW(msg,640,UI(196),transferred,shelfCount,shelfCount?UI(197):L"",note);
 }
-static int shelfDispatch(int command)
-{
-    if (shelfRunning)
-        return 1;
-    shelfRunning = 1;
-    int handled = lx_shelf_action(command,shelfCount);
-    shelfRunning = 0;
-    return handled;
-}
+extern int lx_shelf_dispatch(int,int,int *);
+static int shelfDispatch(int command){return lx_shelf_dispatch(command,shelfCount,&shelfRunning);}
 
 // Mirrors ShelfUi, DRAWITEMSTRUCT and LVITEMW in shelf_window.blood.
 typedef struct {

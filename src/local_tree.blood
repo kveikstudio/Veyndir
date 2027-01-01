@@ -14,7 +14,7 @@ fn candidate_fits(files: i32, units: u64, length: u64) -> bool {
     files < 65536 && units < 4194304 && length < 4194304-units
 }
 
-fn remember_candidate(ctx: u64, path: [u16], n: u64, bytes: u64, mut budget: CandidateBudget) needs { DuplicateFiles } {
+fn remember_candidate(ctx: u64, path: [u16], n: u64, bytes: u64, mut budget: CandidateBudget) needs { std.Unsafe, DuplicateFiles } {
     if !candidate_fits(budget.files,budget.units,n) {
         budget.full = true
         DuplicateFiles.full(ctx)
@@ -25,7 +25,7 @@ fn remember_candidate(ctx: u64, path: [u16], n: u64, bytes: u64, mut budget: Can
         grow = if budget.capacity == 0 { 128 } else { budget.capacity*2 }
         budget.capacity = grow
     }
-    if DuplicateFiles.candidate(ctx,path,bytes,grow) != 0 {
+    if duplicate_add(ctx,path,bytes,grow,budget.files) {
         budget.files += 1
         budget.units += n+1
     }

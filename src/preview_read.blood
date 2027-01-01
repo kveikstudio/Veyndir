@@ -2,8 +2,6 @@ namespace veyndir
 
 extern service Preview {
     fn convert(page: u32, flags: u32, @ptr bytes: [u8], count: i32, @ptr mut out: [u16], capacity: i32) -> i32 = "MultiByteToWideChar"
-    fn store(ctx: u64, data: [u8], bom: i32, capacity: u64) -> i32 = "lx_preview_store"
-    fn media(ctx: u64, kind: i32) -> i32 = "lx_preview_media"
 }
 
 const preview_limit: u64 = 131072
@@ -43,7 +41,7 @@ pub fn decode_text(data: [u8], bom: i32, mut out: [u16], mut original: u64) -> u
     text_length(out[..n])+1
 }
 
-fn preview_text(ctx: u64, path: [u16]) -> i32 needs { FileBytes, Preview } {
+fn preview_text(ctx: u64, path: [u16]) -> i32 needs { FileBytes, std.Unsafe, Peek } {
     // Share read/write/delete with editors. Refuse an offline transition
     // between listing the folder and opening a file for preview.
     let file = FileBytes.open(path,0x80000000,7,0,3,0x08100000,0)
@@ -65,13 +63,13 @@ fn preview_text(ctx: u64, path: [u16]) -> i32 needs { FileBytes, Preview } {
     let bom = text_bom(data[..n])
     if bom < 0 { return 29 }
     let capacity = if bom == 2 { n/2 } else { n-bom.to_u64()+1 }
-    if Preview.store(ctx,data[..n],bom,capacity) == 0 { return 29 }
+    if peek_store(ctx,data[..n],bom,capacity) == 0 { return 29 }
     if clipped { 18 } else { 0 }
 }
 
 // Return a localized note id. The media adapters own native pixels,
 // formatted PDF page labels, and the lifetime of the displayed text.
-fn read_preview(ctx: u64, path: [u16], title: [u16], attr: u32) -> i32 needs { Directory, Preview, FileBytes } {
+fn read_preview(ctx: u64, path: [u16], title: [u16], attr: u32) -> i32 needs { Directory, FileBytes, std.Unsafe, Peek, PdfAbi } {
     if (attr & 16) != 0 { return 19 }
     if path.len() < 2 || path[path.len()-1] != 0 { return 20 }
     let current = Directory.attributes(path)
@@ -80,19 +78,19 @@ fn read_preview(ctx: u64, path: [u16], title: [u16], attr: u32) -> i32 needs { D
     let name = path[..path.len()-1]
     if video_format(name) != 0 { return -1 }
     let kind = preview_type(title)
-    if kind == 1 { return if Preview.media(ctx,1) != 0 { 0 } else { 29 } }
+    if kind == 1 { return if peek_media(ctx,1) != 0 { 0 } else { 29 } }
     let office = office_format(name)
     if office != 0 {
-        if Preview.media(ctx,4) == 0 { return 29 }
+        if peek_media(ctx,4) == 0 { return 29 }
         return if office == 4 { 24 } else { 25 }
     }
-    if archive_format(name) != 0 { return if Preview.media(ctx,5) != 0 { 26 } else { 29 } }
-    if kind == 2 && Preview.media(ctx,2) != 0 { return 0 }
+    if archive_format(name) != 0 { return if peek_media(ctx,5) != 0 { 26 } else { 29 } }
+    if kind == 2 && peek_media(ctx,2) != 0 { return 0 }
     if kind == 3 { return preview_text(ctx,path) }
     29
 }
 
 @export("lx_preview_read")
 pub fn preview_read(ctx: u64, path: [u16], title: [u16], attr: u32) -> i32 {
-    provide { Directory, Preview, FileBytes } { read_preview(ctx,path,title,attr) }
+    provide { Directory, FileBytes, std.Unsafe, Peek, PdfAbi } { read_preview(ctx,path,title,attr) }
 }

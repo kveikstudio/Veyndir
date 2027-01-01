@@ -1,0 +1,206 @@
+namespace veyndir
+
+// PreviewData starts with five UTF-16 arrays. The native adapter checks the
+// offsets so workers can access only its small scalar tail without copying
+// paths or large output buffers.
+const peek_title: u64 = 65536
+const peek_note: u64 = 66392
+const peek_tail: u64 = 66776
+
+@derive(Copy)
+@repr(C)
+struct PeekResult {
+    text: u64
+    pixels: u64
+    page: u32
+    pages: u32
+    video: u32
+    width: u32
+    height: u32
+    source_width: u32
+    source_height: u32
+    attributes: u32
+    index: i32
+    count: i32
+}
+
+extern service Peek {
+    fn allocate(n: u64) -> u64 = "malloc"
+    fn blank(count: u64, size: u64) -> u64 = "calloc"
+    fn resize(p: u64, n: u64) -> u64 = "realloc"
+    fn free(p: u64) = "free"
+    fn decode(bytes: [u8], bom: i32, out: u64, capacity: u64, mut original: u64) -> u64 = "lx_peek_text"
+    fn expand(out: u64, capacity: u64, original: u64) = "lx_peek_expand"
+    fn pdf(ctx: u64) = "lx_peek_pdf"
+    fn office(path: u64) -> u64 = "lx_peek_office"
+    fn archive(path: u64) -> u64 = "lx_peek_archive"
+    fn read(ctx: u64) -> i32 = "lx_peek_read"
+    fn plan(w:i32,h:i32,mx:i32,my:i32,orientation:i32,mut out:RasterPlan) -> i32 = "lx_peek_plan"
+    fn clear(@ptr mut variant: [u64]) -> i32 = "PropVariantClear"
+    fn blend(pixels: u64, size: u64) = "lx_peek_blend"
+    @indirect fn decoder(fp: u64, factory: u64, path: u64, vendor: u64, access: u32, mode: u32, mut result: u64) -> i32
+    @indirect fn query(fp: u64, reader: u64, @ptr key: [u16], @ptr mut out: [u64]) -> i32
+    @indirect fn scale(fp: u64, scaler: u64, source: u64, w: u32, h: u32, mode: u32) -> i32
+    @indirect fn rotate(fp: u64, rotator: u64, source: u64, transform: i32) -> i32
+    fn row(ctx: u64, index: i32) -> i32 = "lx_peek_row"
+    fn client(hwnd: u64, mut rc: WinRect) -> i32 = "GetClientRect"
+    fn submit(ctx: u64) -> i32 = "lx_peek_submit"
+}
+
+@export("lx_preview_free")
+pub fn peek_release(ctx: u64) { provide { std.Unsafe, Peek } { peek_free(ctx) } }
+
+fn peek_free(ctx: u64) needs { std.Unsafe, Peek } {
+    if ctx == 0 { return }
+    let d = std.ffi.Ptr.from_raw<PeekResult>(ctx+peek_tail).read()
+    Peek.free(d.pixels)
+    Peek.free(d.text)
+    Peek.free(ctx)
+}
+
+fn peek_store(ctx: u64, bytes: [u8], bom: i32, capacity: u64) -> i32 needs { std.Unsafe, Peek } {
+    let text = Peek.allocate(capacity*2)
+    if text == 0 { return 0 }
+    let original = 0u64
+    let needed = Peek.decode(bytes,bom,text,capacity,mut original)
+    if needed == 0 { Peek.free(text); return 0 }
+    if needed > capacity {
+        let lines = Peek.resize(text,needed*2)
+        if lines == 0 { Peek.free(text); return 0 }
+        text = lines
+    }
+    if needed > original+1 { Peek.expand(text,needed,original) }
+    std.ffi.MutPtr.from_raw<u64>(ctx+peek_tail).write(text)
+    1
+}
+
+fn peek_image_valid(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w <= 65536 && h <= 65536 && w.to_u64()*h.to_u64() <= 120000000
+}
+
+// IWICBitmapFrameDecode::GetMetadataQueryReader and
+// IWICMetadataQueryReader::GetMetadataByName. PROPVARIANT occupies 24
+// bytes on x64, with the VT_UI2 payload at offset 8.
+fn peek_orientation(frame: u64) -> i32 needs { std.Unsafe, Peek, PdfAbi } {
+    let reader = 0u64
+    if PdfAbi.get(pdf_slot(frame,8),frame,mut reader) < 0 { return 1 }
+    defer pdf_release(reader)
+    let key = [47u16,97,112,112,49,47,105,102,100,47,123,117,115,104,111,114,116,61,50,55,52,125,0]
+    let value = [0u64;3]
+    let hr = Peek.query(pdf_slot(reader,5),reader,key,mut value)
+    let orientation = if hr >= 0 && (value[0] & 65535) == 18 { (value[1] & 65535).to_i32() } else { 1 }
+    let _ = Peek.clear(mut value)
+    orientation
+}
+
+// WIC vtable slots from wincodec.h. Keep the chain local to one request,
+// even when a decoder or an intermediate transformation fails.
+fn peek_decode(path: u64, mut d: PeekResult) needs { std.Unsafe, Peek, PdfAbi } {
+    let cls = [0xcacaf262u32,0x46159370,0x559f3ba1,0x0a4cda39]
+    let iid = [0xec5ec8a9u32,0x4314c395,0xd754779c,0x70ff35a9]
+    let factory = 0u64
+    if PdfAbi.create(cls,0,1,iid,mut factory) < 0 { return }
+    defer pdf_release(factory)
+    let decoder = 0u64
+    if Peek.decoder(pdf_slot(factory,3),factory,path,0,0x80000000,0,mut decoder) < 0 { return }
+    defer pdf_release(decoder)
+    let frame = 0u64
+    if PdfAbi.item(pdf_slot(decoder,13),decoder,0,mut frame) < 0 { return }
+    defer pdf_release(frame)
+    let source = frame
+    let w = 0u32
+    let h = 0u32
+    if PdfAbi.size(pdf_slot(frame,3),frame,mut w,mut h) < 0 || !peek_image_valid(w,h) { return }
+    let plan = RasterPlan {}
+    if Peek.plan(w.to_i32(),h.to_i32(),d.width.to_i32(),d.height.to_i32(),peek_orientation(frame),mut plan) == 0 { return }
+    d.source_width = if plan.swap != 0 { h } else { w }
+    d.source_height = if plan.swap != 0 { w } else { h }
+    let scaler = 0u64
+    let resize = w != plan.width.to_u32() || h != plan.height.to_u32()
+    if resize && PdfAbi.get(pdf_slot(factory,11),factory,mut scaler) < 0 { return }
+    defer pdf_release(scaler)
+    if resize {
+        w = plan.width.to_u32()
+        h = plan.height.to_u32()
+        if Peek.scale(pdf_slot(scaler,8),scaler,frame,w,h,3) < 0 { return }
+        source = scaler
+    }
+    let converter = 0u64
+    if PdfAbi.get(pdf_slot(factory,10),factory,mut converter) < 0 { return }
+    defer pdf_release(converter)
+    let format = [0x6fddc324u32,0x4bfe4e03,0x773d85b1,0x10c98d76]
+    if PdfAbi.convert(pdf_slot(converter,8),converter,source,format,0,0,0.0,0) < 0 { return }
+    source = converter
+    let rotator = 0u64
+    if plan.transform != 0 && PdfAbi.get(pdf_slot(factory,13),factory,mut rotator) < 0 { return }
+    defer pdf_release(rotator)
+    if plan.transform != 0 {
+        if Peek.rotate(pdf_slot(rotator,8),rotator,converter,plan.transform) < 0 { return }
+        source = rotator
+    }
+    d.width = if plan.swap != 0 { h } else { w }
+    d.height = if plan.swap != 0 { w } else { h }
+    let bytes = w*h*4
+    let pixels = Peek.allocate(bytes.to_u64())
+    if pixels == 0 { return }
+    if PdfAbi.copy(pdf_slot(source,7),source,0,d.width*4,bytes,pixels) < 0 { Peek.free(pixels); return }
+    Peek.blend(pixels,bytes.to_u64())
+    d.pixels = pixels
+}
+
+fn peek_media(ctx: u64, kind: i32) -> i32 needs { std.Unsafe, Peek, PdfAbi } {
+    let result = std.ffi.MutPtr.from_raw<PeekResult>(ctx+peek_tail)
+    if kind == 1 { Peek.pdf(ctx) }
+    let d = result.read()
+    if kind == 2 {
+        peek_decode(ctx,mut d)
+    } else if kind == 4 { d.text = Peek.office(ctx) }
+    else if kind == 5 { d.text = Peek.archive(ctx) }
+    result.write(d)
+    if d.pixels != 0 || d.text != 0 { 1 } else { 0 }
+}
+
+fn peek_process(ctx: u64) needs { std.Unsafe, Peek, Windows } {
+    let note = Peek.read(ctx)
+    if note < 0 { std.ffi.MutPtr.from_raw<u32>(ctx+peek_tail+24).write(1) }
+    else if note > 0 { let _ = Windows.copy(ctx+peek_note,Windows.string(note),192) }
+}
+
+fn peek_bound(value: i32, limit: i32) -> u32 {
+    if value < 1 { 1 } else if value > limit { limit.to_u32() } else { value.to_u32() }
+}
+
+@export("lx_peek_select")
+pub fn peek_select(hwnd: u64, list: u64, index: i32, page: u32, count: i32, dpi: i32) {
+    provide { std.Unsafe, Peek, Events, Windows } {
+        let ctx = Peek.blank(1,peek_tail+56)
+        if ctx == 0 || Peek.row(ctx,index) == 0 {
+            Peek.free(ctx)
+            let _ = Windows.destroy(hwnd)
+            return
+        }
+        select_row(list,0xffffffffffffffff,0,3)
+        select_row(list,index.to_u64(),3,3)
+        let _ = Events.send(list,0x1013,index.to_u64(),0)
+        let rc = WinRect {}
+        let _ = Peek.client(hwnd,mut rc)
+        let result = std.ffi.MutPtr.from_raw<PeekResult>(ctx+peek_tail)
+        let d = result.read()
+        d.index = index
+        d.page = page
+        d.count = count
+        d.width = peek_bound(rc.right-paint_px(36,dpi),2400)
+        d.height = peek_bound(rc.bottom-paint_px(126,dpi),1800)
+        result.write(d)
+        let _ = Windows.title(hwnd,ctx+peek_title)
+        if Peek.submit(ctx) == 0 { let _ = Windows.copy(ctx+peek_note,Windows.string(31),192) }
+    }
+}
+
+test "Quick Look image limits and small windows" {
+    assert peek_image_valid(12000,10000)
+    assert !peek_image_valid(12001,10000)
+    assert !peek_image_valid(65537,1)
+    assert !peek_image_valid(0,40)
+    assert peek_bound(-50,1800) == 1 && peek_bound(4000,2400) == 2400
+}

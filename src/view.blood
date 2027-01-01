@@ -3,9 +3,7 @@ namespace veyndir
 // Row handles are borrowed for a single call on the window thread.
 // Never build a second list of names or move the backing rows.
 extern service ViewRows {
-    fn info(row: u64, mut attr: u32, mut state: i32) -> u64 = "lx_view_info"
     fn text(row: u64, mode: i32) -> i32 = "lx_view_text"
-    fn order(a: u64, b: u64) -> i32 = "lx_view_order"
     fn selected(after: i32, mut value: u64, mut state: i32) -> i32 = "lx_view_selected"
 }
 
@@ -35,24 +33,27 @@ fn view_match(row: u64, mode: i32, attr: u32, state: i32, value: u64, bound: u64
 @export("lx_view_build")
 pub fn view_build(rows: [u64], mut dst: [u64], start: u64, used: u64,
                   kind: i32, search: i32, regex: i32, bound: u64, greater: i32,
-                  final_page: i32, mut largest: u64) -> i32 {
+                  final_page: i32, column: i32, desc: i32, mut largest: u64) -> i32 {
     if start > rows.len() || used > start || dst.len() < rows.len() { return 0 }
     let mode = view_mode(kind,search,regex,bound,greater)
     if final_page != 0 { largest = 0 }
     if mode < 0 { return 0 }
     let n = used
     let sorted = true
-    provide { ViewRows } {
+    provide { ViewRows, ListUI, std.Unsafe } {
         for i in start..rows.len() {
             let row = rows[i]
             if mode != 0 || final_page != 0 {
                 let attr = 0u32
                 let state = 0i32
-                let value = ViewRows.info(row, mut attr, mut state)
+                let data = std.ffi.Ptr.from_raw<ListingRow>(row).read()
+                attr = data.attr
+                state = (data.bits & 7).to_i32()
+                let value = data.bytes
                 if !view_match(row,mode,attr,state,value,bound) { continue }
                 if final_page != 0 && (attr & 16) != 0 && value > largest { largest = value }
             }
-            if final_page != 0 && sorted && n > 0 && ViewRows.order(dst[n-1],row) > 0 {
+            if final_page != 0 && sorted && n > 0 && order_rows(dst[n-1],row,column,desc) > 0 {
                 sorted = false
             }
             dst[n] = row
@@ -95,6 +96,10 @@ pub fn view_status(search: i32, invalid: i32, loading: i32, error: i32, pending:
 // Keep one truncated decimal as before, without rounding at powers of 1024.
 @export("lx_size_parts")
 pub fn size_parts(size: u64, mut whole: u64, mut digit: u32) -> i32 {
+    size_parts_core(size,mut whole,mut digit)
+}
+
+fn size_parts_core(size: u64, mut whole: u64, mut digit: u32) -> i32 {
     let scale = 1u64
     let unit = 0i32
     while unit < 6 && size / scale >= 1024 {

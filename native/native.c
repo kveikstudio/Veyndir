@@ -53,7 +53,7 @@ static void shelfAdd(void);
 static void qOpen(void);
 static void qRemember(const WCHAR *path);
 extern U lx_threshold(const WCHAR *, size_t);
-extern int lx_rank(int, int, U, U, DWORD, DWORD, int, int);
+
 static U threshold, largest;
 static int filterKind;
 extern int lx_filter_kind(const WCHAR *,size_t);
@@ -62,32 +62,9 @@ static int bench;
 static int busy;
 static void diagnostics(void);
 static int dropReady;
-static void registerFolder(void)
-{
-    if (dropReady)
-    {
-        RevokeDragDrop(list);
-        dropReady = 0;
-    }
-    if (wcslen(cwd) >= MAX_PATH)
-        return;
-    IShellFolder *f = NULL;
-    IDropTarget *drop = NULL;
-    PIDLIST_ABSOLUTE pid = NULL;
-    if (SUCCEEDED(SHParseDisplayName(cwd, NULL, &pid, 0, NULL)))
-    {
-        if (SUCCEEDED(SHBindToObject(NULL, pid, NULL, &IID_IShellFolder, (void **)&f)))
-        {
-            if (SUCCEEDED(IShellFolder_CreateViewObject(f, win, &IID_IDropTarget, (void **)&drop)))
-            {
-                dropReady = SUCCEEDED(RegisterDragDrop(list, drop));
-                IDropTarget_Release(drop);
-            }
-            IShellFolder_Release(f);
-        }
-        CoTaskMemFree(pid);
-    }
-}
+extern void lx_folder_drop(void);
+static void registerFolder(void){lx_folder_drop();}
+
 static int px(int n)
 {
     return MulDiv(n, dpi, 96);
@@ -234,26 +211,15 @@ static const WCHAR *kind(Row *r)
     const WCHAR *dot = wcsrchr(r->name, '.');
     return dot && dot[1] ? dot + 1 : UI(177);
 }
-static int compare(const void *x, const void *y)
+extern int lx_compare_rows(Row *,Row *,int,int);
+const WCHAR *lx_row_kind(Row *r){return kind(r);}
+static int compare(const void *x,const void *y)
 {
-    Row *a = *(Row **)x, *b = *(Row **)y;
-    int diff = lx_rank(column, descending, a->bytes, b->bytes, a->attr, b->attr, a->state, b->state);
-    if (diff)
-        return diff;
-    int d = 0;
-    if (column == 2)
-        d = lstrcmpiW(kind(a), kind(b));
-    if (column == 4)
-        d = a->cloud - b->cloud;
-    if (column == 3)
-        d = CompareFileTime(&a->time, &b->time);
-    if (!d)
-        d = StrCmpLogicalW(a->name, b->name);
-    return descending ? -d : d;
+    return lx_compare_rows(*(Row *const *)x,*(Row *const *)y,column,descending);
 }
 extern int lx_view_summary(U *);
 extern int lx_view_status(int,int,int,int,int,int);
-extern int lx_view_build(Row **,size_t,Row **,size_t,U,U,int,int,int,U,int,int,U *);
+extern int lx_view_build(Row **,size_t,Row **,size_t,U,U,int,int,int,U,int,int,int,int,U *);
 int lx_view_selected(int after,U *value,int *state)
 {
     int i=ListView_GetNextItem(list,after,LVNI_SELECTED);
@@ -280,13 +246,7 @@ static void summary(void)
     }
     SetWindowTextW(status,info);
 }
-U lx_view_info(Row *row,DWORD *attr,int *state)
-{
-    *attr=row->attr;
-    *state=row->state;
-    return row->bytes;
-}
-int lx_view_order(Row *a,Row *b){return compare(&a,&b);}
+
 int lx_view_text(Row *r,int mode)
 {
     switch(mode){
@@ -300,7 +260,7 @@ static void buildView(int first,int finalPage)
 {
     if(!count){visible=0;largest=0;return;}
     int n=lx_view_build(rows,count,view,count,first,visible,filterKind,searchMode,
-                        rxInvalid?-1:!!rxLocal,threshold,query[0]=='>',finalPage,&largest);
+                        rxInvalid?-1:!!rxLocal,threshold,query[0]=='>',finalPage,column,descending,&largest);
     visible=n<0?-n:n;
     if(n<0) qsort(view,visible,sizeof *view,compare);
 }
@@ -323,35 +283,11 @@ static void rebuild(void)
     quiet = 0;
     summary();
 }
-void lx_sort(int col, int desc)
-{
-    column = col;
-    descending = desc;
-    for (int i = 0; i < 5; i++)
-    {
-        HDITEMW h = {.mask = HDI_FORMAT};
-        HWND header = ListView_GetHeader(list);
-        Header_GetItem(header, i, &h);
-        h.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
-        if (i == col)
-            h.fmt |= desc ? HDF_SORTDOWN : HDF_SORTUP;
-        Header_SetItem(header, i, &h);
-    }
-    rebuild();
-}
-static void selectName(const WCHAR *name, int edit)
-{
-    for (int i = 0; i < visible; i++)
-        if (!lstrcmpiW(view[i]->name, name))
-        {
-            ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
-            ListView_SetItemState(list, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-            ListView_EnsureVisible(list, i, FALSE);
-            if (edit)
-                ListView_EditLabel(list, i);
-            break;
-        }
-}
+_Static_assert(sizeof(HDITEMW)==72 && offsetof(HDITEMW,fmt)==28,"Blood header item ABI");
+HWND lx_list_column(int col,int desc){column=col;descending=desc;return list;}
+void lx_list_quiet(int value){quiet=value;}
+extern void lx_select_name(const WCHAR *,int);
+#define selectName lx_select_name
 // The UI owns the cursor. Bound work per dispatch, cancel immediately on navigation.
 static HANDLE listing=INVALID_HANDLE_VALUE;
 static HWND usageWindow;
@@ -385,38 +321,21 @@ static void readPage(int limit)
     if(status<0) listingError=1;
     stopListing();
 }
-static void moreRows(void)
+int lx_list_page(int *first)
 {
-    if(!loading || ((busy || !IsWindowEnabled(win)) && !usageWindow) || previewWindow || ListView_GetEditControl(list)) return;
-    int first=count;
+    if(!loading || ((busy || !IsWindowEnabled(win)) && !usageWindow) || previewWindow || ListView_GetEditControl(list))return -1;
+    *first=count;
     readPage(4096);
-    if(loading) {
-        buildView(first,0);
-        ListView_SetItemCountEx(list,visible,LVSICF_NOSCROLL|LVSICF_NOINVALIDATEALL);
-        summary();
-        return;
-    }
-    int keep=ListView_GetSelectedCount(list);
-    int top=ListView_GetTopIndex(list);
-    Row *anchor=top>0 && top<visible?view[top]:NULL;
-    for(int i=selected();i>=0 && i<visible;i=ListView_GetNextItem(list,i,LVNI_SELECTED))
-        view[i]->marked=ListView_GetItemState(list,i,LVIS_SELECTED|LVIS_FOCUSED);
-    reuseSizes(listingForce);
-    rebuild();
-    if(keep || anchor) {
-        quiet=1;
-        for(int i=0;i<visible;i++){
-            Row *r=view[i];
-            if(r==anchor || (r->marked & LVIS_FOCUSED)) ListView_EnsureVisible(list,i,FALSE);
-            if(r->marked) ListView_SetItemState(list,i,r->marked,LVIS_SELECTED|LVIS_FOCUSED);
-            r->marked=0;
-        }
-        quiet=0;
-        summary();
-    }
-    if(!keep && *deferredName) selectName(deferredName,deferredEdit);
+    return loading;
+}
+int lx_list_extend(int first){buildView(first,0);return visible;}
+void lx_list_sizes(void){reuseSizes(listingForce);}
+void lx_list_finish(int keep)
+{
+    if(!keep && *deferredName)selectName(deferredName,deferredEdit);
     schedule();
 }
+extern void lx_list_more(void);
 void lx_nav_failed(void){issue(UI(239));SetWindowTextW(addr,cwd);}
 HWND lx_nav_reset(void)
 {
@@ -489,213 +408,37 @@ int lx_nav_select(const WCHAR *highlight)
     return dropReady;
 }
 void lx_nav_unregistered(void){dropReady=0;}
-static void shell(const char *verb)
-{
-    IShellFolder *folder = NULL;
-    IContextMenu *cm = NULL;
-    PIDLIST_ABSOLUTE root = NULL;
-    if (FAILED(SHParseDisplayName(cwd, NULL, &root, 0, NULL)))
-        return;
-    if (FAILED(SHBindToObject(NULL, root, NULL, &IID_IShellFolder, (void **)&folder)))
-    {
-        CoTaskMemFree(root);
-        return;
-    }
-    int n = ListView_GetSelectedCount(list), used = 0;
-    PITEMID_CHILD *ids = calloc(n + 1, sizeof *ids);
-    if (!ids)
-        goto done;
-    if (verb && !strcmp(verb, "paste"))
-    {
-        IShellView *sv = NULL;
-        if (SUCCEEDED(IShellFolder_CreateViewObject(folder, win, &IID_IShellView, (void **)&sv)))
-        {
-            IShellView_GetItemObject(sv, SVGIO_BACKGROUND, &IID_IContextMenu, (void **)&cm);
-            IShellView_Release(sv);
-        }
-    }
-    else if (n)
-    {
-        for (int i = selected(); i >= 0 && used < n; i = ListView_GetNextItem(list, i, LVNI_SELECTED))
-        {
-            if (FAILED(IShellFolder_ParseDisplayName(folder, win, NULL, view[i]->name, NULL, &ids[used], NULL)))
-                goto done;
-            used++;
-        }
-        if (verb && !strcmp(verb, "drag"))
-        {
-            IDataObject *data = NULL;
-            if (SUCCEEDED(IShellFolder_GetUIObjectOf(folder, win, used, (PCUITEMID_CHILD_ARRAY)ids, &IID_IDataObject,
-                                                     NULL, (void **)&data)))
-            {
-                DWORD effect = 0;
-                SHDoDragDrop(win, data, NULL, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &effect);
-                IDataObject_Release(data);
-            }
-            goto done;
-        }
-        IShellFolder_GetUIObjectOf(folder, win, used, (PCUITEMID_CHILD_ARRAY)ids, &IID_IContextMenu, NULL,
-                                   (void **)&cm);
-    }
-    if (cm)
-    {
-        HMENU menu = CreatePopupMenu();
-        IContextMenu_QueryContextMenu(cm, menu, 0, 1, 0x6fff, CMF_NORMAL);
-        if (!verb)
-        {
-            POINT p;
-            GetCursorPos(&p);
-            AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(menu, MF_STRING, 0x7010, UI(243));
-            AppendMenuW(menu, MF_STRING, 0x7011, n>1?UI(244):UI(245));
-            if (n == 1 && (view[selected()]->attr & DIR))
-                AppendMenuW(menu, MF_STRING, 0x7012, UI(246));
-            if (n == 1 && (view[selected()]->attr & DIR))
-                AppendMenuW(menu, MF_STRING, 0x7013, UI(247));
-            if (n == 1)
-                AppendMenuW(menu, MF_STRING, 0x7014, UI(248));
-            AppendMenuW(menu, MF_STRING, 0x7017, UI(249));
-            tagsShellMenu(menu);
-            AppendMenuW(menu, MF_STRING, 0x7015, UI(250));
-            if (n == 1 && archiveType(view[selected()]->name))
-                AppendMenuW(menu, MF_STRING, 0x7016, UI(251));
-            int id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, win, NULL);
-            if (id >= 0x7110 && id <= 0x7122)
-            {
-                post(id - 0x7110 + 211);
-                DestroyMenu(menu);
-                goto done;
-            }
-            if (id >= 1 && id <= 0x6fff)
-            {
-                char verbName[80] = {0};
-                if (SUCCEEDED(IContextMenu_GetCommandString(cm, id - 1, GCS_VERBA, NULL, verbName, 80)))
-                {
-                    if (!lstrcmpiA(verbName, "delete"))
-                    {
-                        post(36);
-                        DestroyMenu(menu);
-                        goto done;
-                    }
-                    if (!lstrcmpiA(verbName, "rename"))
-                    {
-                        post(32);
-                        DestroyMenu(menu);
-                        goto done;
-                    }
-                    if (!lstrcmpiA(verbName, "open") && n == 1)
-                    {
-                        post(5);
-                        DestroyMenu(menu);
-                        goto done;
-                    }
-                }
-            }
-            if (id == 0x7017)
-                post(71);
-            else if (id >= 0x7013 && id <= 0x7016)
-                post((int[]){54, 51, 55, 56}[id - 0x7013]);
-            else if (id == 0x7010)
-                post(37);
-            else if (id == 0x7011)
-                post(32);
-            else if (id == 0x7012)
-                post(22);
-            else if (id)
-                verb = MAKEINTRESOURCEA(id - 1);
-            if (id == 1)
-            {
-                char name[80] = {0};
-                IContextMenu_GetCommandString(cm, 0, GCS_VERBA, NULL, name, 80);
-                if (!lstrcmpiA(name, "open") && n == 1)
-                {
-                    post(5);
-                    DestroyMenu(menu);
-                    goto done;
-                }
-                CMINVOKECOMMANDINFO cmd = {
-                    .cbSize = sizeof cmd, .hwnd = win, .lpVerb = MAKEINTRESOURCEA(0), .nShow = SW_SHOWNORMAL};
-                IContextMenu_InvokeCommand(cm, &cmd);
-                DestroyMenu(menu);
-                goto done;
-            }
-        }
-        if (verb)
-        {
-            CMINVOKECOMMANDINFO ci = {.cbSize = sizeof ci, .hwnd = win, .lpVerb = verb, .nShow = SW_SHOWNORMAL};
-            if (FAILED(IContextMenu_InvokeCommand(cm, &ci)))
-                SetWindowTextW(status, UI(252));
-        }
-        DestroyMenu(menu);
-    }
-done:
-    if (cm)
-        IContextMenu_Release(cm);
-    for (int i = 0; i < used; i++)
-        CoTaskMemFree(ids[i]);
-    free(ids);
-    IShellFolder_Release(folder);
-    CoTaskMemFree(root);
+extern void lx_shell_command(const char *);
+extern void lx_tree_command(void);
+static void shell(const char *verb){lx_shell_command(verb);}
+static void searchTree(void){lx_tree_command();}
+typedef struct {
+    HWND owner,list,filter,button;
+    WCHAR *cwd,*query;
+    RxProgram *rx;
+    U limit;
+    int flags,extension,invalid,registered;
+} ShellState;
+void lx_shell_state(ShellState *s){
+    *s=(ShellState){win,list,filter,buttons[12],cwd,query,rxLocal,threshold,flags,filterKind==1,rxInvalid,dropReady};
 }
-static void searchTree(void)
-{
-    if(tagsQuery(query)){issue(UI(674));return;}
-    if(rxInvalid){
-        focusEdit(filter);
-        SetWindowTextW(status,UI(750));
-        return;
-    }
-    if (!*query)
-    {
-        focusEdit(filter);
-        SetWindowTextW(status, UI(253));
-        return;
-    }
-    Job *j = calloc(1, sizeof *j);
-    if (!j)
-        return;
-    j->hits = calloc(4097, sizeof(Row *));
-    if (!j->hits)
-    {
-        free(j);
-        return;
-    }
-    if(rxLocal){
-        j->regex=malloc(sizeof *j->regex);
-        if(!j->regex){discard(j);issue(UI(751));return;}
-        *j->regex=*rxLocal;
-    }
-    cp(j->term, query);
-    j->byExtension = filterKind == 1;
-    cp(j->path, cwd);
-    j->offset = (int)wcslen(cwd);
-    if (j->path[j->offset - 1] == '\\')
-        j->path[--j->offset] = 0;
-    j->hidden = flags & 1;
-    j->limit = threshold;
-    stopListing();
-    j->generation = resetJobs();
-    KillTimer(win, 3);
-    if (dropReady)
-    {
-        RevokeDragDrop(list);
-        dropReady = 0;
-    }
-    searchMode = 1;
-    InvalidateRect(buttons[12], NULL, TRUE);
-    partialSearch = 0;
-    pending = 0;
-    visible = 0;
-    dirty = 0;
-    ListView_SetItemCount(list, 0);
-    SendMessageW(filter, EM_SETREADONLY, TRUE, 0);
-    SetFocus(list);
-    summary();
-    if (!submitJob(j)) {
-        j->partial=1;
-        SendMessageW(win,DONE,0,(LPARAM)j);
-    }
+void lx_shell_registered(int ready){dropReady=ready;}
+const IID *lx_shell_guid(int id){
+    static const IID *const ids[]={&IID_IShellFolder,&IID_IDropTarget,&IID_IShellView,&IID_IDataObject,&IID_IContextMenu};
+    return ids[id];
 }
+WCHAR *lx_shell_row(int index){return index>=0 && index<visible?view[index]->name:NULL;}
+int lx_shell_archive(const WCHAR *name){return archiveType(name);}
+void lx_shell_tags(HMENU menu){tagsShellMenu(menu);}
+int lx_shell_tag_query(void){return tagsQuery(query);}
+_Static_assert(sizeof(CMINVOKECOMMANDINFO)==56 && offsetof(CMINVOKECOMMANDINFO,lpVerb)==16,"shell command ABI");
+_Static_assert(sizeof(Job)==66632 && offsetof(Job,path)==24 && offsetof(Job,term)==65560 &&
+    offsetof(Job,byExtension)==66584 && offsetof(Job,regex)==66592 && offsetof(Job,hits)==66600 &&
+    offsetof(Job,offset)==66612 && offsetof(Job,hidden)==66616 && offsetof(Job,limit)==66624,"search job ABI");
+void lx_tree_begin(Job *j){stopListing();j->generation=resetJobs();}
+void lx_tree_reset(void){searchMode=1;partialSearch=pending=visible=dirty=0;}
+int lx_tree_queue(Job *j){return submitJob(j);}
+
 static void toolsAction(int code);
 int lx_folder_name(int k,WCHAR *path)
 {
@@ -737,21 +480,9 @@ void lx_ui_show_folders(void) { folderMenu(); }
 void lx_ui_show_extras(void) { extraMenu(); }
 void lx_ui_edit_address(void) { focusEdit(addr); }
 void lx_ui_undo_last_batch(void) { undoLast();InvalidateRect(buttons[8],NULL,TRUE); }
-void lx_ui_new_window(void) {
-        WCHAR exe[N], arg[N];
-        DWORD n = GetModuleFileNameW(NULL, exe, N);
-        if (n && n < N && SUCCEEDED(fmt(arg, L"\"%s%s\"", cwd, cwd[wcslen(cwd) - 1] == '\\' ? L"\\" : L"")))
-            ShellExecuteW(win, L"open", exe, arg, NULL, SW_SHOWNORMAL);
-}
-void lx_ui_reveal_item(int value) {
-    WCHAR full[N];
-    if(FAILED(join(full,cwd,view[value]->name)))return;
-    PIDLIST_ABSOLUTE pid=ILCreateFromPathW(full);
-    if(pid){
-        SHOpenFolderAndSelectItems(pid,0,NULL,0);
-        ILFree(pid);
-    }
-}
+extern void lx_shell_window(int,int);
+void lx_ui_new_window(void){lx_shell_window(0,0);}
+void lx_ui_reveal_item(int value){lx_shell_window(1,value);}
 void lx_ui_pack_files(void) { archiveCreate(); }
 int lx_ui_selected_folder(int value) { return !!(view[value]->attr & DIR); }
 void lx_ui_terminal_at(int value) { WCHAR path[N];if(SUCCEEDED(join(path,cwd,view[value]->name)))terminalHere(path); }
@@ -763,63 +494,29 @@ void lx_ui_shell_copy(void) { shell("copy"); }
 void lx_ui_shell_cut(void) { shell("cut"); }
 void lx_ui_transfer_files(int value) { mainSelection(value); }
 void lx_ui_properties(void) { shell("properties"); }
-void lx_ui_explore_here(void) { ShellExecuteW(win,L"explore",cwd,NULL,NULL,SW_SHOWNORMAL); }
+void lx_ui_explore_here(void){lx_shell_window(2,0);}
 void lx_ui_drag_files(void) { busy=1;shell("drag");busy=0; }
 void lx_ui_pin_here(void) { togglePin(); }
 void lx_ui_show_help(void) { MessageBoxW(win,UI(261),UI(262),MB_OK); }
 HWND lx_address(void){return addr;}
-int lx_seed(int code,WCHAR *out,size_t cap)
+int lx_special_start(void){return vDesktop?1:vDialog?2:0;}
+const WCHAR *lx_path_source(int code)
 {
-    if(cap!=N)return 0;
-    switch(code){
-    case 0:{
-        if(vDesktop && SUCCEEDED(SHGetFolderPathW(NULL,CSIDL_DESKTOPDIRECTORY,NULL,0,out)))return 1;
-        if(vDesktop || vDialog)return SUCCEEDED(StringCchCopyW(out,cap,places[0]));
-        int n=0;
-        WCHAR **v=CommandLineToArgvW(GetCommandLineW(),&n);
-        if(v && n>1){
-            BOOL ok=SUCCEEDED(StringCchCopyW(out,cap,v[1]));
-            LocalFree(v);
-            return ok;
-        }
-        LocalFree(v);
-        DWORD len=GetEnvironmentVariableW(L"USERPROFILE",out,N);
-        return len && len<cap;
-    }
-    case 10:return SUCCEEDED(StringCchCopyW(out,cap,places[0]));
-    case 3:return SUCCEEDED(StringCchCopyW(out,cap,cwd));
-    case 8:case 28:return SUCCEEDED(StringCchCopyW(out,cap,crumbTarget));
-    case 7:{
-        int k=(int)SendMessageW(side,LB_GETCURSEL,0,0);
-        return k>=0 && k<placeCount && SUCCEEDED(StringCchCopyW(out,cap,places[k]));
-    }
-    case 5:case 22:{
-        int i=selected();
-        if(i<0 || i>=visible || FAILED(join(out,cwd,view[i]->name)))return 0;
-        return (view[i]->attr&DIR)?1:2;
-    }
-    default:return 0;
-    }
+    if(code==10)return places[0];
+    if(code==3)return cwd;
+    if(code==8||code==28)return crumbTarget;
+    if(code!=7)return NULL;
+    int k=(int)SendMessageW(side,LB_GETCURSEL,0,0);
+    return k>=0 && k<placeCount?places[k]:NULL;
 }
+Row *lx_path_selected(void){int i=selected();return i>=0 && i<visible?view[i]:NULL;}
+_Static_assert(sizeof(TCITEMW)==40 && offsetof(TCITEMW,pszText)==16,"Blood tab item ABI");
+HWND lx_tabs_handle(void){return tabs;}
 void lx_open_file(const WCHAR *path)
 {
     if(vDialog)vTransfer();
     else if(archiveType(path))archiveBrowse(path);
     else if((INT_PTR)ShellExecuteW(win,L"open",path,NULL,cwd,SW_SHOWNORMAL)<=32)issue(UI(264));
-}
-void lx_tab(int i, const WCHAR *path, int mode)
-{
-    TCITEMW item = {.mask = TCIF_TEXT, .pszText = (WCHAR *)PathFindFileNameW(path)};
-    if (mode == 2)
-    {
-        TabCtrl_DeleteItem(tabs, i);
-        return;
-    }
-    if (mode == 1)
-        TabCtrl_InsertItem(tabs, i, &item);
-    else
-        TabCtrl_SetItem(tabs, i, &item);
-    TabCtrl_SetCurSel(tabs, i);
 }
 #include "ui/dual.h"
 #include "ui/design.h"
@@ -875,64 +572,16 @@ static void toolsAction(int code)
     case 89: vToggleDesk(); break;
     }
 }
-static void cell(NMLVDISPINFOW *info)
-{
-    LVITEMW *it = &info->item;
-    if (it->iItem < 0 || it->iItem >= visible)
-        return;
-    Row *r = view[it->iItem];
-    WCHAR buf[512] = L"", number[48];
-    if (it->mask & LVIF_IMAGE)
-        it->iImage = gallery ? galleryImage(it->iItem) : ((r->attr & DIR) ? 0 : 1);
-    if (!(it->mask & LVIF_TEXT))
-        return;
-    switch (it->iSubItem)
-    {
-    case 0:
-        cp(buf, r->name);
-        break;
-    case 1:
-        pretty(r->bytes, number);
-        if (r->state == 1)
-        {
-            U estimate;
-            if (sizeEstimate(r,&estimate)) {
-                pretty(estimate,number);
-                fmt(buf,L"≈ %s",number);
-            } else cp(buf,L"…");
-        }
-        else if (r->state == 3)
-            cp(buf, L"—");
-        else
-            fmt(buf, L"%s%s", r->state == 2 ? L"≥ " : L"", number);
-        break;
-    case 2:
-        cp(buf, kind(r));
-        break;
-    case 4:
-        cp(buf, cloudNames(r->cloud));
-        break;
-    case 3: {
-        FILETIME lt;
-        SYSTEMTIME t;
-        FileTimeToLocalFileTime(&r->time, &lt);
-        FileTimeToSystemTime(&lt, &t);
-        fmt(buf, L"%02d.%02d.%04d   %02d:%02d", t.wDay, t.wMonth, t.wYear, t.wHour, t.wMinute);
-        break;
-    }
-    }
-    StringCchCopyW(it->pszText, it->cchTextMax, buf);
-}
+_Static_assert(offsetof(NMLVDISPINFOW,item)==24 && offsetof(LVITEMW,iImage)==36 &&
+    offsetof(Row,name)==28 && sizeof(Row)==32,"Blood list cell ABI");
+int lx_cell_image(int i,int fallback){return gallery?galleryImage(i):fallback;}
+const WCHAR *lx_cell_kind(Row *r){return kind(r);}
+int lx_cell_estimate(Row *r,U *out){return sizeEstimate(r,out);}
 extern int lx_rename_single(const WCHAR *,size_t,const WCHAR *,size_t,const WCHAR *,size_t);
 void lx_remember_rename(const WCHAR *from,const WCHAR *to){rememberRename(from,to);}
-static void renameItem(NMLVDISPINFOW *info)
+int lx_cell_rename(const WCHAR *old,const WCHAR *name)
 {
-    int i=info->item.iItem;
-    WCHAR *name=info->item.pszText;
-    if(!name || !*name || i<0 || i>=visible)return;
-    const WCHAR *old=view[i]->name;
-    if(lx_rename_single(cwd,wcslen(cwd),old,wcslen(old),name,wcslen(name)))post(4);
-    else issue(UI(269));
+    return lx_rename_single(cwd,wcslen(cwd),old,wcslen(old),name,wcslen(name));
 }
 
 typedef struct {
@@ -971,14 +620,12 @@ void lx_main_path(void){pathClick();}
 void lx_main_sync(void){pathSync();}
 void lx_main_rebuild(void){rebuild();}
 LRESULT lx_main_custom(NMHDR *n){return gallery?galleryNotify(n):detailNotify(n);}
-void lx_main_cell(NMLVDISPINFOW *data){cell(data);}
-void lx_main_rename(NMLVDISPINFOW *data){renameItem(data);}
 LRESULT lx_main_peek(QPeek *data){return qReceive(data);}
 LRESULT lx_main_tile(void *data){return galleryReady(data);}
 void lx_main_archive(void *data){finishArchive(data);}
 void lx_main_welcome(void){welcome();}
 void lx_main_places(void){loadPlaces();}
-void lx_main_more(void){moreRows();}
+void lx_main_more(void){lx_list_more();}
 void lx_main_sizes(void){reuseSizes(0);schedule();}
 void lx_main_register(void){registerFolder();}
 void lx_main_diagnostics(void){diagnostics();}
@@ -1019,84 +666,51 @@ void lx_main_ready(Job *j)
 }
 static void place(const WCHAR *name, const WCHAR *path)
 {
-    if (!path || !*path || placeCount >= ARRAYSIZE(places))
-        return;
+    if (!path || !*path || placeCount >= ARRAYSIZE(places)) return;
     cp(places[placeCount], path);
     placeCount++;
     SendMessageW(side, LB_ADDSTRING, 0, (LPARAM)name);
 }
-extern void lx_places(void);
-extern void lx_pins_load(const WCHAR *,size_t);
-extern int lx_pins_apply(const WCHAR *,size_t,const WCHAR *,size_t,int,int,int,UINT *,UINT *,int *);
-extern int lx_pin_notice(int,int,int,int);
-void lx_place_known(int index)
+const KNOWNFOLDERID *lx_place_key(int index)
 {
-    const KNOWNFOLDERID *keys[] = {&FOLDERID_Desktop,  &FOLDERID_Downloads, &FOLDERID_Documents,
-                                   &FOLDERID_Pictures, &FOLDERID_Music,     &FOLDERID_Videos};
-    WCHAR *path = NULL;
-    if (SUCCEEDED(SHGetKnownFolderPath(keys[index], KF_FLAG_DONT_VERIFY, NULL, &path)))
-    {
-        place(UI(276 + index), path);
-        CoTaskMemFree(path);
-    }
+    static const KNOWNFOLDERID *const keys[] = {&FOLDERID_Desktop, &FOLDERID_Downloads,
+        &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos};
+    return keys[index];
 }
+void lx_place_known(int index,const WCHAR *path){place(UI(276+index),path);}
 void lx_place_drive(const WCHAR *path)
 {
     WCHAR label[32];
     fmt(label, UI(282), path[0]);
-    place(label, path);
+    place(label,path);
 }
 void lx_pin_add(const WCHAR *path)
 {
     WCHAR label[320];
-    fmt(label, L"★   %s", PathFindFileNameW(path));
-    place(label, path);
+    fmt(label,L"★   %s",PathFindFileNameW(path));
+    place(label,path);
 }
-static void pins(void)
+int lx_places_count(void){return placeCount;}
+void lx_places_truncate(int n){placeCount=n;}
+int lx_places_seal(void){return basePlaces=placeCount;}
+extern void lx_places_update(HWND,int,int,WCHAR *,size_t,const WCHAR *,size_t,int);
+static void updatePlaces(int action)
 {
-    while (placeCount > basePlaces)
-        SendMessageW(side, LB_DELETESTRING, --placeCount, 0);
-    lx_pins_load(pinFile, wcslen(pinFile)+1);
+    lx_places_update(side,basePlaces,ARRAYSIZE(places),pinFile,MAX_PATH,cwd,N,action);
 }
-int lx_pin_save(const WCHAR *section,const WCHAR *key,const WCHAR *path,const WCHAR *file,int remove)
-{
-    return WritePrivateProfileStringW(section,key,remove ? NULL : path,file);
-}
+static void pins(void){updatePlaces(1);}
+static void togglePin(void){updatePlaces(2);}
+static void loadPlaces(void){updatePlaces(0);}
+#include "windows/pindrop.h"
+#ifdef VEYNDIR_CONFLICT_TEST
+extern int lx_pins_apply(const WCHAR *,size_t,const WCHAR *,size_t,int,int,int,UINT *,UINT *,int *);
 static int applyPins(const WCHAR (*paths)[MAX_PATH],int n,UINT *duplicates,UINT *overflow,int *last)
 {
     if(!*pinFile || n <= 0 || n > 10 || (!paths && n != 1)) return 0;
     return lx_pins_apply(pinFile,wcslen(pinFile)+1,paths ? paths[0] : cwd,(size_t)n*MAX_PATH,
                          n,(int)ARRAYSIZE(places)-basePlaces,!paths,duplicates,overflow,last);
 }
-static void togglePin(void)
-{
-    if(!basePlaces) loadPlaces();
-    if(!*pinFile || wcslen(cwd)>=MAX_PATH){ issue(UI(273)); return; }
-    UINT duplicates=0,overflow=0;
-    int last=-1;
-    if(applyPins(NULL,1,&duplicates,&overflow,&last)) pins();
-    else issue(overflow?UI(274):UI(275));
-}
-#include "windows/pindrop.h"
-static void loadPlaces(void)
-{
-    if(basePlaces) return;
-    SendMessageW(side,WM_SETREDRAW,FALSE,0);
-    lx_places();
-    basePlaces = placeCount;
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, pinFile)) &&
-        PathAppendW(pinFile, L"Veyndir-Orte.ini"))
-        pins();
-    else
-        *pinFile = 0;
-    registerPinDrop();
-    for(int i=0;i<placeCount;i++) if(!lstrcmpiW(cwd,places[i])) {
-        SendMessageW(side,LB_SETCURSEL,i,0);
-        break;
-    }
-    SendMessageW(side,WM_SETREDRAW,TRUE,0);
-    InvalidateRect(side,NULL,TRUE);
-}
+#endif
 _Static_assert((ICC_LISTVIEW_CLASSES|ICC_TAB_CLASSES|ICC_STANDARD_CLASSES)==0x4009 &&
     (TCS_SINGLELINE|TCS_FIXEDWIDTH|TCS_FOCUSNEVER)==0x8400 &&
     (LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|LBS_NOINTEGRALHEIGHT|WS_VSCROLL)==0x200151 &&

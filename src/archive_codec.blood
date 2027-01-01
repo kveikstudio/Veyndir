@@ -1,0 +1,453 @@
+namespace veyndir
+
+extern service ArchiveCodec {
+    fn write(file: u64, data: u64, size: u32, mut done: u32, asyncPtr: u64) -> i32 = "WriteFile"
+    fn same(@ptr a: [u16], @ptr b: [u16]) -> i32 = "lstrcmpiW"
+    fn prefix(@ptr a: [u16], @ptr b: [u16], n: u64) -> i32 = "_wcsnicmp"
+    fn copy(@ptr mut dst: [u16], src: u64, limit: i32) -> u64 = "lstrcpynW"
+    fn release(address: u64) = "free"
+}
+
+// Windows x64 archiveint.dll. Publish the entire table through INIT_ONCE,
+// keeping unsupported optional readers null and never using a search path.
+const ar_read_new: u64 = 0
+const ar_read_support_format_zip: u64 = 1
+const ar_read_support_format_rar: u64 = 2
+const ar_read_support_format_rar5: u64 = 3
+const ar_read_open_filename_w: u64 = 4
+const ar_read_next_header: u64 = 5
+const ar_read_data: u64 = 6
+const ar_read_free: u64 = 7
+const ar_entry_pathname_w: u64 = 8
+const ar_entry_size: u64 = 9
+const ar_entry_filetype: u64 = 10
+const ar_entry_hardlink_w: u64 = 11
+const ar_entry_symlink_w: u64 = 12
+const ar_entry_is_encrypted: u64 = 13
+const ar_entry_mtime_is_set: u64 = 14
+const ar_entry_mtime: u64 = 15
+const ar_write_new: u64 = 16
+const ar_write_set_format_zip: u64 = 17
+const ar_write_set_bytes_per_block: u64 = 18
+const ar_write_set_format_option: u64 = 19
+const ar_write_open: u64 = 20
+const ar_write_header: u64 = 21
+const ar_write_data: u64 = 22
+const ar_write_finish_entry: u64 = 23
+const ar_write_close: u64 = 24
+const ar_write_free: u64 = 25
+const ar_entry_new: u64 = 26
+const ar_entry_free: u64 = 27
+const ar_entry_copy_pathname_w: u64 = 28
+const ar_entry_set_mtime: u64 = 29
+const ar_entry_set_mode: u64 = 30
+const ar_entry_set_size: u64 = 31
+const ar_read_support_format_7zip: u64 = 32
+const ar_read_support_format_tar: u64 = 33
+const ar_read_support_filter_gzip: u64 = 34
+const ar_read_support_filter_bzip2: u64 = 35
+const ar_read_support_filter_xz: u64 = 36
+const ar_read_support_filter_zstd: u64 = 37
+const ar_read_add_passphrase: u64 = 38
+const ar_read_has_encrypted_entries: u64 = 39
+
+extern service CodecApi {
+    fn source(job: u64) -> u64 = "lx_codec_source"
+    fn selected(job: u64, raw: u64, dir: i32, @ptr mut work: [u16]) -> i32 = "lx_codec_chosen"
+    fn path(job: u64, raw: u64, dir: i32, @ptr mut work: [u16]) -> i32 = "lx_codec_path"
+    @indirect fn next(fp: u64, reader: u64, mut entry: u64) -> i32
+    @indirect fn read(fp: u64, reader: u64, @ptr mut data: [u8], size: u64) -> i64
+    @indirect fn pointer(fp: u64, entry: u64) -> u64
+    @indirect fn time(fp: u64, entry: u64) -> i64
+    fn table() -> u64 = "lx_codec_table"
+    fn sendAddress() -> u64 = "lx_codec_send_address"
+    @indirect fn create(fp: u64) -> u64
+    @indirect fn call(fp: u64, obj: u64) -> i32
+    @indirect fn pair(fp: u64, obj: u64, other: u64) -> i32
+    @indirect fn open(fp: u64, obj: u64, @ptr path: [u16], block: u64) -> i32
+    @indirect fn option(fp: u64, obj: u64, @ptr format: [u8], @ptr name: [u8], @ptr value: [u8]) -> i32
+    @indirect fn begin(fp: u64, obj: u64, file: u64, opener: u64, writer: u64, closer: u64) -> i32
+    @indirect fn bytes(fp: u64, obj: u64, @ptr data: [u8], count: u64) -> i64
+    @indirect fn block(fp: u64, obj: u64, count: i32) -> i32
+    @indirect fn filename(fp: u64, obj: u64, @ptr path: [u16])
+    @indirect fn mode(fp: u64, obj: u64, value: u32)
+    @indirect fn size(fp: u64, obj: u64, length: i64)
+    @indirect fn stamp(fp: u64, obj: u64, seconds: i64, nanos: i32)
+    @indirect fn dispose(fp: u64, obj: u64)
+}
+
+@export("lx_codec_resolve")
+pub fn codec_resolve(mut table: [u64]) -> i32 {
+    if table.len() != 40 { return 0 }
+    provide { OfficeIO } {
+        let dll = OfficeIO.load([97u16,114,99,104,105,118,101,105,110,116,46,100,108,108,0],0,0x800)
+        if dll == 0 { return 0 }
+        table[ar_read_new] = OfficeIO.symbol(dll,b"archive_read_new\0")
+        table[ar_read_support_format_zip] = OfficeIO.symbol(dll,b"archive_read_support_format_zip\0")
+        table[ar_read_support_format_rar] = OfficeIO.symbol(dll,b"archive_read_support_format_rar\0")
+        table[ar_read_support_format_rar5] = OfficeIO.symbol(dll,b"archive_read_support_format_rar5\0")
+        table[ar_read_open_filename_w] = OfficeIO.symbol(dll,b"archive_read_open_filename_w\0")
+        table[ar_read_next_header] = OfficeIO.symbol(dll,b"archive_read_next_header\0")
+        table[ar_read_data] = OfficeIO.symbol(dll,b"archive_read_data\0")
+        table[ar_read_free] = OfficeIO.symbol(dll,b"archive_read_free\0")
+        table[ar_entry_pathname_w] = OfficeIO.symbol(dll,b"archive_entry_pathname_w\0")
+        table[ar_entry_size] = OfficeIO.symbol(dll,b"archive_entry_size\0")
+        table[ar_entry_filetype] = OfficeIO.symbol(dll,b"archive_entry_filetype\0")
+        table[ar_entry_hardlink_w] = OfficeIO.symbol(dll,b"archive_entry_hardlink_w\0")
+        table[ar_entry_symlink_w] = OfficeIO.symbol(dll,b"archive_entry_symlink_w\0")
+        table[ar_entry_is_encrypted] = OfficeIO.symbol(dll,b"archive_entry_is_encrypted\0")
+        table[ar_entry_mtime_is_set] = OfficeIO.symbol(dll,b"archive_entry_mtime_is_set\0")
+        table[ar_entry_mtime] = OfficeIO.symbol(dll,b"archive_entry_mtime\0")
+        table[ar_write_new] = OfficeIO.symbol(dll,b"archive_write_new\0")
+        table[ar_write_set_format_zip] = OfficeIO.symbol(dll,b"archive_write_set_format_zip\0")
+        table[ar_write_set_bytes_per_block] = OfficeIO.symbol(dll,b"archive_write_set_bytes_per_block\0")
+        table[ar_write_set_format_option] = OfficeIO.symbol(dll,b"archive_write_set_format_option\0")
+        table[ar_write_open] = OfficeIO.symbol(dll,b"archive_write_open\0")
+        table[ar_write_header] = OfficeIO.symbol(dll,b"archive_write_header\0")
+        table[ar_write_data] = OfficeIO.symbol(dll,b"archive_write_data\0")
+        table[ar_write_finish_entry] = OfficeIO.symbol(dll,b"archive_write_finish_entry\0")
+        table[ar_write_close] = OfficeIO.symbol(dll,b"archive_write_close\0")
+        table[ar_write_free] = OfficeIO.symbol(dll,b"archive_write_free\0")
+        table[ar_entry_new] = OfficeIO.symbol(dll,b"archive_entry_new\0")
+        table[ar_entry_free] = OfficeIO.symbol(dll,b"archive_entry_free\0")
+        table[ar_entry_copy_pathname_w] = OfficeIO.symbol(dll,b"archive_entry_copy_pathname_w\0")
+        table[ar_entry_set_mtime] = OfficeIO.symbol(dll,b"archive_entry_set_mtime\0")
+        table[ar_entry_set_mode] = OfficeIO.symbol(dll,b"archive_entry_set_mode\0")
+        table[ar_entry_set_size] = OfficeIO.symbol(dll,b"archive_entry_set_size\0")
+        table[ar_read_support_format_7zip] = OfficeIO.symbol(dll,b"archive_read_support_format_7zip\0")
+        table[ar_read_support_format_tar] = OfficeIO.symbol(dll,b"archive_read_support_format_tar\0")
+        table[ar_read_support_filter_gzip] = OfficeIO.symbol(dll,b"archive_read_support_filter_gzip\0")
+        table[ar_read_support_filter_bzip2] = OfficeIO.symbol(dll,b"archive_read_support_filter_bzip2\0")
+        table[ar_read_support_filter_xz] = OfficeIO.symbol(dll,b"archive_read_support_filter_xz\0")
+        table[ar_read_support_filter_zstd] = OfficeIO.symbol(dll,b"archive_read_support_filter_zstd\0")
+        table[ar_read_add_passphrase] = OfficeIO.symbol(dll,b"archive_read_add_passphrase\0")
+        table[ar_read_has_encrypted_entries] = OfficeIO.symbol(dll,b"archive_read_has_encrypted_entries\0")
+        for i in 0..32 {
+            if table[i] == 0 {
+                let _ = OfficeIO.unload(dll)
+                return 0
+            }
+        }
+        1
+    }
+}
+
+fn ar_slot(api: u64, slot: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(api).read_at(slot)
+}
+
+fn ar_support(api: u64, reader: u64, slot: u64) -> bool needs { std.Unsafe, CodecApi } {
+    let fp = ar_slot(api,slot)
+    fp != 0 && CodecApi.call(fp,reader) == 0
+}
+
+fn archive_enable(api: u64, reader: u64, kind: i32) -> bool needs { std.Unsafe, CodecApi } {
+    if kind == 1 { return ar_support(api,reader,ar_read_support_format_zip) }
+    if kind == 2 {
+        let rar = ar_support(api,reader,ar_read_support_format_rar)
+        let rar5 = ar_support(api,reader,ar_read_support_format_rar5)
+        return rar || rar5
+    }
+    if kind < 3 || kind > 8 { return false }
+    if kind > 4 && !ar_support(api,reader,ar_read_support_format_tar) { return false }
+    // Types 3 through 8 occupy the contiguous optional reader slots.
+    ar_support(api,reader,ar_read_support_format_7zip+(kind-3).to_u64())
+}
+
+@export("lx_codec_reader")
+pub fn codec_reader(path: [u16], key: u64) -> u64 {
+    if path.len() < 2 || path[path.len()-1] != 0 { return 0 }
+    provide { std.Unsafe, CodecApi } {
+        let api = CodecApi.table()
+        if api == 0 { return 0 }
+        let reader = CodecApi.create(ar_slot(api,ar_read_new))
+        if reader == 0 { return 0 }
+        let password = ar_slot(api,ar_read_add_passphrase)
+        if !archive_enable(api,reader,archive_format(path[..path.len()-1])) ||
+            (key != 0 && (password == 0 || CodecApi.pair(password,reader,key) != 0)) ||
+            CodecApi.open(ar_slot(api,ar_read_open_filename_w),reader,path,65536) != 0 {
+            let _ = CodecApi.call(ar_slot(api,ar_read_free),reader)
+            return 0
+        }
+        reader
+    }
+}
+
+// ArchivePack is borrowed for one pack operation. The writer handle stays
+// in the record even after partial initialization for deterministic cleanup.
+fn codec_begin(ctx: u64, file: u64) -> i32 needs { std.Unsafe, CodecApi } {
+    let api = CodecApi.table()
+    if api == 0 { return 0 }
+    let zip = CodecApi.create(ar_slot(api,ar_write_new))
+    std.ffi.MutPtr.from_raw<u64>(ctx+8).write(zip)
+    if zip == 0 || CodecApi.call(ar_slot(api,ar_write_set_format_zip),zip) != 0 ||
+        CodecApi.block(ar_slot(api,ar_write_set_bytes_per_block),zip,0) != 0 ||
+        CodecApi.option(ar_slot(api,ar_write_set_format_option),zip,b"zip\0",b"hdrcharset\0",b"UTF-8\0") != 0 ||
+        CodecApi.begin(ar_slot(api,ar_write_open),zip,file,0,CodecApi.sendAddress(),0) != 0 { return 0 }
+    1
+}
+
+fn codec_end(ctx: u64) -> i32 needs { std.Unsafe, CodecApi } {
+    let handle = std.ffi.MutPtr.from_raw<u64>(ctx+8)
+    let zip = handle.read()
+    if zip == 0 { return 0 }
+    let api = CodecApi.table()
+    let status = CodecApi.call(ar_slot(api,ar_write_close),zip)
+    let _ = CodecApi.call(ar_slot(api,ar_write_free),zip)
+    handle.write(0)
+    if status == 0 { 1 } else { 0 }
+}
+
+fn codec_header(ctx: u64, path: [u16], dir: i32, length: u64, seconds: i64) -> i32 needs { std.Unsafe, CodecApi } {
+    let start = std.ffi.Ptr.from_raw<u64>(ctx+16).read()
+    if start >= path.len() { return 0 }
+    let api = CodecApi.table()
+    let zip = std.ffi.Ptr.from_raw<u64>(ctx+8).read()
+    let entry = CodecApi.create(ar_slot(api,ar_entry_new))
+    if entry == 0 { return 0 }
+    CodecApi.filename(ar_slot(api,ar_entry_copy_pathname_w),entry,path[start..])
+    CodecApi.mode(ar_slot(api,ar_entry_set_mode),entry,if dir != 0 { 0x41edu32 } else { 0x81a4u32 })
+    CodecApi.size(ar_slot(api,ar_entry_set_size),entry,length.to_i64())
+    CodecApi.stamp(ar_slot(api,ar_entry_set_mtime),entry,seconds,0)
+    let result = CodecApi.pair(ar_slot(api,ar_write_header),zip,entry)
+    CodecApi.dispose(ar_slot(api,ar_entry_free),entry)
+    if result == 0 { 1 } else { 0 }
+}
+
+fn codec_write(ctx: u64, data: [u8], length: u32) -> i32 needs { std.Unsafe, CodecApi } {
+    if length.to_u64() > data.len() { return 0 }
+    let zip = std.ffi.Ptr.from_raw<u64>(ctx+8).read()
+    let written = CodecApi.bytes(ar_slot(CodecApi.table(),ar_write_data),zip,data,length.to_u64())
+    if written == length.to_i64() { 1 } else { 0 }
+}
+
+fn codec_finish(ctx: u64) -> i32 needs { std.Unsafe, CodecApi } {
+    let zip = std.ffi.Ptr.from_raw<u64>(ctx+8).read()
+    if CodecApi.call(ar_slot(CodecApi.table(),ar_write_finish_entry),zip) == 0 { 1 } else { 0 }
+}
+
+
+@derive(Copy)
+@repr(C)
+struct CodecStream {
+    job: u64
+    reader: u64
+    entry: u64
+    status: i32
+    seen: u32
+}
+
+fn codec_next(ctx: u64, mut flags: u32, mut work: [u16]) -> i32 needs { std.Unsafe, CodecApi } {
+    let api = CodecApi.table()
+    let stream = std.ffi.MutPtr.from_raw<CodecStream>(ctx)
+    let s = stream.read()
+    let entry = 0u64
+    s.status = CodecApi.next(ar_slot(api,ar_read_next_header),s.reader,mut entry)
+    s.entry = entry
+    if s.status != 0 { stream.write(s); return s.status }
+    s.seen += 1
+    stream.write(s)
+    let kind = CodecApi.call(ar_slot(api,ar_entry_filetype),entry)
+    let raw = CodecApi.pointer(ar_slot(api,ar_entry_pathname_w),entry)
+    flags = 0
+    if CodecApi.selected(s.job,raw,if kind == 16384 { 1 } else { 0 },mut work) != 0 { flags = 1 }
+    if CodecApi.call(ar_slot(api,ar_entry_is_encrypted),entry) != 0 { flags = flags | 2 }
+    if kind == 32768 { flags = flags | 4 }
+    if kind == 16384 { flags = flags | 8 }
+    if CodecApi.pointer(ar_slot(api,ar_entry_hardlink_w),entry) != 0 ||
+       CodecApi.pointer(ar_slot(api,ar_entry_symlink_w),entry) != 0 { flags = flags | 16 }
+    0
+}
+
+fn codec_path(ctx: u64, dir: i32, mut work: [u16]) -> i32 needs { std.Unsafe, CodecApi } {
+    let s = std.ffi.Ptr.from_raw<CodecStream>(ctx).read()
+    let raw = CodecApi.pointer(ar_slot(CodecApi.table(),ar_entry_pathname_w),s.entry)
+    CodecApi.path(s.job,raw,dir,mut work)
+}
+
+fn codec_modified(ctx: u64, mut seconds: i64) -> i32 needs { std.Unsafe, CodecApi } {
+    let api = CodecApi.table()
+    let entry = std.ffi.Ptr.from_raw<CodecStream>(ctx).read().entry
+    if CodecApi.call(ar_slot(api,ar_entry_mtime_is_set),entry) == 0 { return 0 }
+    seconds = CodecApi.time(ar_slot(api,ar_entry_mtime),entry)
+    1
+}
+
+fn codec_read(ctx: u64, mut buffer: [u8]) -> i32 needs { std.Unsafe, CodecApi } {
+    let reader = std.ffi.Ptr.from_raw<CodecStream>(ctx).read().reader
+    let size = buffer.len()
+    CodecApi.read(ar_slot(CodecApi.table(),ar_read_data),reader,mut buffer,size).to_i32()
+}
+
+fn codec_start(ctx: u64) -> i32 needs { std.Unsafe, CodecApi } {
+    let stream = std.ffi.MutPtr.from_raw<CodecStream>(ctx)
+    let s = stream.read()
+    s.seen = 0
+    s.status = 0
+    s.entry = 0
+    s.reader = CodecApi.source(s.job)
+    stream.write(s)
+    if s.reader == 0 { return 0 }
+    if ar_slot(CodecApi.table(),ar_read_add_passphrase) == 0 { 1 } else { 2 }
+}
+
+fn codec_stop(ctx: u64) -> i32 needs { std.Unsafe, CodecApi } {
+    let stream = std.ffi.MutPtr.from_raw<CodecStream>(ctx)
+    let s = stream.read()
+    let api = CodecApi.table()
+    let encrypted = ar_slot(api,ar_read_has_encrypted_entries)
+    let unsupported = s.status < 0 && (s.seen == 0 || (encrypted != 0 && CodecApi.call(encrypted,s.reader) > 0))
+    let _ = CodecApi.call(ar_slot(api,ar_read_free),s.reader)
+    s.reader = 0
+    stream.write(s)
+    if unsupported { 1 } else { 0 }
+}
+
+// ar_valid_part handles ordinary device names. Windows collation can
+// additionally equate non-ASCII aliases with reserved DOS devices.
+fn archive_locale_safe(part: [u16]) -> bool needs { ArchiveCodec } {
+    if part.len() > 255 { return false }
+    let n = 0u64
+    let extended = false
+    while n < part.len() && part[n] != 46 && part[n] != 32 {
+        if part[n] >= 128 { extended = true }
+        n += 1
+    }
+    if !extended { return true }
+    let base = [0u16;256]
+    for i in 0..n { base[i] = part[i] }
+    if ArchiveCodec.same(base,[67u16,79,78,0]) == 0 || ArchiveCodec.same(base,[78u16,85,76,0]) == 0 ||
+        ArchiveCodec.same(base,[65u16,85,88,0]) == 0 || ArchiveCodec.same(base,[80u16,82,78,0]) == 0 ||
+        ArchiveCodec.same(base,[67u16,79,78,73,78,36,0]) == 0 ||
+        ArchiveCodec.same(base,[67u16,79,78,79,85,84,36,0]) == 0 ||
+        ArchiveCodec.same(base,[67u16,76,79,67,75,36,0]) == 0 { return false }
+    if n == 4 && (ArchiveCodec.prefix(base,[67u16,79,77,0],3) == 0 ||
+                  ArchiveCodec.prefix(base,[76u16,80,84,0],3) == 0) {
+        let c = base[3]
+        if (c >= 48 && c <= 57) || c == 185 || c == 178 || c == 179 { return false }
+    }
+    true
+}
+
+@export("lx_codec_component")
+pub fn codec_component(name: [u16]) -> i32 {
+    provide { ArchiveCodec } {
+        if ar_valid_part(name) && archive_locale_safe(name) { 1 } else { 0 }
+    }
+}
+
+@export("lx_codec_normalize")
+pub fn codec_normalize(raw: [u16], mut out: [u16], directory: i32) -> u64 {
+    let count = archive_canonical(raw,mut out,directory)
+    if count == 0 { return 0 }
+    provide { ArchiveCodec } {
+        let start = 0u64
+        for i in 0..count {
+            if out[i] == 47 || out[i] == 0 {
+                if !archive_locale_safe(out[start..i]) { return 0 }
+                start = i+1
+            }
+        }
+        count
+    }
+}
+
+@export("lx_codec_destination")
+pub fn codec_destination(root: [u16], name: [u16], directory: i32, mut work: [u16]) -> i32 {
+    let start = root.len()+1
+    if root.len() == 0 || start >= work.len() { return 0 }
+    for i in 0..root.len() { work[i] = root[i] }
+    work[root.len()] = 92
+    let units = codec_normalize(name,mut work[start..],directory)
+    if units == 0 { return 0 }
+    archive_folders(mut work[..start+units],start)
+}
+
+@export("lx_codec_selected")
+pub fn codec_selected(raw: [u16], directory: i32, selection: [u16], mut work: [u16]) -> i32 {
+    let count = codec_normalize(raw,mut work,directory)
+    if count <= 1 { return 0 }
+    archive_selected(work[..count-1],selection)
+}
+
+@export("lx_codec_send")
+pub fn codec_send(zip: u64, file: u64, data: u64, size: u64) -> i64 {
+    if size > 4294967295 { return -1 }
+    provide { ArchiveCodec } {
+        let done = 0u32
+        if ArchiveCodec.write(file,data,size.to_u32(),mut done,0) == 0 || done.to_u64() != size { return -1 }
+        size.to_i64()
+    }
+}
+
+// Keep the password in the job until its native secure erasure. Ownership
+// passes back to the UI after the worker has posted the completion message.
+@export("lx_codec_discard")
+pub fn codec_discard(job: u64) {
+    if job == 0 { return }
+    provide { ArchiveCodec, ArchiveJobs, std.Unsafe } {
+        let state = std.ffi.Ptr.from_raw<ArchiveJobState>(job+archive_state_at).read()
+        if state.names != 0 {
+            let names = std.ffi.Ptr.from_raw<u64>(state.names)
+            for i in 0..state.count.to_u64() { ArchiveCodec.release(names.read_at(i)) }
+            ArchiveCodec.release(state.names)
+        }
+        if state.selection != 0 { ArchiveCodec.release(state.selection) }
+        ArchiveJobs.erase(job)
+        ArchiveCodec.release(job)
+    }
+}
+
+fn archive_base_length(name: [u16]) -> u64 {
+    let n = name.len()
+    while n > 1 {
+        n -= 1
+        if name[n] == 46 { return n }
+    }
+    name.len()
+}
+
+@export("lx_codec_pack")
+pub fn codec_pack(ctx: u64, count: i32, source: [u16], name: [u16], fallback: [u16],
+                 mut out: [u16], mut work: [u16], mut buffer: [u8]) -> i32 {
+    let n = archive_base_length(name)
+    if count == 1 && n <= 230 && codec_component(name[..n]) != 0 {
+        return pack_job(ctx,count,source,name[..n],mut out,mut work,mut buffer)
+    }
+    pack_job(ctx,count,source,fallback,mut out,mut work,mut buffer)
+}
+
+@export("lx_codec_preview")
+pub fn codec_preview(path: [u16], mut out: [u16]) {
+    let reader = codec_reader(path,0)
+    let used = 0u64
+    let footer = if reader != 0 { archive_preview(reader,mut out,mut used) } else { 576 }
+    provide { std.Unsafe, CodecApi, ArchiveCodec, Windows } {
+        if reader != 0 { let _ = CodecApi.call(ar_slot(CodecApi.table(),ar_read_free),reader) }
+        if footer != 0 && used < out.len() {
+            let room = (out.len()-used).to_i32()
+            let _ = ArchiveCodec.copy(mut out[used..],Windows.string(footer),room)
+        }
+    }
+}
+
+@export("lx_codec_unpack")
+pub fn codec_unpack(ctx: u64, job: u64, source: [u16], key: i32, wanted: i32,
+                    mut out: [u16], mut work: [u16], mut buffer: [u8]) -> i32 {
+    let result = unpack_job(ctx,source,key,wanted,mut out,mut work,mut buffer)
+    provide { std.Unsafe } {
+        let state = std.ffi.MutPtr.from_raw<ArchiveJobState>(job+archive_state_at)
+        let record = state.read()
+        record.external = if result == -2 { 1 } else { 0 }
+        record.ask_key = if result == -3 { 1 } else { 0 }
+        record.invalid_key = if result == -4 { 1 } else { 0 }
+        state.write(record)
+    }
+    if result == 1 { 1 } else { 0 }
+}
+
+test "ZIP target names preserve dotfiles and strip only the last extension" {
+    assert archive_base_length([46u16,97,98]) == 3
+    assert archive_base_length([97u16,46,98,46,99]) == 3
+    assert archive_base_length([97u16]) == 1
+}

@@ -19,7 +19,6 @@ struct UsageState {
 }
 
 extern service UsageWindow {
-    fn refresh(ctx: u64, timer: i32) -> i32 = "lx_usage_refresh"
     fn caption(ctx: u64, index: i32, percent: u32, @ptr mut size: [u16], @ptr mut text: [u16]) -> u64 = "lx_usage_caption"
     fn highlight() -> u32 = "lx_usage_highlight"
     fn frame(dc: u64, rect: WinRect, brush: u64) -> i32 = "FrameRect"
@@ -182,10 +181,10 @@ fn usage_input(hwnd: u64, msg: u32, w: u64, l: u64, ctx: u64) needs { std.Unsafe
 
 @export("lx_win_usage")
 pub fn usage_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { std.Unsafe, Windows, UsageWindow, Drawing } {
+    provide { std.Unsafe, Windows, UsageWindow, Drawing, SizePanel } {
         let ctx = window_context(hwnd,msg,l)
         if ctx != 0 && msg != 130 && msg != 2 && msg != 16 {
-            let change = UsageWindow.refresh(ctx,if msg == 0x113 { 1 } else { 0 })
+            let change = usage_refresh(ctx,msg == 0x113)
             if change < 0 {
                 let _ = UsageWindow.post(hwnd,16,0,0)
                 return Windows.defaultProc(hwnd,msg,w,l)

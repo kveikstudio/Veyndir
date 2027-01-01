@@ -42,12 +42,11 @@ extern void lx_job_reset(WorkerPool *);
 extern int lx_job_submit(WorkerPool *,LPTHREAD_START_ROUTINE,Job *,int);
 void lx_job_metadata(void){exposeCloudMetadata();}
 void lx_job_discard(Job *j){discard(j);}
-int lx_job_run(Job *j)
-{
-    if(j->generation!=generation) return 0;
-    j->total=measureJob(j);
-    return j->generation==generation && PostMessageW(win,DONE,0,(LPARAM)j);
-}
+_Static_assert(sizeof(Job)==66632 && offsetof(Job,generation)==0 && offsetof(Job,id)==4 &&
+    offsetof(Job,total)==16,"Blood job ABI");
+LONG lx_size_generation(void){return generation;}
+HWND lx_size_owner(void){return win;}
+U lx_size_measure(Job *j){return measureJob(j);}
 static LONG resetJobs(void)
 {
     currentGroup=0;
@@ -65,20 +64,9 @@ static int submitJob(Job *j)
 extern void lx_size_schedule(Row **,size_t,Row **,size_t,int *,int,int,HWND,int);
 extern int lx_size_refresh(Row **,size_t);
 
-int lx_size_submit(Row *r)
-{
-    Job *j=calloc(1,sizeof *j);
-    if(j && SUCCEEDED(join(j->path,cwd,r->name))){
-        j->generation=generation;
-        j->id=r->rowId;
-        if(submitJob(j)){r->rowId=-1;return 1;}
-    }
-    free(j);
-    r->state=3;
-    dirty=1;
-    pending--;
-    return 0;
-}
+int lx_size_prepare(Job *j,Row *r){return SUCCEEDED(join(j->path,cwd,r->name));}
+int lx_size_enqueue(Job *j){return submitJob(j);}
+void lx_size_failed(void){dirty=1;pending--;}
 static void schedule(void)
 {
     if(pending) lx_size_schedule(rows,count,view,visible,&nextRow,active,pending,list,gallery);

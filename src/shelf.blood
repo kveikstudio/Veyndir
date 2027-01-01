@@ -3,6 +3,13 @@ namespace veyndir
 // Paths and identity stamps are owned by the window. Only successful
 // shell transfers set bits in the temporary Blood completion mask.
 extern service ShelfPort {
+    fn summary(@ptr mut text: [u16], mut status: u64, added: i32, duplicate: i32, skipped: i32) -> u64 = "lx_shelf_summary"
+    fn changed() = "lx_shelf_changed_ui"
+    fn setText(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    fn alert(hwnd: u64, @ptr text: [u16], caption: u64, flags: u32) -> i32 = "MessageBoxW"
+    fn finish() -> i32 = "lx_shelf_finish"
+    fn prompt(@ptr mut text: [u16]) = "lx_shelf_prompt"
+    fn report(@ptr mut text: [u16], transferred: i32, missing: i32) = "lx_shelf_report"
     fn next(row: i32) -> i32 = "lx_shelf_next"
     fn candidate(row: i32, @ptr mut path: [u16]) -> i32 = "lx_shelf_candidate"
     fn stored(index: i32) -> u64 = "lx_shelf_stored"
@@ -12,14 +19,82 @@ extern service ShelfPort {
     fn duplicate(@ptr path: [u16]) -> u64 = "_wcsdup"
     fn reserve(address: u64, bytes: u64) -> u64 = "realloc"
     fn free(address: u64) = "free"
-    fn status(added: i32, duplicate: i32, skipped: i32) = "lx_shelf_status"
     fn probe(row: i32) -> i32 = "lx_shelf_probe"
     fn nested(parent: i32, row: i32) -> i32 = "lx_shelf_nested"
-    fn confirm() -> i32 = "lx_shelf_confirm"
     fn destination() -> i32 = "lx_shelf_destination"
     fn execute(@ptr paths: [u64], @ptr mut completed: [u8], moving: i32) -> i32 = "lx_shelf_execute"
     fn resize(kept: i32) = "lx_shelf_resize"
-    fn report(done: i32, result: i32) = "lx_shelf_report"
+}
+
+
+// The modal shelf may re-enter through window notifications. Balance the
+// guard even when the command does not belong to this dialog.
+@export("lx_shelf_dispatch")
+pub fn shelf_dispatch(command: i32, count: i32, mut running: i32) -> i32 {
+    if running != 0 { return 1 }
+    running = 1
+    let handled = shelfAction(command,count)
+    running = 0
+    handled
+}
+
+@export("lx_shelf_changed")
+pub fn shelf_changed(buttons: [u64]) {
+    provide { Drawing } {
+        for i in 0..buttons.len() {
+            if buttons[i] != 0 { let _ = Drawing.invalidate(buttons[i],0,1) }
+        }
+    }
+}
+
+@export("lx_shelf_check")
+pub fn shelf_check(raw: u64, path: [u16], cwd: [u16], expected: UndoStamp) -> i32 {
+    if path.len() < 2 || stamp_matches(path,undo_move,expected) == 0 { return 0 }
+    shelf_relation(raw,path[..path.len()-1],cwd,if (expected.attrs & 16) != 0 { 1 } else { 0 })
+}
+
+@export("lx_shelf_target")
+pub fn shelf_target(path: [u16], expected: UndoStamp, valid: i32) -> i32 {
+    if valid == 0 || (expected.attrs & 16) == 0 { return 0 }
+    stamp_matches(path,undo_move,expected)
+}
+
+@export("lx_shelf_shrink")
+pub fn shelf_shrink(kept: i32, mut count: i32, mut capacity: i32, mut entries: u64) {
+    count = kept
+    if kept == 0 {
+        provide { ShelfPort } { ShelfPort.free(entries) }
+        entries = 0
+        capacity = 0
+    }
+}
+
+fn shelf_status(added: i32, duplicate: i32, skipped: i32) needs { ShelfPort, Windows } {
+    let message = [0u16;300]
+    let status = 0u64
+    let owner = ShelfPort.summary(mut message,mut status,added,duplicate,skipped)
+    let _ = Windows.stop(owner,2)
+    let _ = ShelfPort.setText(status,message)
+    ShelfPort.changed()
+}
+
+fn shelf_report(transferred: i32, result: i32) needs { ShelfPort, ShelfWindow, Windows } {
+    let v = ShelfUi {}
+    ShelfWindow.info(mut v)
+    let missing = ShelfPort.finish()
+    if v.count == 0 && missing == 0 { return }
+    let text = [0u16;640]
+    ShelfPort.report(mut text,transferred,missing)
+    let flags = if result == 0 || missing != 0 { 48u32 } else { 64u32 }
+    let _ = ShelfPort.alert(v.hwnd,text,Windows.string(120),flags)
+}
+
+fn shelf_confirm() -> bool needs { ShelfPort, ShelfWindow, Windows } {
+    let v = ShelfUi {}
+    ShelfWindow.info(mut v)
+    let prompt = [0u16;33024]
+    ShelfPort.prompt(mut prompt)
+    ShelfPort.alert(v.hwnd,prompt,Windows.string(190),0x124) == 6
 }
 
 fn shelf_capacity(count: i32, allocated: i32) -> i32 {
@@ -106,7 +181,7 @@ pub fn shelf_relation(address: u64, path: [u16], other: [u16], folder: i32) -> i
 
 @export("lx_shelf_add")
 pub fn shelfAddRows(visible: i32, initial: i32, capacity: i32) {
-    provide { std.Unsafe, ShelfPort, FileIdentity, FileBytes } {
+    provide { std.Unsafe, ShelfPort, FileIdentity, FileBytes, Windows } {
         if initial < 0 || capacity < initial { return }
         let count = initial
         let allocated = capacity
@@ -121,7 +196,7 @@ pub fn shelfAddRows(visible: i32, initial: i32, capacity: i32) {
             else { duplicate += 1 }
             row = ShelfPort.next(row)
         }
-        ShelfPort.status(added, duplicate, skipped)
+        shelf_status(added, duplicate, skipped)
     }
 }
 
@@ -186,7 +261,7 @@ fn shelfCompact(count: i32, completed: [u8], clearAll: bool) -> i32 needs { std.
 fn shelfTransferRows(count: i32, moving: i32) needs { std.Unsafe, ShelfPort, Windows, Drawing, ShelfWindow } {
     if count <= 0 || !shelfReady(count, moving, false) { return }
     if moving != 0 {
-        if ShelfPort.confirm() == 0 || !shelfReady(count, moving, true) { return }
+        if !shelf_confirm() || !shelfReady(count, moving, true) { return }
     }
     if ShelfPort.destination() == 0 {
         shelfWarning(-1, 192)
@@ -198,7 +273,7 @@ fn shelfTransferRows(count: i32, moving: i32) needs { std.Unsafe, ShelfPort, Win
     let result = ShelfPort.execute(paths,mut completed,moving)
     let done = shelfCompact(count,completed,false)
     if result < 0 && done == 0 { return }
-    ShelfPort.report(done, result)
+    shelf_report(done, result)
     if done == count { shelfClose() }
 }
 

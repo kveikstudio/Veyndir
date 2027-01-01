@@ -23,12 +23,16 @@ typedef struct {
 } CompareJob;
 enum { CMP_LEFT=1,CMP_RIGHT,CMP_TYPE,CMP_NEW_LEFT,CMP_NEW_RIGHT,CMP_SIZE,CMP_SKIP };
 
-static void compareRelease(CompareJob *c)
-{
-    if(InterlockedDecrement(&c->refs)) return;
-    for(int i=0;i<c->stats.used;i++) free(c->diffs[i]);
-    free(c);
-}
+_Static_assert(sizeof(CompareJob)==163912 && offsetof(CompareJob,stats)==16 &&
+    offsetof(CompareStats,used)==0 && offsetof(CompareJob,diffs)==48 &&
+    offsetof(CompareJob,a)==32816 && offsetof(CompareJob,b)==98352 &&
+    offsetof(CompareJob,ui)==163888 && offsetof(CompareControls,table)==0,"Blood compare job ABI");
+extern void lx_cmp_release(CompareJob *);
+extern DWORD WINAPI lx_cmp_worker(void *);
+#define compareRelease lx_cmp_release
+#define compareWorker lx_cmp_worker
+int lx_cmp_unref(CompareJob *c){return InterlockedDecrement(&c->refs);}
+void lx_cmp_ready(CompareJob *c){InterlockedExchange(&c->ready,1);}
 _Static_assert(sizeof(CompareStats)==32 && sizeof(CompareStamp)==24 && offsetof(CompareStamp,time)==8 &&
     offsetof(CompareStamp,attr)==16 && offsetof(CompareDiff,reason)==48 &&
     offsetof(CompareDiff,name)==52 && sizeof(CompareDiff)==56 && N==32768,"Blood comparison ABI");
@@ -40,16 +44,8 @@ static void compareRun(CompareJob *c)
 {
     lx_compare(c,&c->stats,c->diffs,ARRAYSIZE(c->diffs),c->a,N,c->b,N);
 }
-static DWORD WINAPI compareWorker(void *arg)
-{
-    CompareJob *c=arg;
-    exposeCloudMetadata();
-    SetThreadPriority(GetCurrentThread(),THREAD_MODE_BACKGROUND_BEGIN);
-    compareRun(c);
-    InterlockedExchange(&c->ready,1);
-    compareRelease(c);
-    return 0;
-}
+void lx_cmp_run(CompareJob *c){compareRun(c);}
+int lx_cmp_roots(CompareJob *c){return lx_compare_root(c->a,N) && lx_compare_root(c->b,N);}
 static void compareValue(WCHAR *s,CompareStamp *v)
 {
     if(!v->kind) { StringCchCopyW(s,96,L"—"); return; }
@@ -85,17 +81,11 @@ int lx_cmp_summary(CompareJob *c,WCHAR *summary,size_t capacity)
                      c->stats.used-c->stats.skips,c->stats.skips+c->stats.tooLong);
     return c->stats.used;
 }
-static HWND compareDialog(CompareJob *c)
-{
-    HWND h=lx_window_popup(win,L"VeyndirCompare",lx_win_compare,505,1120,640,white,0,
-        WS_EX_CONTROLPARENT,WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_CLIPCHILDREN,0,c);
-    if(!h) return NULL;
-    CompareControls ui={0};
-    if(!lx_compare_controls(h,c->a,c->b,&ui)) { DestroyWindow(h); return NULL; }
-    c->ui=ui;
-    return h;
-}
-static int comparePick(WCHAR *out)
+extern HWND lx_cmp_window(CompareJob *,HWND,const WCHAR *,WNDPROC,HBRUSH);
+void lx_cmp_commit(CompareJob *c,const CompareControls *ui){c->ui=*ui;}
+HWND lx_cmp_dialog(CompareJob *c){return lx_cmp_window(c,win,L"VeyndirCompare",lx_win_compare,white);}
+#define compareDialog lx_cmp_dialog
+int lx_cmp_pick(WCHAR *out)
 {
     IFileOpenDialog *dialog=NULL;
     IShellItem *selection=NULL;
@@ -113,32 +103,8 @@ static int comparePick(WCHAR *out)
     IFileOpenDialog_Release(dialog);
     return ok;
 }
+extern void lx_cmp_open(HWND,const WCHAR *,const WCHAR *,LPTHREAD_START_ROUTINE,int *);
 static void compareOpen(const WCHAR *other)
 {
-    CompareJob *c=calloc(1,sizeof *c);
-    if(!c) { issue(UI(513)); return; }
-    c->refs=1;
-    busy++;
-    cp(c->a,cwd);
-    if(other && *other) cp(c->b,other);
-    else if(!comparePick(c->b)) goto finish;
-    if(!lx_compare_root(c->a,N) || !lx_compare_root(c->b,N)) {
-        issue(UI(514));
-        goto finish;
-    }
-    HWND h=compareDialog(c);
-    if(!h) { issue(UI(515)); goto finish; }
-    InterlockedIncrement(&c->refs);
-    HANDLE thread=CreateThread(NULL,0,compareWorker,c,0,NULL);
-    if(!thread || !SetTimer(h,1,100,NULL)) {
-        if(thread) CloseHandle(thread); else compareRelease(c);
-        DestroyWindow(h); issue(UI(516)); goto finish;
-    }
-    CloseHandle(thread);
-    lx_modal_begin(win,h,c->ui.table);
-    lx_dialog(D_STANDARD,h,NULL,NULL);
-    lx_modal_end(win,h,NULL);
-finish:
-    busy--;
-    compareRelease(c);
+    lx_cmp_open(win,cwd,other,compareWorker,&busy);
 }

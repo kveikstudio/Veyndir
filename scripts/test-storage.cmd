@@ -10,7 +10,8 @@ if not exist "%LOCALAPPDATA%" mkdir "%LOCALAPPDATA%"
 rem Run scripts/build.ps1 -CompileOnly once to populate the pinned tools and locale header.
 if not exist ".build\compiler\bin\blood.exe" exit /b 1
 if not exist "native\locales.generated.h" exit /b 1
-set "PROBE=.build\storage-%RANDOM%-%RANDOM%"
+for /f %%I in ('pwsh -NoProfile -Command "[guid]::NewGuid().ToString()"') do set "PROBE=.build\storage-%%I"
+if not defined PROBE exit /b 1
 mkdir "%PROBE%" || exit /b 1
 xcopy src "%PROBE%\src" /E /I /Y >nul || exit /b 1
 xcopy native "%PROBE%\native" /E /I /Y >nul || exit /b 1

@@ -30,7 +30,6 @@ pub fn pane_key(focus: i32, key: i32, ctrl: i32, alt: i32, repeated: i32) -> i32
 
 extern service PaneRows {
     fn active(serial: i32) -> i32 = "lx_pane_active"
-    fn append(ctx: u64, @ptr data: [u16], grow: i32) -> i32 = "lx_pane_append"
     fn sort(ctx: u64) = "lx_pane_sort"
 }
 
@@ -52,7 +51,7 @@ pub fn pane_path(path: [u16], mut target: [u16]) -> i32 {
 
 // One worker owns the new rows until publication. Discard its result on
 // cancellation. The UI can keep using the previous snapshot throughout.
-fn pane_scan(ctx: u64, path: [u16], serial: i32, hidden: i32, mut watch: u64) -> i32 needs { Directory, PaneRows } {
+fn pane_scan(ctx: u64, path: [u16], serial: i32, hidden: i32, mut watch: u64) -> i32 needs { Directory, PaneRows, RowMemory, std.Unsafe } {
     if path.len() < 4 || path[path.len()-1] != 0 || PaneRows.active(serial) == 0 { return 1 }
     if path[1] == 58 && Directory.drive([path[0],58,92,0]) == 3 {
         watch = Directory.watch(path,0,19)
@@ -72,7 +71,7 @@ fn pane_scan(ctx: u64, path: [u16], serial: i32, hidden: i32, mut watch: u64) ->
                 capacity = if capacity == 0 { 128 } else { capacity*2 }
                 grow = capacity
             }
-            if PaneRows.append(ctx,data,grow) == 0 { break }
+            if !pane_append(ctx,data,grow) { break }
             count += 1
         }
         if Directory.next(handle,mut data) == 0 {
@@ -87,7 +86,7 @@ fn pane_scan(ctx: u64, path: [u16], serial: i32, hidden: i32, mut watch: u64) ->
 
 @export("lx_pane_read")
 pub fn pane_read(ctx: u64, path: [u16], serial: i32, hidden: i32, mut watch: u64) -> i32 {
-    provide { Directory, PaneRows } { pane_scan(ctx,path,serial,hidden,mut watch) }
+    provide { Directory, PaneRows, RowMemory, std.Unsafe } { pane_scan(ctx,path,serial,hidden,mut watch) }
 }
 
 test "right pane accepts absolute roots and shares but rejects relative paths" {

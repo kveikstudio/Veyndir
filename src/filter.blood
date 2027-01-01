@@ -33,8 +33,8 @@ pub fn threshold(text: [u16]) -> u64 {
 }
 
 // For size ordering, unknown sizes always stay at the end.
-@export("lx_rank")
-pub fn rank(key: i32, desc: i32, a: u64, b: u64, attr_a: u32, attr_b: u32, state_a: i32, state_b: i32) -> i32 {
+
+fn rank(key: i32, desc: i32, a: u64, b: u64, attr_a: u32, attr_b: u32, state_a: i32, state_b: i32) -> i32 {
     if key != 1 {
         if (attr_a & 16) != (attr_b & 16) { return if (attr_a & 16) != 0 { -1 } else { 1 } }
     } else {

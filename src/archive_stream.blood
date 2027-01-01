@@ -3,15 +3,9 @@ namespace veyndir
 // A read session owns one libarchive handle, the current entry and at
 // most one new output file. IO calls borrow that session synchronously.
 extern service ArchiveStream {
-    fn header(ctx: u64, mut flags: u32, @ptr mut work: [u16]) -> i32 = "lx_ar_header"
     fn skip(ctx: u64) = "lx_ar_skip"
-    fn path(ctx: u64, directory: i32, @ptr mut work: [u16]) -> i32 = "lx_ar_path"
-    fn begin(ctx: u64) -> i32 = "lx_ar_begin"
-    fn end(ctx: u64) -> i32 = "lx_ar_end"
     fn wipe(@ptr mut buffer: [u8]) = "lx_ar_wipe"
     fn removeDir(@ptr path: [u16]) -> i32 = "RemoveDirectoryW"
-    fn read(ctx: u64, @ptr mut data: [u8], capacity: u32) -> i32 = "lx_ar_read"
-    fn modified(ctx: u64, mut seconds: i64) -> i32 = "lx_ar_modified"
 }
 
 // Header bits: selected, encrypted, regular, directory, linked.
@@ -38,11 +32,11 @@ fn archive_time(seconds: i64) -> u64 {
     (seconds+11644473600i64).to_u64()*10000000
 }
 
-fn finish_entry(ctx: u64, file: u64, complete: i32) -> bool needs { ArchiveStream, FileBytes } {
+fn finish_entry(ctx: u64, file: u64, complete: i32) -> bool needs { std.Unsafe, CodecApi, ArchiveStream, FileBytes } {
     if complete == 0 { let _ = discard_output(file) }
     else {
         let seconds = 0i64
-        if ArchiveStream.modified(ctx,mut seconds) != 0 {
+        if codec_modified(ctx,mut seconds) != 0 {
             let ticks = archive_time(seconds)
             if ticks != 0 || seconds == -11644473600i64 {
                 let _ = FileBytes.time(file,0,0,[ticks])
@@ -52,13 +46,13 @@ fn finish_entry(ctx: u64, file: u64, complete: i32) -> bool needs { ArchiveStrea
     FileBytes.release(file) != 0
 }
 
-fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, wanted: i32, mut buffer: [u8], mut work: [u16]) -> i32 needs { ArchiveStream, FileBytes } {
+fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, wanted: i32, mut buffer: [u8], mut work: [u16]) -> i32 needs { std.Unsafe, CodecApi, ArchiveStream, FileBytes } {
     if buffer.len() != 65536 { return 0 }
     let matched = false
     let total = 0u64
     for i in 0..100001 {
         let flags = 0u32
-        let status = ArchiveStream.header(ctx,mut flags,mut work)
+        let status = codec_next(ctx,mut flags,mut work)
         if status == 1 { return if verify != 0 || wanted == 0 || matched { 1 } else { 0 } }
         if status != 0 || i == 100000 { return 0 }
         let action = archive_action(flags,verify,zip,supports,key)
@@ -67,7 +61,7 @@ fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, want
         if action == 1 { ArchiveStream.skip(ctx); continue }
         let file = 0u64
         if action != 4 {
-            if ArchiveStream.path(ctx,if action == 2 { 1 } else { 0 },mut work) == 0 { return 0 }
+            if codec_path(ctx,if action == 2 { 1 } else { 0 },mut work) == 0 { return 0 }
             matched = true
             if action == 2 { continue }
             // GENERIC_WRITE | DELETE, CREATE_NEW, OPEN_REPARSE_POINT.
@@ -76,7 +70,7 @@ fn archive_stream(ctx: u64, verify: i32, zip: i32, supports: i32, key: i32, want
         }
         let complete = 0i32
         while true {
-            let n = ArchiveStream.read(ctx,mut buffer,65536)
+            let n = codec_read(ctx,mut buffer)
             if n == 0 { complete = 1; break }
             if n < 0 {
                 if verify != 0 { return -4 }
@@ -104,30 +98,30 @@ fn archive_stem(path: [u16], kind: i32) -> u64 {
 // A successful preflight closes the reader, erases the shared buffer and
 // reopens the source. Never create output before password verification.
 fn archive_unpack(ctx: u64, source: [u16], key: i32, wanted: i32, mut out: [u16],
-                  mut work: [u16], mut buffer: [u8]) -> i32 needs { ArchiveStream, FileBytes, Ui } {
+                  mut work: [u16], mut buffer: [u8]) -> i32 needs { std.Unsafe, CodecApi, ArchiveStream, FileBytes, Ui } {
     if work.len() != 32768 || out.len() != 32768 || buffer.len() != 65536 { return 0 }
     let kind = archive_format(source)
     let external = kind == 2 || kind == 3
     let zip = if kind == 1 { 1i32 } else { 0i32 }
     if zip != 0 {
-        let reader = ArchiveStream.begin(ctx)
+        let reader = codec_start(ctx)
         if reader == 0 { return 0 }
         let checked = archive_stream(ctx,1,zip,reader-1,key,0,mut buffer,mut work)
-        let _ = ArchiveStream.end(ctx)
+        let _ = codec_stop(ctx)
         ArchiveStream.wipe(mut buffer)
         if checked != 1 { return checked }
     }
     let stem = archive_stem(source,kind)
     if stem == 0 || kind == 0 { return 0 }
-    let reader = ArchiveStream.begin(ctx)
+    let reader = codec_start(ctx)
     if reader == 0 { return if external { -2 } else { 0 } }
     if archive_create_dir(source[..stem],mut out) == 0 {
         out[0] = 0
-        let _ = ArchiveStream.end(ctx)
+        let _ = codec_stop(ctx)
         return 0
     }
     let result = archive_stream(ctx,0,zip,reader-1,key,wanted,mut buffer,mut work)
-    let unsupported = ArchiveStream.end(ctx)
+    let unsupported = codec_stop(ctx)
     if result == 1 { return 1 }
     if ArchiveStream.removeDir(out) != 0 { out[0] = 0 }
     if external && unsupported != 0 { -2 } else { result }
@@ -136,7 +130,7 @@ fn archive_unpack(ctx: u64, source: [u16], key: i32, wanted: i32, mut out: [u16]
 @export("lx_archive_unpack")
 pub fn unpack_job(ctx: u64, source: [u16], key: i32, wanted: i32, mut out: [u16],
                   mut work: [u16], mut buffer: [u8]) -> i32 {
-    provide { ArchiveStream, FileBytes, Ui } {
+    provide { std.Unsafe, CodecApi, ArchiveStream, FileBytes, Ui } {
         archive_unpack(ctx,source,key,wanted,mut out,mut work,mut buffer)
     }
 }
@@ -251,18 +245,13 @@ fn pack_close_file(file: u64, ok: i32) -> i32 needs { FileBytes } {
 // Creation uses one scratch path and bounded stack cursors. The codec
 // consumes bytes only after a handle check of file type and length.
 extern service ArchivePack {
-    fn begin(ctx: u64, file: u64) -> i32 = "lx_pack_begin"
-    fn end(ctx: u64) -> i32 = "lx_pack_end"
     fn selectItem(ctx: u64, index: i32, @ptr mut path: [u16]) -> i32 = "lx_pack_select"
     fn skip(ctx: u64) = "lx_pack_skip"
-    fn header(ctx: u64, @ptr path: [u16], dir: i32, length: u64, seconds: i64) -> i32 = "lx_pack_header"
-    fn write(ctx: u64, @ptr data: [u8], length: u32) -> i32 = "lx_pack_write"
-    fn finish(ctx: u64) -> i32 = "lx_pack_finish"
 }
 
 // Recheck the opened file before writing. A replacement link must never
 // redirect an in-progress pack. The only payload storage is the job buffer.
-fn pack_data(ctx: u64, file: u64, length: u64, mut buffer: [u8]) -> bool needs { ArchivePack, FileBytes } {
+fn pack_data(ctx: u64, file: u64, length: u64, mut buffer: [u8]) -> bool needs { std.Unsafe, CodecApi, ArchivePack, FileBytes } {
     let info = [0u32;13]
     if FileBytes.inspect(file,mut info) == 0 || (info[0] & 1040) != 0 ||
        file_length(info[8],info[9]) != length { return false }
@@ -270,20 +259,20 @@ fn pack_data(ctx: u64, file: u64, length: u64, mut buffer: [u8]) -> bool needs {
     while remaining > 0 {
         let got = 0u32
         if FileBytes.read(file,mut buffer,buffer.len().to_u32(),mut got,0) == 0 ||
-           got == 0 || got.to_u64() > remaining || ArchivePack.write(ctx,buffer,got) == 0 { return false }
+           got == 0 || got.to_u64() > remaining || codec_write(ctx,buffer,got) == 0 { return false }
         remaining -= got.to_u64()
     }
     true
 }
 
-fn pack_entry(ctx: u64, path: [u16], mut buffer: [u8]) -> i32 needs { ArchivePack, FileBytes } {
+fn pack_entry(ctx: u64, path: [u16], mut buffer: [u8]) -> i32 needs { std.Unsafe, CodecApi, ArchivePack, FileBytes } {
     let meta = [0u32;9]
     if FileBytes.metadata(path,0,mut meta) == 0 { return 0 }
     if (meta[0] & 1024) != 0 { ArchivePack.skip(ctx); return 1 }
     let dir = (meta[0] & 16) != 0
     let bytes = if dir { 0u64 } else { file_length(meta[7],meta[8]) }
     let seconds = (file_length(meta[6],meta[5])/10000000).to_i64()-11644473600i64
-    if ArchivePack.header(ctx,path,if dir { 1 } else { 0 },bytes,seconds) == 0 { return 0 }
+    if codec_header(ctx,path,if dir { 1 } else { 0 },bytes,seconds) == 0 { return 0 }
     if !dir {
         // GENERIC_READ, share read, OPEN_EXISTING, sequential and open-reparse-point.
         let file = FileBytes.open(path,0x80000000,1,0,3,0x08200000,0)
@@ -292,11 +281,11 @@ fn pack_entry(ctx: u64, path: [u16], mut buffer: [u8]) -> i32 needs { ArchivePac
         let _ = FileBytes.release(file)
         if !ok { return 0 }
     }
-    if ArchivePack.finish(ctx) == 0 { return 0 }
+    if codec_finish(ctx) == 0 { return 0 }
     if dir { 2 } else { 1 }
 }
 
-fn pack_tree(ctx: u64, mut path: [u16], used: u64, mut buffer: [u8], depth: i32) -> bool needs { ArchivePack, Directory, FileBytes } {
+fn pack_tree(ctx: u64, mut path: [u16], used: u64, mut buffer: [u8], depth: i32) -> bool needs { std.Unsafe, CodecApi, ArchivePack, Directory, FileBytes } {
     if depth > 128 || used == 0 || used >= path.len() { return false }
     let kind = pack_entry(ctx,path,mut buffer)
     if kind <= 1 { return kind == 1 }
@@ -326,7 +315,7 @@ fn pack_tree(ctx: u64, mut path: [u16], used: u64, mut buffer: [u8], depth: i32)
     ok
 }
 
-fn pack_entries(ctx: u64, count: i32, mut path: [u16], mut buffer: [u8]) -> i32 needs { ArchivePack, Directory, FileBytes } {
+fn pack_entries(ctx: u64, count: i32, mut path: [u16], mut buffer: [u8]) -> i32 needs { std.Unsafe, CodecApi, ArchivePack, Directory, FileBytes } {
     for i in 0..count.to_u64() {
         if ArchivePack.selectItem(ctx,i.to_i32(),mut path) == 0 { return 0 }
         let n = path_length(path)
@@ -341,12 +330,12 @@ fn pack_entries(ctx: u64, count: i32, mut path: [u16], mut buffer: [u8]) -> i32 
 pub fn pack_job(ctx: u64, count: i32, folder: [u16], base: [u16],
                 mut out: [u16], mut path: [u16], mut buffer: [u8]) -> i32 {
     if count <= 0 || path.len() != 32768 || out.len() != 32768 || buffer.len() != 65536 { return 0 }
-    provide { ArchivePack, Directory, FileBytes } {
+    provide { std.Unsafe, CodecApi, ArchivePack, Directory, FileBytes } {
         let file = pack_output_file(folder,base,mut out)
         if file == invalid_find { out[0] = 0; return 0 }
         let ok = 0i32
-        if ArchivePack.begin(ctx,file) != 0 { ok = pack_entries(ctx,count,mut path,mut buffer) }
-        if ArchivePack.end(ctx) == 0 { ok = 0 }
+        if codec_begin(ctx,file) != 0 { ok = pack_entries(ctx,count,mut path,mut buffer) }
+        if codec_end(ctx) == 0 { ok = 0 }
         let result = pack_close_file(file,ok)
         if result < 0 { out[0] = 0 }
         if result > 0 { 1 } else { 0 }

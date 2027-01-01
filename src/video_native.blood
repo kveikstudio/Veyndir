@@ -1,0 +1,264 @@
+namespace veyndir
+
+// Windows x64, slots from mfobjects.h, mfreadwrite.h and propsys.h.
+// Resolve codecs only after video playback or thumbnail work was requested.
+extern service MovieNative {
+    fn guid(index: u32) -> u64 = "lx_mf_guid"
+    fn symbol(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    fn clear(@ptr mut pv: [u64]) -> i32 = "PropVariantClear"
+    fn store(@ptr name: [u16], context: u64, flags: u32, iid: u64, mut out: u64) -> i32 = "SHGetPropertyStoreFromParsingName"
+    @indirect fn property(fp: u64, obj: u64, key: u64, @ptr mut pv: [u64]) -> i32
+    @indirect fn start(fp: u64, version: u32, flags: u32) -> i32
+    @indirect fn stop(fp: u64) -> i32
+    @indirect fn call(fp: u64, obj: u64) -> i32
+    @indirect fn attributes(fp: u64, mut attr: u64, count: u32) -> i32
+    @indirect fn media(fp: u64, mut media: u64) -> i32
+    @indirect fn putFlag(fp: u64, obj: u64, key: u64, value: u32) -> i32
+    @indirect fn putGuid(fp: u64, obj: u64, key: u64, value: u64) -> i32
+    @indirect fn source(fp: u64, @ptr path: [u16], attr: u64, mut reader: u64) -> i32
+    @indirect fn stream(fp: u64, reader: u64, index: u32, enabled: i32) -> i32
+    @indirect fn set(fp: u64, reader: u64, index: u32, reserved: u64, media: u64) -> i32
+    @indirect fn get(fp: u64, reader: u64, index: u32, mut media: u64) -> i32
+    @indirect fn getSize(fp: u64, obj: u64, key: u64, mut size: u64) -> i32
+    @indirect fn getPitch(fp: u64, obj: u64, key: u64, mut pitch: i32) -> i32
+    @indirect fn getGuid(fp: u64, obj: u64, key: u64, @ptr mut id: [u64]) -> i32
+    @indirect fn blob(fp: u64, obj: u64, key: u64, @ptr mut area: [i32], n: u32, size: u64) -> i32
+    @indirect fn duration(fp: u64, reader: u64, index: u32, key: u64, @ptr mut pv: [u64]) -> i32
+    @indirect fn next(fp: u64, reader: u64, index: u32, control: u32, stream: u64, mut flags: u32, mut stamp: i64, mut sample: u64) -> i32
+    @indirect fn seek(fp: u64, reader: u64, @ptr format: [u64], @ptr value: [i64]) -> i32
+    @indirect fn buffer(fp: u64, sample: u64, mut out: u64) -> i32
+    @indirect fn lock(fp: u64, buffer: u64, mut data: u64, max: u64, mut length: u32) -> i32
+    fn allocate(count: u64, bytes: u64) -> u64 = "calloc"
+    fn copy(dest: u64, @ptr source: [u16], bytes: u64) -> u64 = "memcpy"
+    fn show(hwnd: u64, cmd: i32) -> i32 = "ShowWindow"
+    fn current(ptr: u64) = "lx_movie_current"
+}
+
+fn mf_slot(obj: u64, i: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(obj).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(i)
+}
+
+fn mf_release(obj: u64) needs { std.Unsafe, MovieNative } {
+    if obj != 0 { let _ = MovieNative.call(mf_slot(obj,2),obj) }
+}
+
+fn movie_ticks(ticks: u64) -> u64 {
+    if ticks >= 86400000000000 { 0 } else { ticks }
+}
+
+fn mf_value(hr: i32, mut pv: [u64]) -> u64 needs { MovieNative } {
+    let ticks = if hr >= 0 && (pv[0]&65535) == 21 { movie_ticks(pv[1]) } else { 0u64 }
+    let _ = MovieNative.clear(mut pv)
+    ticks
+}
+
+fn mf_property(path: [u16]) -> u64 needs { std.Unsafe, MovieNative } {
+    let store = 0u64
+    if MovieNative.store(path,0,1,MovieNative.guid(10),mut store) < 0 { return 0 }
+    defer mf_release(store)
+    let pv = [0u64;3]
+    let hr = MovieNative.property(mf_slot(store,5),store,MovieNative.guid(11),mut pv)
+    mf_value(hr,mut pv)
+}
+
+fn mf_format(session: u64, reader: u64) -> bool needs { std.Unsafe, MovieNative } {
+    let media = 0u64
+    if MovieNative.get(mf_slot(reader,6),reader,0xfffffffc,mut media) < 0 { return false }
+    defer mf_release(media)
+    let id = [0u64;2]
+    let rgb = std.ffi.Ptr.from_raw<u64>(MovieNative.guid(4))
+    if MovieNative.getGuid(mf_slot(media,10),media,MovieNative.guid(3),mut id) < 0 ||
+       id[0] != rgb.read() || id[1] != rgb.read_at(1) { return false }
+    let size = 0u64
+    let pitch = 0i32
+    let _ = MovieNative.getSize(mf_slot(media,8),media,MovieNative.guid(5),mut size)
+    let _ = MovieNative.getPitch(mf_slot(media,7),media,MovieNative.guid(6),mut pitch)
+    let area = [0i32;4]
+    if MovieNative.blob(mf_slot(media,15),media,MovieNative.guid(7),mut area,16,0) < 0 {
+        let _ = MovieNative.blob(mf_slot(media,15),media,MovieNative.guid(8),mut area,16,0)
+    }
+    let surface = VideoSurface {}
+    if video_geometry(size,pitch,area[0]>>16,area[1]>>16,area[2],area[3],mut surface) == 0 { return false }
+    std.ffi.MutPtr.from_raw<VideoSurface>(session+24).write(surface)
+    true
+}
+
+fn mf_source(session: u64, path: [u16], platform: u64, rw: u64, mut duration: i64) -> i32 needs { std.Unsafe, MovieNative } {
+    let start = MovieNative.symbol(platform,b"MFStartup\0")
+    let stop = MovieNative.symbol(platform,b"MFShutdown\0")
+    let attrs = MovieNative.symbol(platform,b"MFCreateAttributes\0")
+    let make = MovieNative.symbol(platform,b"MFCreateMediaType\0")
+    let open = MovieNative.symbol(rw,b"MFCreateSourceReaderFromURL\0")
+    if start == 0 || stop == 0 || attrs == 0 || make == 0 || open == 0 { return 0 }
+    if MovieNative.start(start,0x20070,1) < 0 { return 0 }
+    std.ffi.MutPtr.from_raw<u64>(session+56).write(stop)
+    let attr = 0u64
+    if MovieNative.attributes(attrs,mut attr,1) < 0 { return 0 }
+    defer mf_release(attr)
+    let reader = 0u64
+    if MovieNative.putFlag(mf_slot(attr,21),attr,MovieNative.guid(0),1) < 0 ||
+       MovieNative.source(open,path,attr,mut reader) < 0 { return 0 }
+    std.ffi.MutPtr.from_raw<u64>(session+8).write(reader)
+    let media = 0u64
+    if MovieNative.stream(mf_slot(reader,4),reader,0xfffffffe,0) < 0 ||
+       MovieNative.stream(mf_slot(reader,4),reader,0xfffffffc,1) < 0 || MovieNative.media(make,mut media) < 0 { return 0 }
+    defer mf_release(media)
+    if MovieNative.putGuid(mf_slot(media,24),media,MovieNative.guid(1),MovieNative.guid(2)) < 0 ||
+       MovieNative.putGuid(mf_slot(media,24),media,MovieNative.guid(3),MovieNative.guid(4)) < 0 ||
+       MovieNative.set(mf_slot(reader,7),reader,0xfffffffc,0,media) < 0 || !mf_format(session,reader) { return 0 }
+    let pv = [0u64;3]
+    let hr = MovieNative.duration(mf_slot(reader,12),reader,0xffffffff,MovieNative.guid(9),mut pv)
+    duration = mf_value(hr,mut pv).to_i64()
+    1
+}
+
+fn mf_drop(session: u64) needs { std.Unsafe, MovieNative } {
+    let p = std.ffi.MutPtr.from_raw<u64>(session+16)
+    mf_release(p.read())
+    p.write(0)
+}
+
+fn mf_shutdown(session: u64) needs { std.Unsafe, MovieNative } {
+    mf_drop(session)
+    mf_release(std.ffi.Ptr.from_raw<u64>(session+8).read())
+    let stop = std.ffi.Ptr.from_raw<u64>(session+56).read()
+    if stop != 0 { let _ = MovieNative.stop(stop) }
+}
+
+fn mf_seek(session: u64, target: i64) -> i32 needs { std.Unsafe, MovieNative } {
+    let reader = std.ffi.Ptr.from_raw<u64>(session+8).read()
+    if MovieNative.seek(mf_slot(reader,8),reader,[0u64;2],[20i64,target,0]) >= 0 { 1 } else { 0 }
+}
+
+fn mf_read(session: u64, mut stamp: i64) -> i32 needs { std.Unsafe, MovieNative } {
+    let reader = std.ffi.Ptr.from_raw<u64>(session+8).read()
+    let sample = 0u64
+    let flags = 0u32
+    let hr = MovieNative.next(mf_slot(reader,9),reader,0xfffffffc,0,0,mut flags,mut stamp,mut sample)
+    if hr < 0 || (flags & 1) != 0 || ((flags & 32) != 0 && !mf_format(session,reader)) {
+        mf_release(sample)
+        return 0
+    }
+    if (flags & 2) != 0 { mf_release(sample); return 1 }
+    std.ffi.MutPtr.from_raw<u64>(session+16).write(sample)
+    if sample == 0 { 2 } else { 3 }
+}
+
+fn mf_convert(session: u64, mw: i32, mh: i32, mut w: i32, mut h: i32) -> u64 needs { std.Unsafe, MovieNative, VideoPixels } {
+    let sample = std.ffi.Ptr.from_raw<u64>(session+16).read()
+    defer mf_drop(session)
+    let buffer = 0u64
+    if MovieNative.buffer(mf_slot(sample,41),sample,mut buffer) < 0 { return 0 }
+    defer mf_release(buffer)
+    let data = 0u64
+    let length = 0u32
+    if MovieNative.lock(mf_slot(buffer,3),buffer,mut data,0,mut length) < 0 { return 0 }
+    let surface = std.ffi.Ptr.from_raw<VideoSurface>(session+24).read()
+    let pixels = video_pixels(data,length,surface,mw,mh,mut w,mut h)
+    let _ = MovieNative.call(mf_slot(buffer,4),buffer)
+    pixels
+}
+
+// One reference each for the child window and decoder. Use the same
+// lock as painting and playback, without holding it during disposal.
+@export("lx_movie_release")
+pub fn movie_release(ctx: u64) {
+    provide { JobSystem, Video, std.Unsafe } {
+        JobSystem.lock(ctx+24)
+        let refs = std.ffi.MutPtr.from_raw<i32>(ctx+8)
+        let remaining = refs.read()-1
+        refs.write(remaining)
+        JobSystem.unlock(ctx+24)
+        if remaining == 0 {
+            let wake = std.ffi.Ptr.from_raw<u64>(ctx+16).read()
+            if wake != 0 { let _ = JobSystem.close(wake) }
+            Video.free(std.ffi.Ptr.from_raw<u64>(ctx+80).read())
+            Video.free(ctx)
+        }
+    }
+}
+
+fn movie_failed(ctx: u64) needs { std.Unsafe, Drawing, JobSystem } {
+    JobSystem.lock(ctx+24)
+    let p = std.ffi.MutPtr.from_raw<Movie>(ctx+32)
+    let state = p.read()
+    state.error = 1
+    state.playing = 0
+    p.write(state)
+    if state.quit == 0 { let _ = Drawing.invalidate(std.ffi.Ptr.from_raw<u64>(ctx).read(),0,0) }
+    JobSystem.unlock(ctx+24)
+}
+
+@export("lx_movie_worker")
+pub fn movie_worker(session: u64, ctx: u64, path: [u16], wake: u64) -> u32 {
+    if run_movie(session,path,wake) == 0 {
+        provide { std.Unsafe, Drawing, JobSystem } { movie_failed(ctx) }
+    }
+    movie_release(ctx)
+    0
+}
+
+@export("lx_movie_open")
+pub fn movie_open(parent: u64, path: [u16], cls: u64, proc: u64, worker: u64) -> u64 {
+    if path.len() < 2 || path.len() > 32768 || path[path.len()-1] != 0 { return 0 }
+    provide { std.Unsafe, Drawing, JobSystem, MovieNative } {
+        let ctx = MovieNative.allocate(1,65624)
+        if ctx == 0 { return 0 }
+        std.ffi.MutPtr.from_raw<i32>(ctx+8).write(2)
+        std.ffi.MutPtr.from_raw<i64>(ctx+72).write(-1)
+        let _ = MovieNative.copy(ctx+88,path,path.len()*2)
+        let hwnd = movie_window(parent,ctx,cls,proc)
+        if hwnd == 0 {
+            // CreateWindowEx can send WM_DESTROY before returning failure.
+            if std.ffi.Ptr.from_raw<i32>(ctx+32).read() == 0 { movie_release(ctx) }
+            movie_release(ctx)
+            return 0
+        }
+        std.ffi.MutPtr.from_raw<u64>(ctx).write(hwnd)
+        MovieNative.current(ctx)
+        let thread = JobSystem.create(0,0,worker,ctx,0,0)
+        if thread != 0 { let _ = JobSystem.close(thread) } else { movie_failed(ctx); movie_release(ctx) }
+        let _ = MovieNative.show(hwnd,8)
+        hwnd
+    }
+}
+
+// Keep the validated file open until the property handler or decoder is
+// done, so that a second process cannot replace it between checks.
+fn movie_guard(path: [u16]) -> bool {
+    if path.len() < 5 || path[path.len()-1] != 0 { return false }
+    video_format(path[..path.len()-1]) != 0
+}
+
+@export("lx_movie_duration")
+pub fn movie_duration(path: [u16]) -> u64 {
+    if !movie_guard(path) { return 0 }
+    let file = video_local(path[..path.len()-1],1)
+    if file == 0 { return 0 }
+    provide { JobSystem, MovieNative, std.Unsafe } {
+        let ticks = mf_property(path)
+        let _ = JobSystem.close(file)
+        if ticks > 0 && ticks < 10000000 { 1 } else { ticks/10000000 }
+    }
+}
+
+@export("lx_movie_thumbnail")
+pub fn movie_thumbnail(session: u64, path: [u16], mw: i32, mh: i32, mut w: i32, mut h: i32, mut seconds: u64) -> u64 {
+    w = 0
+    h = 0
+    seconds = 0
+    if !movie_guard(path) { return 0 }
+    let file = video_local(path[..path.len()-1],1)
+    if file == 0 { return 0 }
+    let result = movie_thumb(session,path,mw,mh,mut w,mut h,mut seconds)
+    provide { JobSystem } { let _ = JobSystem.close(file) }
+    result
+}
+
+test "video duration rejects implausible media metadata" {
+    assert movie_ticks(0) == 0
+    assert movie_ticks(12345678) == 12345678
+    assert movie_ticks(86400000000000) == 0
+    assert movie_ticks(0xffffffffffffffff) == 0
+}

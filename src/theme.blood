@@ -12,7 +12,6 @@ extern service ThemeApi {
     fn bitmap(menu: u64, item: u32, pos: i32, @ptr info: [u64]) -> i32 = "SetMenuItemInfoW"
     fn menu() -> u64 = "CreatePopupMenu"
     fn add(menu: u64, flags: u32, id: u64, text: u64) -> i32 = "AppendMenuW"
-    fn pick(initial: u32) -> u32 = "lx_theme_pick"
     fn error(owner: u64, text: u64, @ptr name: [u16], flags: u32) -> i32 = "MessageBoxW"
     fn redraw(hwnd: u64, rect: u64, area: u64, flags: u32) -> i32 = "RedrawWindow"
     fn name(hwnd: u64, @ptr mut out: [u16], count: i32) -> i32 = "GetClassNameW"
@@ -24,7 +23,6 @@ extern service ThemeApi {
     fn replace(hwnd: u64, index: i32, brush: u64) -> u64 = "SetClassLongPtrW"
     fn dark(hwnd: u64, index: u32, @ptr value: [i32], size: u32) -> i32 = "DwmSetWindowAttribute"
     fn children(hwnd: u64, callback: u64, context: u64) -> i32 = "EnumChildWindows"
-    fn heading(header: u64, index: u64, mut text: [u16]) -> i32 = "lx_theme_heading"
     fn night() -> i32 = "lx_theme_night"
 }
 
@@ -213,7 +211,7 @@ pub fn theme_refresh(hwnd: u64) {
 
 @export("lx_theme_action")
 pub fn theme_action(hwnd: u64, code: i32, mut mode: u32, mut accent: u32) -> i32 {
-    provide { ThemeApi, Windows } {
+    provide { std.Unsafe, ThemeApi, Windows, DesignApi, OfficeIO, DesignChooser } {
         if (code >= 200 && code <= 205) || (code >= 240 && code <= 242) {
             let value = if code >= 240 { code-237 } else { code-200 }
             if theme_store(theme_mode_key,value.to_u32()) != 0 {
@@ -223,7 +221,7 @@ pub fn theme_action(hwnd: u64, code: i32, mut mode: u32, mut accent: u32) -> i32
         } else if code >= 230 && code <= 238 {
             let value = (code-230).to_u32()
             if code == 238 {
-                value = ThemeApi.pick(theme_seed(accent))
+                value = design_color(hwnd,theme_seed(accent))
                 if value == 0xffffffff { return 0 }
                 value = 0x01000000 | (value & 0xffffff)
             }
@@ -238,10 +236,10 @@ pub fn theme_action(hwnd: u64, code: i32, mut mode: u32, mut accent: u32) -> i32
 }
 
 // Header painting reads the documented x64 NMCUSTOMDRAW prefix synchronously.
-// The SDK HDITEMW containing a borrowed buffer pointer stays in the C shim.
+// Header text is borrowed synchronously for HDM_GETITEMW.
 @export("lx_theme_header")
 pub fn theme_header(hwnd: u64, msg: u32, w: u64, l: u64, id: u64, data: u64) -> i64 {
-    provide { ThemeApi, Drawing, std.Unsafe } {
+    provide { ThemeApi, Drawing, std.Unsafe, DesignApi } {
         if msg == 0x4e && l != 0 && ThemeApi.night() != 0 {
             let notify = std.ffi.Ptr.from_raw<NotifyHeader>(l).read()
             if notify.code == 0xfffffff4 && notify.source == Drawing.send(hwnd,0x101f,0,0).to_u64() {
@@ -258,7 +256,7 @@ pub fn theme_header(hwnd: u64, msg: u32, w: u64, l: u64, id: u64, data: u64) -> 
                 if stage == 0x10001 {
                     let index = std.ffi.Ptr.from_raw<u64>(l+56).read()
                     let text = [0u16;128]
-                    let format = ThemeApi.heading(notify.source,index,mut text)
+                    let format = design_heading(notify.source,index,mut text)
                     let r = WinRect {
                         left: std.ffi.Ptr.from_raw<i32>(l+40).read(),
                         top: std.ffi.Ptr.from_raw<i32>(l+44).read(),

@@ -44,8 +44,6 @@ extern service MainUI {
     fn sync() = "lx_main_sync"
     fn rebuild() = "lx_main_rebuild"
     fn custom(note: u64) -> i64 = "lx_main_custom"
-    fn cell(note: u64) = "lx_main_cell"
-    fn rename(note: u64) = "lx_main_rename"
     fn contains(text: u64, query: u64) -> u64 = "StrStrIW"
     fn ready(job: u64) = "lx_main_ready"
     fn peek(job: u64) -> i64 = "lx_main_peek"
@@ -96,7 +94,7 @@ fn main_find(note: u64, s: MainState) -> i64 needs { std.Unsafe, MainUI } {
     -1
 }
 
-fn main_notify(hwnd: u64, note: u64, s: MainState) -> i64 needs { std.Unsafe, MainUI, DirectoryPage, Drawing } {
+fn main_notify(hwnd: u64, note: u64, s: MainState) -> i64 needs { Cell, Ui, Windows, std.Unsafe, MainUI, DirectoryPage, Drawing } {
     let header = std.ffi.Ptr.from_raw<NotifyHeader>(note).read()
     let code = header.code
     if header.source == s.tabs && code == 0xfffffdd9 {
@@ -104,12 +102,12 @@ fn main_notify(hwnd: u64, note: u64, s: MainState) -> i64 needs { std.Unsafe, Ma
     }
     if header.source != s.list { return 0 }
     if code == 0xfffffff4 { return MainUI.custom(note) }
-    if code == 0xffffff4f { MainUI.cell(note); return 0 }
+    if code == 0xffffff4f { list_cell(note,s); return 0 }
     if code == 0xffffff93 { main_post(hwnd,45); return 0 }
     if code == 0xffffff4d { return main_find(note,s) }
     if code == 0xffffff51 { return if s.search != 0 { 1 } else { 0 } }
     if code == 0xffffff50 {
-        if s.search == 0 { MainUI.rename(note) }
+        if s.search == 0 { list_rename(hwnd,note,s) }
         return 0
     }
     if code == 0xffffff94 {
@@ -165,7 +163,7 @@ fn main_timer(hwnd: u64, id: u64) needs { MainUI, Windows, Drawing, Dialog, Size
 
 @export("lx_win_main")
 pub fn main_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
-    provide { std.Unsafe, MainUI, Windows, Drawing, Popup, DirectoryPage, Dialog, SizeWatch } {
+    provide { Cell, Ui, std.Unsafe, MainUI, Windows, Drawing, Popup, DirectoryPage, Dialog, SizeWatch } {
         if msg == 0x8002 { MainUI.ready(l); return 0 }
         if msg == 0x8056 { return MainUI.peek(l) }
         if msg == 0x802a { return MainUI.tile(l) }
