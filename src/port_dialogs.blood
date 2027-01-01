@@ -1,0 +1,201 @@
+namespace veyndir
+
+// Windows x64. ArchiveControls is followed by refs, stop and ready. The
+// three counters are shared by the UI and one reader. A process-lifetime
+// SRW lock keeps the last release safe even after a user closes the window.
+extern service PortDialogs {
+    fn lock(slot: u64) = "AcquireSRWLockExclusive"
+    fn unlock(slot: u64) = "ReleaseSRWLockExclusive"
+    fn compare(a: u64,b: u64) -> i32 = "wcscmp"
+    fn sort(items: u64,count: u64,stride: u64,cmp: u64) = "qsort"
+    fn normalize(raw: u64,n: u64,out: u64,cap: u64,dir: i32) -> u64 = "lx_codec_normalize"
+    fn segment(path: u64,length: u64,prefix: u64,n: u64,previous: u64,units: u64,pass: i32) -> i32 = "lx_archive_row"
+    fn rows(ctx: u64) -> i32 = "lx_ab_build"
+    fn navigate(ctx: u64,index: i32,command: i32,prefix: u64,cap: u64) -> i32 = "lx_ab_move"
+    fn choose(ctx: u64,index: i32,bytes: u64) -> i32 = "lx_ab_choose"
+    fn action(ctx: u64,command: i32) = "lx_ab_action"
+    fn show(path: u64,n: u64,owner: u64,list: u64,cls: u64,proc: u64,@ptr title: [u16],entry: u64) = "lx_ab_show"
+    fn leaf(path: u64) -> u64 = "PathFindFileNameW"
+    fn text(hwnd: u64,@ptr label: [u16]) -> i32 = "SetWindowTextW"
+    fn prompt(owner: u64,list: u64,cls: u64,proc: u64,mut ctx: ArchivePrompt,source: u64) -> i32 = "lx_ar_prompt"
+    fn offer(owner: u64,source: u64,n: u64) -> i32 = "lx_ab_offer"
+    fn owner(win: u64) -> u64 = "lx_cf_owner"
+    fn conflict(plan: u64,win: u64,cls: u64,proc: u64,brush: u64) -> i32 = "lx_cf_choose"
+    fn copy(out: u64,@ptr label: [u16],capacity: i32) -> u64 = "lstrcpynW"
+    fn join(out: u64,cap: u64,dir: u64,n: u64,leaf: u64,m: u64) -> i32 = "lx_join"
+    fn plan(ctx: u64,paths: u64,n: u64,dest: u64,len: u64,entries: u64,count: u64,order: u64,slots: u64,moving: i32) -> i32 = "lx_cf_plan"
+}
+
+@export("lx_ab_compare")
+pub fn port_ab_compare(a: u64,b: u64) -> i32 {
+    provide { PortDialogs } { PortDialogs.compare(rd64(a),rd64(b)) }
+}
+
+@export("lx_ab_sort")
+pub fn port_ab_sort(items: u64,count: i32) {
+    if count < 2 { return }
+    provide { PortDialogs } { PortDialogs.sort(items,count.to_u64(),24,cb(b"lx_ab_compare\0")) }
+}
+
+@export("lx_ab_drop")
+pub fn port_ab_drop(ctx: u64) -> i32 {
+    let lock = port_mem(3)
+    provide { PortDialogs } {
+        PortDialogs.lock(lock)
+        let remaining = rd32(ctx+56)-1
+        wr32(ctx+56,remaining)
+        PortDialogs.unlock(lock)
+        remaining
+    }
+}
+
+@export("lx_private_port_ab_flag")
+pub fn port_ab_flag(address: u64,publish: bool) -> i32 {
+    let lock = port_mem(3)
+    provide { PortDialogs } {
+        PortDialogs.lock(lock)
+        if publish { wr32(address,1) }
+        let value = rd32(address)
+        PortDialogs.unlock(lock)
+        value
+    }
+}
+
+@export("lx_ab_finished")
+pub fn port_ab_finished(ctx: u64) { let _ = port_ab_flag(ctx+64,true) }
+
+@export("lx_ab_stop")
+pub fn port_ab_stop(ctx: u64) { let _ = port_ab_flag(ctx+60,true) }
+
+@export("lx_ab_stopped")
+pub fn port_ab_stopped(ctx: u64) -> i32 { port_ab_flag(ctx+60,false) }
+
+@export("lx_ab_ready")
+pub fn port_ab_ready(ctx: u64) -> i32 { port_ab_flag(ctx+64,false) }
+
+@export("lx_ab_busy")
+pub fn port_ab_busy(delta: i32) { set_busy(g_busy()+delta) }
+
+@export("lx_ab_start")
+pub fn port_ab_start(job: u64) { p_arStart(job) }
+
+@export("lx_ab_open")
+pub fn port_ab_open(path: u64) -> u64 { p_arOpen(path) }
+
+@export("lx_ab_clean")
+pub fn port_ab_clean(raw: u64,n: u64,out: u64,cap: u64,dir: i32) -> u64 {
+    provide { PortDialogs } { PortDialogs.normalize(raw,n,out,cap,dir) }
+}
+
+@export("lx_ab_segment")
+pub fn port_ab_segment(item: u64,prefix: u64,n: u64,previous: u64,pass: i32) -> i32 {
+    let path = if previous == 0 { 0u64 } else { rd64(previous) }
+    let units = if previous == 0 { 0u64 } else { rd16(previous+18).to_u64() }
+    provide { PortDialogs } {
+        PortDialogs.segment(rd64(item),rd16(item+18).to_u64(),prefix,n,path,units,pass)
+    }
+}
+
+@export("lx_ab_rows")
+pub fn port_ab_rows(ctx: u64) -> i32 {
+    provide { PortDialogs } { PortDialogs.rows(ctx) }
+}
+
+@export("lx_ab_navigate")
+pub fn port_ab_navigate(ctx: u64,index: i32,command: i32) -> i32 {
+    provide { PortDialogs } { PortDialogs.navigate(ctx,index,command,ctx+browse_prefix,32768) }
+}
+
+@export("lx_ab_extract")
+pub fn port_ab_extract(ctx: u64,index: i32) -> i32 {
+    provide { PortDialogs } { PortDialogs.choose(ctx,index,port_archive_job_size) }
+}
+
+@export("lx_private_p_abAction")
+pub fn p_abAction(ctx: u64,command: i32) {
+    provide { PortDialogs } { PortDialogs.action(ctx,command) }
+}
+
+@export("lx_ab_external")
+pub fn port_ab_external(ctx: u64) -> i32 { p_arOfferExternal(ctx+browse_source) }
+
+@export("lx_ab_kind")
+pub fn port_ab_kind(source: u64) -> i32 { p_archiveType(source) }
+
+@export("lx_ab_summary")
+pub fn port_ab_summary(ctx: u64) {
+    provide { PortDialogs, std.Unsafe } {
+        let index = std.ffi.Ptr.from_raw<BrowserIndex>(ctx+browse_index).read()
+        let suffix = if index.incomplete != 0 { ui(477) } else { ui(478) }
+        let info = [0u16;200]
+        let _ = format_wide(mut info,ui(476),[index.shown.to_u64(),suffix])
+        let _ = PortDialogs.text(rd64(ctx+24),info)
+    }
+}
+
+@export("lx_private_p_archiveBrowse")
+pub fn p_archiveBrowse(path: u64) {
+    provide { PortDialogs, std.Unsafe } {
+        let title = [0u16;350]
+        let _ = format_wide(mut title,wide(3712,b"%s   \xc2\xb7   Veyndir"),[PortDialogs.leaf(path)])
+        PortDialogs.show(path,wlen(path)+1,g_win(),g_list(),wide(3840,b"VeyndirArchiveFolders"),
+            cb(b"lx_win_ar_browser\0"),title,cb(b"lx_ab_read\0"))
+    }
+}
+
+// Use the external OS call so the final wipe survives optimization.
+@export("lx_ar_clear_secret")
+pub fn port_ar_clear_secret(text: u64,units: u64) { p_arZero(text,units*2) }
+
+@export("lx_private_p_arPassword")
+pub fn p_arPassword(job: u64) -> i32 {
+    let ctx = ArchivePrompt { edit: 0, job, accepted: 0, padding: 0 }
+    set_busy(g_busy()+1)
+    provide { PortDialogs } {
+        let result = PortDialogs.prompt(g_win(),g_list(),wide(3968,b"VeyndirArchiveKey"),
+            cb(b"lx_win_ar_prompt\0"),mut ctx,job)
+        set_busy(g_busy()-1)
+        result
+    }
+}
+
+@export("lx_private_p_arOfferExternal")
+pub fn p_arOfferExternal(source: u64) -> i32 {
+    provide { PortDialogs } { PortDialogs.offer(g_win(),source,wlen(source)+1) }
+}
+
+@export("lx_private_p_conflictOwner")
+pub fn p_conflictOwner() -> u64 {
+    provide { PortDialogs } { PortDialogs.owner(g_win()) }
+}
+
+@export("lx_cf_dest")
+pub fn port_cf_dest() -> u64 { p_undoDestination() }
+
+@export("lx_cf_head")
+pub fn port_cf_head(out: u64,verb: i32,conflicts: u32,label: i32,total: u32,items: i32) {
+    provide { PortDialogs, std.Unsafe } {
+        let heading = [0u16;150]
+        let _ = format_wide(mut heading,ui(387),[ui(verb),conflicts.to_u64(),ui(label),total.to_u64(),ui(items)])
+        let _ = PortDialogs.copy(out,heading,150)
+    }
+}
+
+@export("lx_private_p_conflictChoose")
+pub fn p_conflictChoose(plan: u64) -> i32 {
+    provide { PortDialogs } {
+        PortDialogs.conflict(plan,g_win(),wide(4096,b"VeyndirConflicts"),cb(b"lx_win_conflict\0"),g_white())
+    }
+}
+
+@export("lx_cf_join")
+pub fn port_cf_join(out: u64,folder: u64,leaf: u64) -> i32 {
+    provide { PortDialogs } { PortDialogs.join(out,32768,folder,wlen(folder),leaf,wlen(leaf)) }
+}
+
+@export("lx_cf_resolve")
+pub fn port_cf_resolve(plan: u64,paths: u64,n: u64,dest: u64,order: u64) -> i32 {
+    provide { PortDialogs } {
+        PortDialogs.plan(plan,paths,n,dest,wlen(dest),rd64(plan),n,order,n,rd32(plan+76))
+    }
+}

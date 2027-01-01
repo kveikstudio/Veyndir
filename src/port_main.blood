@@ -1,0 +1,342 @@
+namespace veyndir
+
+// Windows x64 message parameters and borrowed row/path buffers remain
+// pointer-sized. Only synchronous calls may borrow the incoming pointers.
+extern service PortMain {
+    fn send(hwnd: u64, message: u32, word: i64, data: i64) -> i64 = "SendMessageW"
+    fn warning(owner: u64, text: u64, title: u64, flags: i32) -> i32 = "MessageBoxW"
+    fn post(hwnd: u64, message: u32, word: u64, data: u64) -> i32 = "PostMessageW"
+    fn show(hwnd: u64, how: i32) -> i32 = "ShowWindow"
+    fn focus(hwnd: u64) -> u64 = "SetFocus"
+    fn text(hwnd: u64, label: u64) -> i32 = "SetWindowTextW"
+    fn joinPath(dst: u64, capacity: u64, dir: u64, size: u64, leaf: u64, count: u64) -> i32 = "lx_join"
+    fn pretty(size: u64, dst: u64, capacity: u64) = "lx_pretty"
+    fn registerFolder() = "lx_folder_drop"
+    fn kind(row: u64) -> u64 = "lx_kind"
+    fn rename(dir: u64, size: u64, old: u64, count: u64, name: u64, units: u64) -> i32 = "lx_rename_single"
+    fn more() = "lx_list_more"
+    fn release(rows: u64, view: u64, count: i32) = "lx_rows_free"
+}
+
+@export("lx_private_p_selected")
+pub fn p_selected() -> i32 {
+    provide { PortMain } { PortMain.send(g_list(),0x100c,-1,2).to_i32() }
+}
+
+@export("lx_private_p_issue")
+pub fn p_issue(message: u64) {
+    provide { PortMain } { let _ = PortMain.warning(g_win(),message,wide(2432,b"Veyndir"),48) }
+}
+
+@export("lx_private_p_post")
+pub fn p_post(id: i32) {
+    provide { PortMain } { let _ = PortMain.post(g_win(),0x8001,id.to_u64(),0) }
+}
+
+@export("lx_private_p_focusEdit")
+pub fn p_focusEdit(hwnd: u64) {
+    provide { PortMain } {
+        if hwnd == g_addr() { let _ = PortMain.show(hwnd,4) }
+        let _ = PortMain.focus(hwnd)
+        let _ = PortMain.send(hwnd,0xb1,0,-1)
+    }
+}
+
+@export("lx_private_p_join")
+pub fn p_join(dst: u64, dir: u64, leaf: u64) -> i32 {
+    provide { PortMain } {
+        if PortMain.joinPath(dst,32768,dir,wlen(dir),leaf,wlen(leaf)) != 0 { 0 }
+        else { -2147024809 }
+    }
+}
+
+@export("lx_private_p_pretty")
+pub fn p_pretty(size: u64, dst: u64) {
+    provide { PortMain } { PortMain.pretty(size,dst,48) }
+}
+
+@export("lx_private_p_registerFolder")
+pub fn p_registerFolder() {
+    provide { PortMain } { PortMain.registerFolder() }
+}
+
+@export("lx_folder_created")
+pub fn bridge_folder_created(path: u64, leaf: u64) {
+    wcopy(g_editName(),leaf,260)
+    p_rememberNew(path)
+}
+
+@export("lx_ui_alert_user")
+pub fn bridge_ui_alert_user(value: i32) { p_issue(ui(value)) }
+
+@export("lx_ui_set_status")
+pub fn bridge_ui_set_status(value: i32) { provide { PortMain } { let _ = PortMain.text(g_status(),ui(value)) } }
+
+@export("lx_ui_thumb_options")
+pub fn bridge_ui_thumb_options(value: i32) { p_thumbSetting(value) }
+
+@export("lx_ui_use_tag")
+pub fn bridge_ui_use_tag(value: i32) { p_tagsAction(value) }
+
+@export("lx_ui_theme_options")
+pub fn bridge_ui_theme_options(value: i32) { p_themeAction(value) }
+
+@export("lx_ui_save_theme")
+pub fn bridge_ui_save_theme(value: i32) { p_themeSave(value) }
+
+@export("lx_ui_save_language")
+pub fn bridge_ui_save_language(value: i32) { p_languageSave(g_win(),value) }
+
+@export("lx_ui_show_gallery")
+pub fn bridge_ui_show_gallery(value: i32) { p_galleryMode(value); p_layout() }
+
+@export("lx_ui_open_quick")
+pub fn bridge_ui_open_quick() { p_qOpen() }
+
+@export("lx_ui_stage_files")
+pub fn bridge_ui_stage_files() { p_shelfAdd() }
+
+@export("lx_ui_show_shelf")
+pub fn bridge_ui_show_shelf() { p_shelfOpen() }
+
+@export("lx_ui_show_preview")
+pub fn bridge_ui_show_preview() { p_previewOpen() }
+
+@export("lx_ui_open_terminal")
+pub fn bridge_ui_open_terminal() { p_terminalHere(g_cwd()) }
+
+@export("lx_ui_show_folders")
+pub fn bridge_ui_show_folders() { p_folderMenu() }
+
+@export("lx_ui_show_extras")
+pub fn bridge_ui_show_extras() { p_extraMenu() }
+
+@export("lx_ui_undo_last_batch")
+pub fn bridge_ui_undo_last_batch() { p_undoLast() }
+
+@export("lx_ui_pack_files")
+pub fn bridge_ui_pack_files() { p_archiveCreate() }
+
+@export("lx_ui_terminal_at")
+pub fn bridge_ui_terminal_at(path: u64) { p_terminalHere(path) }
+
+@export("lx_ui_unpack_file")
+pub fn bridge_ui_unpack_file(path: u64) { p_archiveExtract(path) }
+
+@export("lx_ui_search_tree")
+pub fn bridge_ui_search_tree() { p_searchTree() }
+
+@export("lx_ui_shell")
+pub fn bridge_ui_shell(verb: u64) { p_shell(verb) }
+
+@export("lx_ui_busy")
+pub fn bridge_ui_busy(value: i32) { set_busy(value) }
+
+@export("lx_ui_transfer_files")
+pub fn bridge_ui_transfer_files(value: i32) { p_mainSelection(value) }
+
+@export("lx_ui_pin_here")
+pub fn bridge_ui_pin_here() { p_togglePin() }
+
+@export("lx_ui_button")
+pub fn bridge_ui_button(index: i32) -> u64 { if index >= 0 && index < 18 { rd64(g_buttons()+index.to_u64()*8) } else { 0 } }
+
+@export("lx_ui_owner")
+pub fn bridge_ui_owner() -> u64 { g_win() }
+
+@export("lx_address")
+pub fn bridge_address() -> u64 { g_addr() }
+
+@export("lx_special_start")
+pub fn bridge_special_start() -> i32 { if g_vDesktop() != 0 { 1 } else if g_vDialog() != 0 { 2 } else { 0 } }
+
+@export("lx_tabs_handle")
+pub fn bridge_tabs_handle() -> u64 { g_tabs() }
+
+@export("lx_open_archive")
+pub fn bridge_open_archive(path: u64) { p_archiveBrowse(path) }
+
+@export("lx_path_source")
+pub fn bridge_path_source(code: i32) -> u64 {
+    if code == 10 { return g_places() }
+    if code == 3 { return g_cwd() }
+    if code == 8 || code == 28 { return g_crumbTarget() }
+    0
+}
+
+// Modal windows borrow the caller's context only until dispatch returns.
+@export("lx_browser_action")
+pub fn bridge_browser_action(browser: u64, command: i32) { p_abAction(browser,command) }
+
+@export("lx_dialog_shelf")
+pub fn bridge_dialog_shelf(command: i32) -> i32 { p_shelfDispatch(command) }
+
+@export("lx_tour_action")
+pub fn bridge_tour_action(tour: u64, command: i32) { p_tourAction(tour,command) }
+
+@export("lx_tool_duplicates")
+pub fn bridge_tool_duplicates() { p_duplicatesOpen() }
+
+@export("lx_tool_panes")
+pub fn bridge_tool_panes() { p_dualToggle() }
+
+@export("lx_tool_compare")
+pub fn bridge_tool_compare() { p_compareOpen(p_dualPath()) }
+
+@export("lx_tool_usage")
+pub fn bridge_tool_usage() { p_usageOpen() }
+
+@export("lx_tool_rename")
+pub fn bridge_tool_rename() { p_renameOpen() }
+
+@export("lx_tool_grep")
+pub fn bridge_tool_grep() { p_grepOpen() }
+
+@export("lx_tool_session")
+pub fn bridge_tool_session() { p_sessionToggle() }
+
+@export("lx_tool_association")
+pub fn bridge_tool_association() { p_shellOptionToggle() }
+
+@export("lx_tool_toggle")
+pub fn bridge_tool_toggle(value: i32) { p_vToggle(value) }
+
+@export("lx_tool_desktop")
+pub fn bridge_tool_desktop() { p_vToggleDesk() }
+
+@export("lx_cell_image")
+pub fn bridge_cell_image(index: i32, fallback: i32) -> i32 { if g_gallery() != 0 { 0 } else { fallback } }
+
+@export("lx_cell_kind")
+pub fn bridge_cell_kind(row: u64) -> u64 { provide { PortMain } { PortMain.kind(row) } }
+
+@export("lx_cell_estimate")
+pub fn bridge_cell_estimate(row: u64, dst: u64) -> i32 { p_sizeEstimate(row,dst) }
+
+@export("lx_remember_rename")
+pub fn bridge_remember_rename(original: u64, target: u64) { p_rememberRename(original,target) }
+
+@export("lx_cell_rename")
+pub fn bridge_cell_rename(old: u64, name: u64) -> i32 {
+    let dir = g_cwd()
+    provide { PortMain } { PortMain.rename(dir,wlen(dir),old,wlen(old),name,wlen(name)) }
+}
+
+// Copy only the handles, scalar flags and the view pointer. The window owns
+// all backing rows and a subsequent dispatch may replace the whole view.
+@export("lx_main_state")
+pub fn bridge_main_state(mut s: MainState) {
+    s = MainState {
+        list: g_list(), tabs: g_tabs(), address: g_addr(), filter: g_filter(),
+        side: g_side(), status: g_status(), pick: g_vPick(), bar: g_pathBar(),
+        watch: g_change(), rows: g_view(), visible: g_visible(), desktop: g_vDesktop(),
+        search: g_searchMode(), quiet: g_quiet(),
+        theme: if g_appearance() == 0 || g_themeAccent() == 1 { 1 } else { 0 },
+        bench: g_bench(),
+        busy: if g_busy() != 0 || g_previewWindow() != 0 { 1 } else { 0 },
+        dirty: g_dirty(), pending: g_pending(), loading: g_loading(),
+        first: if g_generation() == 1 { 1 } else { 0 },
+        resort: if g_column() == 1 || g_threshold() != 0 { 1 } else { 0 }
+    }
+}
+
+@export("lx_main_refresh")
+pub fn bridge_main_refresh() { p_themeRefresh() }
+
+@export("lx_main_bounds")
+pub fn bridge_main_bounds() { if g_win() != 0 { p_vDesktopBounds() } }
+
+@export("lx_main_resize")
+pub fn bridge_main_resize() { p_layout() }
+
+@export("lx_main_archiving")
+pub fn bridge_main_archiving() -> i32 { p_archiveRunning() }
+
+@export("lx_main_close_views")
+pub fn bridge_main_close_views() { p_qClose(); p_previewClose() }
+
+@export("lx_main_base")
+pub fn bridge_main_base(hwnd: u64, dc: u64) { p_paintBase(hwnd,dc) }
+
+@export("lx_main_draw")
+pub fn bridge_main_draw(item: u64) { p_draw(item) }
+
+@export("lx_main_transfer")
+pub fn bridge_main_transfer() { p_vTransfer() }
+
+@export("lx_main_path")
+pub fn bridge_main_path() { p_pathClick() }
+
+@export("lx_main_sync")
+pub fn bridge_main_sync() { p_pathSync() }
+
+@export("lx_main_rebuild")
+pub fn bridge_main_rebuild() { p_rebuild() }
+
+@export("lx_main_custom")
+pub fn bridge_main_custom(note: u64) -> i64 { if g_gallery() != 0 { p_galleryNotify(note) } else { p_detailNotify(note) } }
+
+@export("lx_main_peek")
+pub fn bridge_main_peek(data: u64) -> i64 { p_qReceive(data) }
+
+@export("lx_main_tile")
+pub fn bridge_main_tile(data: u64) -> i64 { p_galleryReady(data) }
+
+@export("lx_main_archive")
+pub fn bridge_main_archive(data: u64) { p_finishArchive(data) }
+
+@export("lx_main_welcome")
+pub fn bridge_main_welcome() { p_welcome() }
+
+@export("lx_main_places")
+pub fn bridge_main_places() { p_loadPlaces() }
+
+@export("lx_main_more")
+pub fn bridge_main_more() { provide { PortMain } { PortMain.more() } }
+
+@export("lx_main_sizes")
+pub fn bridge_main_sizes() { p_reuseSizes(0); p_schedule() }
+
+@export("lx_main_register")
+pub fn bridge_main_register() { p_registerFolder() }
+
+@export("lx_main_diagnostics")
+pub fn bridge_main_diagnostics() {  }
+
+@export("lx_main_summary")
+pub fn bridge_main_summary() { p_summary() }
+
+@export("lx_main_clean")
+pub fn bridge_main_clean() { set_dirty(0) }
+
+@export("lx_main_changed")
+pub fn bridge_main_changed() { p_refreshChangedSizes() }
+
+@export("lx_main_results")
+pub fn bridge_main_results(mut s: ResultOwner) {
+    s = ResultOwner {
+        list: g_list(), rows: g_rows(), largest: g_largest(),
+        generation: g_generation(), count: g_count()
+    }
+}
+
+// Transfer ownership from the completed search and invalidate the old view.
+@export("lx_main_install")
+pub fn bridge_main_install(hits: u64, view: u64, count: i32, partial: i32) {
+    provide { PortMain } { PortMain.release(g_rows(),g_view(),g_count()) }
+    set_rows(hits)
+    set_view(view)
+    set_count(count)
+    set_active(0)
+    set_partialSearch(partial)
+    set_searchMode(2)
+}
+
+@export("lx_main_sized")
+pub fn bridge_main_sized(row: u64, maximum: u64) {
+    set_largest(maximum)
+    p_rememberSize(row)
+    set_active(g_active()-1)
+    set_pending(g_pending()-1)
+    set_dirty(1)
+}

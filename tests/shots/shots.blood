@@ -1,0 +1,226 @@
+namespace veyndir
+
+// Compiled only in the instrumented build. Region 14 stores the phase,
+// timer tick, scan mode (+1), sampled peaks and first completion timestamp.
+extern service Shot {
+    fn env(key: u64, mut value: u32, capacity: u32) -> u32 = "GetEnvironmentVariableW"
+    fn timer(hwnd: u64, id: u64, interval: u32, callback: u64) -> u64 = "SetTimer"
+    fn quit(code: i32) = "PostQuitMessage"
+    fn process() -> u64 = "GetCurrentProcess"
+    fn memory(process: u64, @ptr mut data: [u64], size: u32) -> i32 = "K32GetProcessMemoryInfo"
+    fn now(mut time: u64) = "GetSystemTimePreciseAsFileTime"
+    fn times(process: u64, mut born: u64, mut end: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+    fn open(path: u64, access: u32, share: u32, attr: u64, mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn bytes(file: u64, @ptr data: [u8], n: u32, mut done: u32, asyncPtr: u64) -> i32 = "WriteFile"
+    fn pixels(file: u64, data: u64, n: u32, mut done: u32, asyncPtr: u64) -> i32 = "WriteFile"
+    fn close(file: u64) -> i32 = "CloseHandle"
+    fn client(hwnd: u64, mut r: WinRect) -> i32 = "GetClientRect"
+    fn dc(hwnd: u64) -> u64 = "GetDC"
+    fn compatible(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn dib(dc: u64, @ptr info: [i32], mode: u32, mut bits: u64, section: u64, offset: u32) -> u64 = "CreateDIBSection"
+    fn select(dc: u64, obj: u64) -> u64 = "SelectObject"
+    fn flush() -> i32 = "GdiFlush"
+    fn delete(obj: u64) -> i32 = "DeleteObject"
+    fn destroy(dc: u64) -> i32 = "DeleteDC"
+    fn release(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn window(hwnd: u64, relation: u32) -> u64 = "GetWindow"
+    fn style(hwnd: u64, field: i32) -> u32 = "GetWindowLongW"
+    fn rect(hwnd: u64, mut r: WinRect) -> i32 = "GetWindowRect"
+    fn mapPoints(src: u64, dst: u64, mut r: WinRect, n: u32) -> i32 = "MapWindowPoints"
+    fn save(dc: u64) -> i32 = "SaveDC"
+    fn restore(dc: u64, mark: i32) -> i32 = "RestoreDC"
+    fn clip(dc: u64, x: i32, y: i32, right: i32, bottom: i32) -> i32 = "IntersectClipRect"
+    fn origin(dc: u64, x: i32, y: i32, old: u64) -> i32 = "SetViewportOrgEx"
+    fn send(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 = "SendMessageW"
+    fn text(hwnd: u64, value: u64) -> i32 = "SetWindowTextW"
+}
+
+@export("lx_shot_start")
+pub fn shot_start() -> i32 {
+    provide { Shot } {
+        let value = 0u32
+        let n = Shot.env(wide(917632,b"VEYNDIR_SCAN"),mut value,2)
+        let scan = n == 1 && (value == 48 || value == 49)
+        if scan { wr32(port_mem(14)+8,value.to_i32()-47) }
+        set_bench(1)
+        if Shot.timer(g_win(),4,if scan { 10u32 } else { 50u32 },0) == 0 { Shot.quit(1) }
+        1
+    }
+}
+
+@export("lx_shot_flags")
+pub fn shot_flags(options: i32) -> i32 {
+    let mode = rd32(port_mem(14)+8)
+    if mode == 1 { 1 } else if mode == 2 { 3 } else { options & 3 }
+}
+
+@export("lx_shot_line")
+pub fn shot_line(path: u64, pattern: u64, args: [u64], append: bool) {
+    provide { Shot, std.Unsafe } {
+        let line = [0u16;256]
+        let n = format_wide(mut line,pattern,args)
+        let data = [0u8;256]
+        for i in 0..n { data[i] = line[i].to_u8() }
+        let file = Shot.open(path,if append { 4u32 } else { 0x40000000u32 },1,0,if append { 4u32 } else { 2u32 },0,0)
+        let done = 0u32
+        let ok = Shot.bytes(file,data,n.to_u32(),mut done,0)
+        let _ = Shot.close(file)
+        if ok == 0 || done != n.to_u32() { Shot.quit(1) }
+    }
+}
+
+@export("lx_shot_scan")
+pub fn shot_scan(s: u64, phase: i32) {
+    provide { Shot } {
+        let pm = [0u64;10]
+        pm[0] = 80
+        let proc = Shot.process()
+        if Shot.memory(proc,mut pm,80) == 0 { Shot.quit(1); return }
+        if pm[9] > rd64(s+16) { wr64(s+16,pm[9]) }
+        if pm[2] > rd64(s+24) { wr64(s+24,pm[2]) }
+        if g_loading() != 0 || g_pending() != 0 || g_count() != 20 { return }
+        let now = 0u64
+        let born = 0u64
+        let end = 0u64
+        let kernel = 0u64
+        let user = 0u64
+        Shot.now(mut now)
+        if Shot.times(proc,mut born,mut end,mut kernel,mut user) == 0 { Shot.quit(1); return }
+        let wall = (now-born)/10000
+        if phase == 0 { wr64(s+32,wall) }
+        if phase == 1 && wall < rd64(s+32)+5600 { return }
+        if phase == 2 && wall < rd64(s+32)+7600 { return }
+        let rows = g_rows()
+        let total = 0u64
+        for i in 0u64..20 { total += rd64(rd64(rows+i*8)) }
+        shot_line(wide(917760,b"scan.csv"),wide(917888,b"%u,%u,%u,%u,%u,%u,%u,%u,%u\n"),
+                  [(g_flags() & 2).to_u64()/2,phase.to_u64(),wall,(kernel+user)/10000,rd64(s+16),rd64(s+24),pm[9],pm[2],total],true)
+        wr32(s,phase+1)
+        if phase == 2 { Shot.quit(0) }
+    }
+}
+
+// Capture the application client and each child in its own clipped viewport.
+// Never read the desktop surface, even if another window covers the app.
+@export("lx_shot_bitmap")
+pub fn shot_bitmap(hwnd: u64, fileName: u64) {
+    provide { Shot } {
+        let r = WinRect {}
+        if Shot.client(hwnd,mut r) == 0 || r.right <= 0 || r.bottom <= 0 { Shot.quit(1); return }
+        let src = Shot.dc(hwnd)
+        let dc = Shot.compatible(src)
+        let info = [40i32,r.right,-r.bottom,0x200001,0,0,0,0,0,0]
+        let bits = 0u64
+        let bmp = Shot.dib(src,info,0,mut bits,0,0)
+        let old = Shot.select(dc,bmp)
+        if hwnd == g_win() { p_paintBase(hwnd,dc) }
+        else { let _ = Shot.send(hwnd,0x318,dc,12) }
+        let child = Shot.window(hwnd,5)
+        while child != 0 {
+            let c = WinRect {}
+            if (Shot.style(child,-16) & 0x10000000) != 0 && Shot.rect(child,mut c) != 0 {
+                let _ = Shot.mapPoints(0,hwnd,mut c,2)
+                let mark = Shot.save(dc)
+                let _ = Shot.clip(dc,c.left,c.top,c.right,c.bottom)
+                let _ = Shot.origin(dc,c.left,c.top,0)
+                let _ = Shot.send(child,0x317,dc,30)
+                let _ = Shot.restore(dc,mark)
+            }
+            child = Shot.window(child,2)
+        }
+        let _ = Shot.flush()
+        let file = Shot.open(fileName,0x40000000,0,0,2,0,0)
+        let size = r.right.to_u32()*r.bottom.to_u32()*4
+        let header = [0u8;54]
+        header[0] = 66
+        header[1] = 77
+        header[10] = 54
+        header[14] = 40
+        header[26] = 1
+        header[28] = 32
+        let height = 0xffffffffu32-r.bottom.to_u32()+1
+        for i in 0u64..4 {
+            header[2+i] = (((size+54) >> (8*i).to_u32()) & 255).to_u8()
+            header[18+i] = ((r.right.to_u32() >> (8*i).to_u32()) & 255).to_u8()
+            header[22+i] = ((height >> (8*i).to_u32()) & 255).to_u8()
+        }
+        let done = 0u32
+        if bits == 0 || Shot.bytes(file,header,54,mut done,0) == 0 || done != 54 ||
+           Shot.pixels(file,bits,size,mut done,0) == 0 || done != size { Shot.quit(1) }
+        let _ = Shot.close(file)
+        let _ = Shot.select(dc,old)
+        let _ = Shot.delete(bmp)
+        let _ = Shot.destroy(dc)
+        let _ = Shot.release(hwnd,src)
+    }
+}
+
+@export("lx_shot_tick")
+pub fn shot_tick() {
+    provide { Shot } {
+        let s = port_mem(14)
+        let phase = rd32(s)
+        if rd32(s+8) != 0 { shot_scan(s,phase); return }
+        let ticks = rd32(s+4)+1
+        wr32(s+4,ticks)
+        if ticks > 300 { Shot.quit(1); return }
+        if g_pending() != 0 || g_loading() != 0 || ticks < 10 { return }
+        let tabs = g_tabs()
+        if phase == 0 {
+            select_name(wide(918016,b"Reisefotos"),0)
+            p_post(22)
+        } else if phase == 1 {
+            if Shot.send(tabs,0x1304,0,0) != 2 { return }
+            p_post(50)
+        } else if phase == 2 {
+            if g_gallery() == 0 { return }
+            select_name(wide(918144,b"Bild 10.jpg"),0)
+            shot_bitmap(g_win(),wide(918272,b"Screenshots\\load.bmp"))
+        } else if phase == 3 {
+            if ticks < 45 { return }
+            p_shelfAdd()
+            shot_bitmap(g_win(),wide(918400,b"Screenshots\\Galerie.bmp"))
+            p_post(51)
+        } else if phase == 4 {
+            if g_previewWindow() == 0 || g_previewReady() == 0 { return }
+            shot_bitmap(g_previewWindow(),wide(918528,b"Screenshots\\Vorschau.bmp"))
+            p_previewClose()
+            p_post(1000)
+        } else if phase == 5 {
+            if g_gallery() != 0 || Shot.send(tabs,0x130b,0,0) != 0 { return }
+            select_name(wide(918656,b"Reisemappe.zip"),0)
+            p_summary()
+            p_shelfAdd()
+            shot_bitmap(g_win(),wide(918784,b"Screenshots\\Details.bmp"))
+            p_post(51)
+        } else if phase == 6 {
+            if g_previewWindow() == 0 || g_previewReady() == 0 { return }
+            shot_bitmap(g_previewWindow(),wide(918912,b"Screenshots\\Archiv.bmp"))
+            p_previewClose()
+            p_post(21)
+        } else if phase == 7 {
+            if Shot.send(tabs,0x1304,0,0) != 1 { return }
+            p_post(26)
+        } else if phase == 8 {
+            if Shot.send(tabs,0x1304,0,0) != 2 { return }
+            let selected = p_selected()
+            if selected < 0 { Shot.quit(1); return }
+            shot_line(wide(919040,b"Screenshots\\check.txt"),wide(919168,b"tabs=%u; hidden=%u; cloud=%u/%u/%u; selected=%u; rows=%u\n"),
+                [2u64,(g_flags() & 1).to_u64(),cloud(0x1000,1).to_u64(),cloud(0x80000,1).to_u64(),
+                 cloud(0,9).to_u64(),selected.to_u64(),g_visible().to_u64()],false)
+            p_qOpen()
+            let _ = Shot.text(search_edit(),wide(919296,b"Reise"))
+        } else if phase == 9 {
+            if search_content() == 0 { return }
+            shot_bitmap(g_qp(),wide(919424,b"Screenshots\\Schnellpfad.bmp"))
+            p_qClose()
+            p_post(72)
+        } else if phase == 10 {
+            if g_shelfWindow() == 0 { return }
+            shot_bitmap(g_shelfWindow(),wide(919552,b"Screenshots\\Ablage.bmp"))
+            let _ = Shot.send(g_shelfWindow(),16,0,0)
+            Shot.quit(0)
+        }
+        wr32(s,phase+1)
+    }
+}

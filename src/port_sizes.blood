@@ -1,0 +1,178 @@
+namespace veyndir
+
+// Lazily populated process storage. The UI owns all cache slots and the
+// current group. The pool uses its own SRW lock and condition variable.
+// [0,40) WorkerPool, [40,48) serial lock, [48,52) group, [56,64) worker,
+// [64,304) six SizeGroups, [304,18736) 768 SizeEntries.
+extern service SizeBridge {
+    fn estimate(groups: u64, ng: u64, slots: u64, ns: u64, group: i32, state: i32, name: u64, units: u64, value: u64) -> i32 = "lx_sizes_estimate"
+    fn visit(groups: u64, ng: u64, slots: u64, ns: u64, path: u64, units: u64, force: i32, rows: u64, count: u64, mut pending: i32) -> i32 = "lx_sizes_visit"
+    fn save(groups: u64, ng: u64, slots: u64, ns: u64, group: i32, state: i32, name: u64, units: u64, value: u64) = "lx_sizes_save"
+    fn poll(groups: u64, ng: u64, slots: u64, ns: u64, group: u64, rows: u64, count: u64, mut pending: i32, active: i32, flags: i32, mut largest: u64, mut next: i32, mut dirty: i32) -> i32 = "lx_sizes_poll"
+    fn schedule(rows: u64, count: u64, view: u64, visible: u64, mut next: i32, active: i32, pending: i32, list: u64, gallery: i32) = "lx_size_schedule"
+    fn reset(pool: u64, group: u64, mut active: i32) = "lx_job_reset"
+    fn submit(pool: u64, proc: u64, job: u64, mut active: i32) -> i32 = "lx_job_submit"
+    fn discard(job: u64) = "lx_discard_job"
+    fn measure(job: u64, path: u64, np: u64, mode: i32, hidden: i32, term: u64, nt: u64, limit: u64) -> u64 = "lx_measure"
+    fn join(dest: u64, capacity: u64, folder: u64, nf: u64, name: u64, nn: u64) -> i32 = "lx_join"
+}
+
+@export("lx_port_p_sizeEstimate")
+pub fn p_sizeEstimate(row: u64, value: u64) -> i32 {
+    let base = port_mem(12)
+    let group = rd32(base+48)
+    let state = rd32(row+24) & 7
+    if group == 0 || state != 1 { return 0 }
+    provide { SizeBridge } {
+        SizeBridge.estimate(base+64,6,base+304,768,group,state,row+28,wlen(row+28)+1,value)
+    }
+}
+
+@export("lx_port_p_reuseSizes")
+pub fn p_reuseSizes(force: i32) {
+    let base = port_mem(12)
+    let path = g_cwd()
+    let pending = g_pending()
+    provide { SizeBridge } {
+        let group = SizeBridge.visit(base+64,6,base+304,768,path,wlen(path)+1,force,g_rows(),g_count().to_u64(),mut pending)
+        wr32(base+48,group)
+    }
+    set_pending(pending)
+}
+
+@export("lx_port_p_rememberSize")
+pub fn p_rememberSize(row: u64) {
+    let base = port_mem(12)
+    let group = rd32(base+48)
+    let state = rd32(row+24) & 7
+    if group == 0 || state != 0 { return }
+    provide { SizeBridge } {
+        SizeBridge.save(base+64,6,base+304,768,group,state,row+28,wlen(row+28)+1,rd64(row))
+    }
+}
+
+@export("lx_port_p_discard")
+pub fn p_discard(job: u64) {
+    provide { SizeBridge } { SizeBridge.discard(job) }
+}
+
+@export("lx_port_p_measureJob")
+pub fn p_measureJob(job: u64) -> u64 {
+    let mode = 0i32
+    if rd64(job+66600) != 0 {
+        mode = 1
+        if rd32(job+66584) != 0 { mode = 2 }
+        else if rd64(job+66592) != 0 { mode = 3 }
+    }
+    provide { SizeBridge } {
+        SizeBridge.measure(job,job+24,32768,mode,rd32(job+66616),job+65560,512,rd64(job+66624))
+    }
+}
+
+@export("lx_search_regex")
+pub fn size_search_regex(job: u64, name: u64) -> i32 {
+    p_rxMatch(rd64(job+66592),name)
+}
+
+@export("lx_job_metadata")
+pub fn size_job_metadata() { p_exposeCloudMetadata() }
+
+@export("lx_job_discard")
+pub fn size_job_discard(job: u64) { p_discard(job) }
+
+@export("lx_size_generation")
+pub fn size_job_serial() -> i32 {
+    let guard = port_mem(12)+40
+    provide { JobSystem } {
+        JobSystem.lock(guard)
+        let serial = g_generation()
+        JobSystem.unlock(guard)
+        serial
+    }
+}
+
+@export("lx_size_owner")
+pub fn size_job_owner() -> u64 { g_win() }
+
+@export("lx_size_measure")
+pub fn size_job_measure(job: u64) -> u64 { p_measureJob(job) }
+
+@export("lx_port_p_resetJobs")
+pub fn p_resetJobs() -> i32 {
+    let base = port_mem(12)
+    let active = g_active()
+    provide { JobSystem, SizeBridge } {
+        JobSystem.lock(base+40)
+        let serial = g_generation()+1
+        set_generation(serial)
+        JobSystem.unlock(base+40)
+        SizeBridge.reset(base,base+48,mut active)
+        set_active(active)
+        serial
+    }
+}
+
+@export("lx_port_p_submitJob")
+pub fn p_submitJob(job: u64) -> i32 {
+    let base = port_mem(12)
+    let proc = rd64(base+56)
+    if proc == 0 {
+        proc = cb(b"lx_job_worker\0")
+        if proc == 0 { return 0 }
+        wr64(base+56,proc)
+    }
+    let active = g_active()
+    provide { SizeBridge } {
+        let ok = SizeBridge.submit(base,proc,job,mut active)
+        set_active(active)
+        ok
+    }
+}
+
+@export("lx_size_prepare")
+pub fn size_job_prepare(job: u64, row: u64) -> i32 {
+    let folder = g_cwd()
+    provide { SizeBridge } {
+        SizeBridge.join(job+24,32768,folder,wlen(folder),row+28,wlen(row+28))
+    }
+}
+
+@export("lx_size_enqueue")
+pub fn size_job_enqueue(job: u64) -> i32 { p_submitJob(job) }
+
+@export("lx_size_failed")
+pub fn size_job_failed() {
+    set_dirty(1)
+    set_pending(g_pending()-1)
+}
+
+@export("lx_port_p_schedule")
+pub fn p_schedule() {
+    let pending = g_pending()
+    if pending == 0 { return }
+    let next = g_nextRow()
+    provide { SizeBridge } {
+        SizeBridge.schedule(g_rows(),g_count().to_u64(),g_view(),g_visible().to_u64(),mut next,
+                            g_active(),pending,g_list(),g_gallery())
+    }
+    set_nextRow(next)
+}
+
+@export("lx_port_p_refreshChangedSizes")
+pub fn p_refreshChangedSizes() {
+    let base = port_mem(12)
+    if rd32(base+48) == 0 { return }
+    let pending = g_pending()
+    let largest = g_largest()
+    let next = g_nextRow()
+    let dirty = g_dirty()
+    provide { SizeBridge } {
+        let changed = SizeBridge.poll(base+64,6,base+304,768,base+48,g_rows(),g_count().to_u64(),
+                                      mut pending,g_active(),g_flags(),mut largest,mut next,mut dirty)
+        set_pending(pending)
+        set_largest(largest)
+        set_nextRow(next)
+        set_dirty(dirty)
+        if changed != 0 { p_schedule() }
+    }
+}

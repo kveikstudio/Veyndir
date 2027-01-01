@@ -1,0 +1,200 @@
+namespace veyndir
+
+// An archive job crosses threads as a single allocation. The three
+// 32K UTF-16 paths precede ArchiveJobState, the password and the owner.
+// The final 64 KiB buffer is reused for verification and extraction.
+const port_archive_job_size: u64 = 263216
+const ar_work_at: u64 = 131072
+const ar_key_at: u64 = 196648
+const ar_buffer_at: u64 = 197680
+
+extern service PortArchive {
+    fn resolve(table: u64, slots: u64) -> i32 = "lx_codec_resolve"
+    fn kind(path: u64, units: u64) -> i32 = "lx_archive_type"
+    fn reader(path: u64, units: u64, key: u64) -> u64 = "lx_codec_reader"
+    fn preview(path: u64, units: u64, out: u64, capacity: u64) = "lx_codec_preview"
+    fn component(name: u64, units: u64) -> i32 = "lx_codec_component"
+    fn selected(raw: u64, n: u64, dir: i32, selection: u64, units: u64, work: u64, cap: u64) -> i32 = "lx_codec_selected"
+    fn destination(root: u64, n: u64, name: u64, units: u64, dir: i32, work: u64, cap: u64) -> i32 = "lx_codec_destination"
+    fn unpack(@ptr mut ctx: [u64], job: u64, source: u64, units: u64, key: i32, wanted: i32,
+              out: u64, capacity: u64, work: u64, limit: u64, buffer: u64, bytes: u64) -> i32 = "lx_codec_unpack"
+    fn pack(@ptr mut ctx: [u64], count: i32, source: u64, units: u64, name: u64, n: u64,
+            fallback: u64, length: u64, out: u64, capacity: u64, work: u64, limit: u64,
+            buffer: u64, bytes: u64) -> i32 = "lx_codec_pack"
+    fn discard(job: u64) = "lx_codec_discard"
+    fn zero(ptr: u64, bytes: u64) = "RtlZeroMemory"
+    fn start(job: u64, owner: u64, worker: u64, running: u64) = "lx_archive_start"
+    fn finish(job: u64, owner: u64, status: u64, cwd: u64, worker: u64, running: u64) = "lx_archive_finish"
+    fn request(path: u64, units: u64, list: u64, rows: u64, visible: u64, size: u64,
+               owner: u64, worker: u64, running: u64) = "lx_archive_request"
+}
+
+// The first 40 pointer slots belong to the codec. INIT_ONCE at offset
+// 320 publishes all entries together, and allows a failed load to retry.
+// The UI owns the independent running flag immediately after INIT_ONCE.
+@export("lx_archive_load")
+pub fn port_archive_load(once: u64, table: u64, context: u64) -> i32 {
+    provide { PortArchive } { PortArchive.resolve(table,40) }
+}
+
+@export("lx_codec_table")
+pub fn port_archive_table() -> u64 {
+    let table = port_mem(2)
+    provide { std.Unsafe, FileActions } {
+        if FileActions.once(table+320,cb(b"lx_archive_load\0"),table,0) != 0 { table } else { 0u64 }
+    }
+}
+
+@export("lx_private_p_archiveRunning")
+pub fn p_archiveRunning() -> i32 { rd32(port_mem(2)+328) }
+
+@export("lx_private_p_archiveType")
+pub fn p_archiveType(path: u64) -> i32 {
+    provide { PortArchive } { PortArchive.kind(path,wlen(path)) }
+}
+
+@export("lx_private_p_arOpenKey")
+pub fn p_arOpenKey(path: u64, key: u64) -> u64 {
+    let password = if key != 0 && (rd16(key) & 255) != 0 { key } else { 0u64 }
+    provide { PortArchive } { PortArchive.reader(path,wlen(path)+1,password) }
+}
+
+@export("lx_private_p_arOpen")
+pub fn p_arOpen(path: u64) -> u64 { p_arOpenKey(path,0) }
+
+@export("lx_private_p_archiveListing")
+pub fn p_archiveListing(path: u64) -> u64 {
+    provide { ArchiveJobs, PortArchive } {
+        let out = ArchiveJobs.allocate(65536,2)
+        if out != 0 { PortArchive.preview(path,wlen(path)+1,out,65536) }
+        out
+    }
+}
+
+@export("lx_codec_chosen")
+pub fn port_archive_chosen(job: u64, raw: u64, dir: i32, work: u64) -> i32 {
+    if work != job+ar_work_at { return 0 }
+    let selection = rd64(job+archive_state_at+8)
+    if selection == 0 { return 1 }
+    if raw == 0 { return 0 }
+    provide { PortArchive } {
+        PortArchive.selected(raw,wlen(raw),dir,selection,wlen(selection),work,32768)
+    }
+}
+
+@export("lx_codec_path")
+pub fn port_archive_path(job: u64, raw: u64, dir: i32, work: u64) -> i32 {
+    if work != job+ar_work_at || raw == 0 { return 0 }
+    let root = job+archive_output_at
+    provide { PortArchive } {
+        PortArchive.destination(root,wlen(root),raw,wlen(raw),dir,work,32768)
+    }
+}
+
+@export("lx_codec_source")
+pub fn port_archive_source(job: u64) -> u64 { p_arOpenKey(job,job+ar_key_at) }
+
+@export("lx_codec_send_address")
+pub fn port_archive_sender() -> u64 { cb(b"lx_codec_send\0") }
+
+@export("lx_ar_component")
+pub fn port_archive_component(name: u64) -> i32 {
+    provide { PortArchive } { PortArchive.component(name,wlen(name)) }
+}
+
+@export("lx_ar_job_pack")
+pub fn port_archive_pack(job: u64) -> i32 {
+    let count = rd32(job+archive_state_at+16)
+    let name = if count == 1 { rd64(rd64(job+archive_state_at)) } else { wide(2048,b"") }
+    let fallback = ui(588)
+    let stream = [job,0u64,0]
+    provide { PortArchive } {
+        PortArchive.pack(mut stream,count,job,wlen(job),name,wlen(name),fallback,wlen(fallback),
+                         job+archive_output_at,32768,job+ar_work_at,32768,job+ar_buffer_at,65536)
+    }
+}
+
+@export("lx_ar_job_unpack")
+pub fn port_archive_unpack(job: u64) -> i32 {
+    let stream = [job,0u64,0,0]
+    let selection = rd64(job+archive_state_at+8)
+    let wanted = if selection != 0 && rd16(selection) != 0 { 1i32 } else { 0i32 }
+    let key = if (rd16(job+ar_key_at) & 255) != 0 { 1i32 } else { 0i32 }
+    provide { PortArchive } {
+        PortArchive.unpack(mut stream,job,job,wlen(job),key,wanted,
+                           job+archive_output_at,32768,job+ar_work_at,32768,job+ar_buffer_at,65536)
+    }
+}
+
+// Use the external Kernel32 entry point so erasing secrets survives
+// last-use optimization, even when the next operation frees the job.
+@export("lx_private_p_arZero")
+pub fn p_arZero(ptr: u64, bytes: u64) {
+    provide { PortArchive } { PortArchive.zero(ptr,bytes) }
+}
+
+@export("lx_ar_wipe")
+pub fn port_archive_wipe(buffer: u64) { p_arZero(buffer,65536) }
+
+@export("lx_ar_job_erase")
+pub fn port_archive_erase(job: u64) { p_arZero(job+ar_key_at,1024) }
+
+@export("lx_ar_job_discard")
+pub fn port_archive_discard(job: u64) {
+    provide { PortArchive } { PortArchive.discard(job) }
+}
+
+@export("lx_ar_job_password")
+pub fn port_archive_password(job: u64) -> i32 { p_arPassword(job) }
+
+@export("lx_ar_job_external")
+pub fn port_archive_external(source: u64) -> i32 { p_arOfferExternal(source) }
+
+@export("lx_ar_job_status")
+pub fn port_archive_status(leaf: u64) {
+    provide { ArchiveUI, std.Unsafe } {
+        let message = [0u16;520]
+        let _ = format_wide(mut message,ui(594),[leaf])
+        let _ = ArchiveUI.text(g_status(),message)
+    }
+}
+
+@export("lx_private_p_arStart")
+pub fn p_arStart(job: u64) {
+    provide { PortArchive } {
+        PortArchive.start(job,g_win(),cb(b"lx_archive_worker\0"),port_mem(2)+328)
+    }
+}
+
+@export("lx_private_p_finishArchive")
+pub fn p_finishArchive(job: u64) {
+    provide { PortArchive } {
+        PortArchive.finish(job,g_win(),g_status(),g_cwd(),cb(b"lx_archive_worker\0"),port_mem(2)+328)
+    }
+}
+
+@export("lx_private_p_archiveExtract")
+pub fn p_archiveExtract(path: u64) {
+    provide { PortArchive } {
+        PortArchive.request(path,wlen(path)+1,0,0,0,port_archive_job_size,g_win(),cb(b"lx_archive_worker\0"),port_mem(2)+328)
+    }
+}
+
+@export("lx_private_p_archiveCreate")
+pub fn p_archiveCreate() {
+    let path = g_cwd()
+    provide { PortArchive } {
+        PortArchive.request(path,wlen(path)+1,g_list(),g_view(),g_visible().to_u64(),port_archive_job_size,
+                            g_win(),cb(b"lx_archive_worker\0"),port_mem(2)+328)
+    }
+}
+
+test "archive job storage keeps path, password and IO ranges disjoint" {
+    assert archive_output_at == 32768u64*2
+    assert ar_work_at == archive_output_at+65536
+    assert archive_state_at == ar_work_at+65536
+    assert ar_key_at == archive_state_at+40
+    assert archive_owner_at == ar_key_at+1024
+    assert ar_buffer_at == archive_owner_at+8
+    assert port_archive_job_size == ar_buffer_at+65536
+}

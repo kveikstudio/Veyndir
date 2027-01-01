@@ -1,16 +1,50 @@
-# Which parts of Veyndir use Blood?
+# Veyndir is written entirely in Blood
 
-Veyndir ships as a native Windows x64 executable. Blood owns application rules and algorithms. C connects them to Windows and still implements substantial parts of the interface and file operations. A module can call between the two languages without launching a helper or copying a complete list of filenames.
+Version 0.21.0 builds a native Windows x64 file manager from Blood application sources alone. The tree contains **22,196 counted Blood lines, zero C lines and zero unresolved internal `lx_*` imports**. The previous release had 2,620 C lines and 395 distinct imports provided outside Blood.
+
+## What 100% covers
+
+All application logic and Windows adapters under [src](../src) are Blood, including the entry point, message loop, window procedures, COM callbacks, file operations and background workers. The old C translation unit and all its headers have been removed. The [storage probes](../tests/storage), [regex executable](../tests/regex) and [screenshot instrumentation](../tests/shots) also use Blood.
+
+The percentage describes Veyndir source code. Windows still supplies Win32, COM, Shell, codecs and system libraries. The compiler supplies its runtime. The package includes the separately distributed bgrep tool for content search. Build, automation and measurement scripts use PowerShell and Windows command files, including .NET interop for UI automation.
+
+## How the Windows interface works
+
+- [Process state](../src/state.blood) lives in one address reservation. Blood commits the shared records and selected language storage at startup and commits the Quick Path inbox on demand. A private window class publishes the address for callbacks and workers. Its menu name holds four nonzero UTF-16 units. The class is never instantiated. The process owns the reservation until exit, including while decoder or search threads are returning.
+- [Startup](../src/port_boot.blood) connects the controls. [Windows integration](../src/port_windows.blood) and [file operations](../src/port_undo.blood) supply their own callback and COM tables. The linker exports 66 registered callback names. [The build](../scripts/compile.ps1) checks each against the finished executable.
+- The pinned compiler can omit functions referenced only through external services. [The roots generator](../scripts/roots.ps1) emits typed, unreachable references in Blood so the linker receives those definitions. [The locale generator](../scripts/locales.ps1) embeds UTF-8 messages with precomputed UTF-16 offsets. Both generated files are rebuilt from tracked sources.
+- [Filtering](../src/view.blood) receives a stable query and regex handle per pass. [Sorting](../src/port_list.blood) passes the column and direction to the comparator through a synchronous context. Neither operation needs a shared-state lookup for every ordinary filename.
+- This is x64-specific code. Explicit offsets and Win32 signatures need review when changing the target ABI. The previous C compile-time Windows SDK assertions are no longer available.
+
+## Verify 0.21.0
+
+Run these commands from a Windows checkout with the tools in the [build instructions](../README.md#build-from-source).
+
+```powershell
+./scripts/build.ps1 -CompileOnly
+./scripts/check-blood-only.ps1 -RequirePure
+./scripts/source-lines.ps1
+./scripts/source-lines.ps1 -Revision b546e51
+```
+
+The independent link copies only Blood sources, Windows resources and the package manifest into a fresh directory. It rejects additional native source inputs. A successful link and the export-table check matter more than the source percentage alone.
+
+Local verification included **142 VM tests, 57 regex cases, five session scenarios, six content checks, twelve window checks and the mixed-media gallery**. The isolated Windows probe exercised real file operations, byte-for-byte recovery from the Recycle Bin, Office and ZIP data, media decoding, folder sizes, duplicate detection and directory comparison. It supplied test replies for confirmations. Startup shortcuts were tested in a disposable directory. This run did not replace the live Win+E hook or test a Windows login.
+
+[Performance comparison and raw data](../metrics/comparison.md) · [Test commands](#verification)
+
+## Earlier migrations
+
 
 ## What moved in 0.20.0
 
 Blood now controls startup, view refresh, the status line, folder selection, the sidebar and the onboarding flow. The [directory walker](../src/measure.blood) writes search hits into the worker's existing result vector. The [view code](../src/view_control.blood) totals selections without copying the selected names. The [archive bridge](../src/archive_bridge.blood) handles ZIP members shared by the archive browser and Office preview. The [gallery worker](../src/gallery_worker.blood) manages the lifetime of the thumbnail cache. Unicode regex classification, conflict and rename handling, undo history, the shelf and the second pane also moved further into Blood.
 
-### What still requires C
+### C dependencies in 0.20.0
 
-The production executable still links [native/native.c](../native/native.c). It owns shared mutable window state and buffers. The headers supply addresses of Win32 callbacks and COM vtables, check Windows SDK memory layouts, and bridge the remaining native operations. Some UI and file-operation logic remains, including parts of list paging, undo prompts and archive status messages. The current Blood implementation has no mutable globals. Removing this dependency requires passing state through the window, worker and callback lifetimes and replacing the remaining adapters.
+The production executable still links [native/native.c](https://github.com/kveikstudio/Veyndir/blob/v0.20.0/native/native.c). It owns shared mutable window state and buffers. The headers supply addresses of Win32 callbacks and COM vtables, check Windows SDK memory layouts, and bridge the remaining native operations. Some UI and file-operation logic remains, including parts of list paging, undo prompts and archive status messages. The current Blood implementation has no mutable globals. Removing this dependency requires passing state through the window, worker and callback lifetimes and replacing the remaining adapters.
 
-After preparing the compiler with `./scripts/build.ps1 -CompileOnly`, run [the link probe](../scripts/check-blood-only.ps1) with `./scripts/check-blood-only.ps1 -RequirePure`. It copies the sources to a fresh build directory, omits the native translation unit and asks the compiler to link the application. This diagnostic intentionally fails on 0.20.0. The linker reports missing application symbols including `lx_main_state`, `lx_ui_string` and `lx_paint_style` before reaching its diagnostic limit.
+In the 0.20.0 checkout, after preparing the compiler with `./scripts/build.ps1 -CompileOnly`, run [the link probe](../scripts/check-blood-only.ps1) with `./scripts/check-blood-only.ps1 -RequirePure`. It copies the sources to a fresh build directory, omits the native translation unit and asks the compiler to link the application. This diagnostic intentionally fails on 0.20.0. The linker reports missing application symbols including `lx_main_state`, `lx_ui_string` and `lx_paint_style` before reaching its diagnostic limit.
 
 The source inventory counts distinct imported `lx_*` names after excluding exports provided by Blood itself. There were 446 in 0.19.0 and 395 in 0.20.0. Some are unused declarations or accessors to the same storage. Only a successful link without the native code would demonstrate its removal.
 
@@ -197,6 +231,7 @@ An isolated Windows build redirected the session file to a temporary directory. 
 | 0.19.0 (original count) | 16,337 | 3,746 | 81.3% |
 | 0.19.0 (recount) | 16,713 | 3,746 | 81.7% |
 | 0.20.0 | 18,503 | 2,620 | 87.6% |
+| 0.21.0 | 22,196 | 0 | 100% |
 
 Run [`./scripts/source-lines.ps1`](../scripts/source-lines.ps1) in a Git checkout to repeat the count.
 
@@ -206,7 +241,7 @@ These are physical lines with code under `src` and `native`. The count excludes 
 
 ## Verification
 
-Run `./scripts/build.ps1 -CompileOnly` on a configured Windows build host. It checks locale keys, compiles the program, runs the Blood VM tests, tests shortcut and login behavior, and builds a native regex test program against the same Blood source. The build does not depend on the local differential test fixtures used during development.
+Run `./scripts/build.ps1 -CompileOnly` on a configured Windows build host. It checks locale keys, compiles the program, runs the Blood VM tests, checks keyboard and login rules, and builds a native regex test program against the same Blood source. The build does not depend on the local differential test fixtures used during development.
 
 For a separate interactive check, use PowerShell 7.3 or later and run `./scripts/test-ports.ps1 -Exe ./Veyndir.exe`. The script starts a test window, checks file and folder filters, exercises Quick Path, adds a selection to the shelf twice, verifies deduplication, cancels a rename preview, checks numeric ordering and creates two folders with colliding default names. It uses synthetic files. Close other test windows before benchmarking.
 
@@ -214,7 +249,7 @@ With an extracted release, run `./scripts/test-content.ps1 -Exe <path-to-Veyndir
 
 The storage probe exercises renaming, pane copies, moves, cancellation, recycling and recovery on disposable files. It supplies confirmation replies in the test build and uses a private HDROP block to avoid replacing the user's clipboard. The address tests exercise quotes, environment variables, relative paths and parent navigation.
 
-The same probe forces one entry per page, compares hidden-file settings in both panes, checks cancellation and recursive filters, and injects late results into a real Quick Path list. It measures handles across 50 bounded preview scans. It also checks a known pixel in a WIC-decoded folder cover and checks shelf compaction with a supplied partial completion mask before performing a real copy and undo.
+To include a local video fixture, run `./scripts/test-storage.cmd video C:\Samples\sample.mp4`. This also checks a real shortcut in the test directory, translated file-picker prompts, the keyboard repeat and release paths, worker lifetimes and gallery pixels.
 
 Run `./scripts/test-storage.cmd session` to build an isolated window with its own session location. This checks 3 and 32 tabs, a truncated record, an excessive count, and an explicit destination. Valid sessions must retain their active tab and file hash.
 

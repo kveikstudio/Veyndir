@@ -1,0 +1,164 @@
+namespace veyndir
+
+// Runs only inside the storage probe's newly created working directory.
+// Test the actual codec, XML reader and archive browser, including all
+// filesystem side effects. Return a distinct stage to the parent probe.
+extern service ArchiveChecks {
+    fn open(path: u64, access: u32, share: u32, attrs: u64, mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn write(file: u64, @ptr data: [u8], n: u32, mut done: u32, asyncPtr: u64) -> i32 = "WriteFile"
+    fn read(file: u64, buffer: u64, n: u32, mut done: u32, asyncPtr: u64) -> i32 = "ReadFile"
+    fn renameFile(src: u64, dst: u64) -> i32 = "MoveFileW"
+    fn prefix(a: u64, b: u64, units: u64) -> i32 = "wcsncmp"
+    fn find(a: u64, b: u64) -> u64 = "wcsstr"
+    fn equal(a: u64, b: u64, bytes: u64) -> i32 = "memcmp"
+    fn output(src: u64, n: u64, name: u64, count: u64, dst: u64, cap: u64) -> u64 = "lx_pack_output"
+}
+
+fn archive_check_write(file: u64, data: [u8]) -> bool needs { ArchiveChecks } {
+    let written = 0u32
+    ArchiveChecks.write(file,data,data.len().to_u32(),mut written,0) != 0 && written.to_u64() == data.len()
+}
+
+fn archive_check_xml(file: u64, index: i32) -> bool needs { ArchiveChecks } {
+    if index == 0 {
+        return archive_check_write(file,b"<!DOCTYPE document [<!ENTITY x 'ignored'>]><document><p><t>&x;</t></p></document>")
+    }
+    if index == 1 { return archive_check_write(file,b"<document><p><t>prefix</t></p><bad></document>") }
+    if index == 2 {
+        if !archive_check_write(file,b"<document><p><t>bounded</t></p></document>") { return false }
+    } else if !archive_check_write(file,b"<document><p><t>") { return false }
+    let chunk = [32u8;4096]
+    if index == 3 { for i in 0..chunk.len() { chunk[i] = 88 } }
+    let blocks = if index == 2 { 1537u64 } else { 17u64 }
+    for i in 0..blocks { if !archive_check_write(file,chunk) { return false } }
+    index == 2 || archive_check_write(file,b"</t></p></document>")
+}
+
+// Store one borrowed name immediately after the job. The fixture owns the
+// whole allocation and frees it directly once the synchronous pack ends.
+@export("lx_private_storage_office")
+pub fn storage_office() -> i32 {
+    provide { ArchiveChecks, ArchiveJobs, ArchiveCodec } {
+        let word = probe_wide(b"word")
+        let root = probe_full(probe_wide(b"."))
+        let xml = probe_wide(b"word\\document.xml")
+        if root == 0 || !probe_dir(word) || wlen(ui(367)) == 0 { return 100 }
+        let paths = [probe_wide(b"edge-0.docx"),probe_wide(b"edge-1.docx"),probe_wide(b"edge-2.docx"),probe_wide(b"edge-3.docx")]
+        for i in 0u64..4 {
+            let f = ArchiveChecks.open(xml,0x40000000,0,0,2,128,0)
+            if f == invalid_find { return 101 }
+            let wrote = archive_check_xml(f,i.to_i32())
+            if ArchiveChecks.close(f) == 0 || !wrote { return 101 }
+            let job = ArchiveJobs.allocate(1,port_archive_job_size+8)
+            if job == 0 { return 102 }
+            wcopy(job,root,32768)
+            wr64(job+archive_state_at,job+port_archive_job_size)
+            wr64(job+port_archive_job_size,word)
+            wr32(job+archive_state_at+16,1)
+            let path = probe_full(paths[i])
+            if path == 0 || port_archive_pack(job) == 0 || ArchiveChecks.renameFile(job+archive_output_at,path) == 0 { return 102 }
+            ArchiveCodec.release(job)
+            let text = p_officePreview(path)
+            ArchiveCodec.release(path)
+            if i == 0 {
+                if text != 0 { return 103 }
+                continue
+            }
+            if text == 0 || ArchiveChecks.find(text,ui(367)) == 0 { return 104 }
+            if i == 1 && ArchiveChecks.prefix(text,probe_wide(b"prefix"),6) != 0 { return 105 }
+            if i == 2 && ArchiveChecks.prefix(text,probe_wide(b"bounded"),7) != 0 { return 106 }
+            if i == 3 {
+                let units = 0u64
+                while rd16(text+units*2) == 88 { units += 1 }
+                if units != 65535 { return 107 }
+            }
+            ArchiveCodec.release(text)
+        }
+        ArchiveCodec.release(root)
+        0
+    }
+}
+
+@export("lx_storage_archive")
+pub fn storage_archive() -> i32 {
+    let office = storage_office()
+    if office != 0 { return office }
+    provide { ArchiveChecks, ArchiveJobs, ArchiveCodec, PortDialogs, std.Unsafe } {
+        let job = ArchiveJobs.allocate(1,port_archive_job_size+8)
+        let root = probe_full(probe_wide(b"."))
+        if job == 0 || root == 0 || wlen(root) >= 260 { return 108 }
+        let out = job+archive_output_at
+        let work = job+ar_work_at
+        if PortDialogs.join(out,32768,root,wlen(root),probe_wide(b"cases"),5) == 0 || !probe_dir(out) { return 108 }
+        ArchiveCodec.release(root)
+        if port_archive_path(job,probe_wide(b"./"),1,work) == 0 ||
+           port_archive_path(job,probe_wide(b"nested\\a/file"),0,work) == 0 ||
+           !probe_exists(probe_wide(b"cases\\nested\\a")) { return 109 }
+        if port_archive_path(job,probe_wide(b"missing/../unsafe"),0,work) != 0 ||
+           probe_exists(probe_wide(b"cases\\missing")) ||
+           port_archive_path(job,probe_wide(b"/abs"),0,work) != 0 ||
+           port_archive_path(job,probe_wide(b"folder/CONIN$.txt"),0,work) != 0 { return 110 }
+        if port_archive_path(job,probe_wide(b"folder/na\xc3\xafve.txt"),0,work) == 0 ||
+           port_archive_path(job,probe_wide(b"folder/\xe6\x97\xa5\xe6\x9c\xac"),1,work) == 0 ||
+           port_archive_path(job,probe_wide(b"folder/\xe6\x97\xa5\xe6\x9c\xac/x.txt"),0,work) == 0 { return 111 }
+
+        // Two full codec buffers and three bytes. Read one extra byte to
+        // detect a spurious tail as well as truncation and corruption.
+        let bytes = 131075u64
+        let data = ArchiveJobs.allocate(1,bytes)
+        let restored = ArchiveJobs.allocate(1,bytes+1)
+        if data == 0 || restored == 0 { return 112 }
+        let raw = std.ffi.MutPtr.from_raw<u8>(data)
+        for i in 0..bytes { raw.write_at(i,(((i*37) ^ (i >> 12)) & 255).to_u8()) }
+        if !probe_create(work,data,bytes.to_u32()) { return 112 }
+        wcopy(job,out,32768)
+        let folder = probe_wide(b"folder")
+        let next = probe_wide(b"folder (2).zip")
+        let first = ArchiveChecks.output(job,wlen(job),folder,6,out,32768)
+        if first == invalid_find || pack_close(first,1) != 1 { return 113 }
+        let original = probe_full(out)
+        let second = ArchiveChecks.output(job,wlen(job),folder,6,out,32768)
+        if original == 0 || second == invalid_find || PortDialogs.compare(PortDialogs.leaf(out),next) != 0 { return 113 }
+        if pack_close(second,0) != -1 || probe_exists(out) || !probe_exists(original) { return 113 }
+        ArchiveCodec.release(original)
+        wr64(job+archive_state_at,job+port_archive_job_size)
+        wr64(job+port_archive_job_size,folder)
+        wr32(job+archive_state_at+16,1)
+        if port_archive_pack(job) == 0 || PortDialogs.compare(PortDialogs.leaf(out),next) != 0 ||
+           p_archiveType(out) != 1 { return 114 }
+
+        let browser = ArchiveJobs.allocate(1,131184)
+        if browser == 0 { return 115 }
+        wr32(browser+56,2)
+        wcopy(browser+browse_source,out,32768)
+        let _ = browser_read(browser)
+        let index = std.ffi.Ptr.from_raw<BrowserIndex>(browser+browse_index).read()
+        if index.failed != 0 || index.count != 3 || index.incomplete != 0 || index.rows == 0 { return 115 }
+        let selection = probe_wide(b"folder/\xe6\x97\xa5\xe6\x9c\xac/")
+        let row = std.ffi.Ptr.from_raw<BrowserRow>(index.rows)
+        if browser_build(browser) != 1 || row.read().folder == 0 { return 116 }
+        wcopy(browser+browse_prefix,probe_wide(b"folder/"),32768)
+        if browser_build(browser) != 1 || row.read().folder == 0 { return 116 }
+        wcopy(browser+browse_prefix,selection,32768)
+        if browser_build(browser) != 1 || row.read().folder != 0 { return 116 }
+        browser_release(browser)
+
+        wcopy(job,out,32768)
+        wr64(job+archive_state_at+8,selection)
+        wr32(job+archive_state_at+16,0)
+        if port_archive_unpack(job) == 0 { return 117 }
+        let leaf = probe_wide(b"folder\\\xe6\x97\xa5\xe6\x9c\xac\\x.txt")
+        if PortDialogs.join(work,32768,out,wlen(out),leaf,wlen(leaf)) == 0 { return 117 }
+        let file = ArchiveChecks.open(work,0x80000000,0,0,3,128,0)
+        if file == invalid_find { return 118 }
+        let n = 0u32
+        let ok = ArchiveChecks.read(file,restored,(bytes+1).to_u32(),mut n,0)
+        if ArchiveChecks.close(file) == 0 || ok == 0 || n.to_u64() != bytes { return 118 }
+        if ArchiveChecks.equal(data,restored,bytes) != 0 { return 119 }
+        ArchiveCodec.release(data)
+        ArchiveCodec.release(restored)
+        ArchiveCodec.release(job)
+        0
+    }
+}

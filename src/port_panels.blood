@@ -1,0 +1,290 @@
+namespace veyndir
+
+// The worker and the UI share a mailbox and a generation number. Keep
+// their locks distinct so cancellation never waits for a directory walk.
+// Panel storage: mailbox [0,32), serial lock [32,40), shelf running [40,44),
+// shelf destination identity [48,100).
+extern service PanelPort {
+    fn sort(rows: u64, count: u64, stride: u64, compare: u64) = "qsort"
+    fn read(data: u64, path: u64, units: u64, serial: i32, hidden: i32, watch: u64) -> i32 = "lx_pane_read"
+    fn load(path: u64, units: u64) = "lx_pane_load_path"
+    fn toggle(cls: u64, proc: u64, up: u64, refresh: u64, close: u64) = "lx_pane_toggle_ui"
+    fn split(left: u64, host: u64, x: i32, y: i32, width: i32, height: i32, dpi: i32) = "lx_pane_split"
+    fn keys(msg: u64) -> i32 = "lx_pane_keys"
+    fn add(visible: i32, count: i32, capacity: i32) = "lx_shelf_add"
+    fn changed(buttons: u64, count: u64) = "lx_shelf_changed"
+    fn check(raw: u64, path: u64, n: u64, cwd: u64, units: u64, stamp: u64) -> i32 = "lx_shelf_check"
+    fn relation(raw: u64, path: u64, n: u64, other: u64, length: u64, folder: i32) -> i32 = "lx_shelf_relation"
+    fn target(path: u64, n: u64, stamp: u64, valid: i32) -> i32 = "lx_shelf_target"
+    fn shrink(kept: i32, mut count: i32, mut capacity: i32, mut items: u64) = "lx_shelf_shrink"
+    fn refresh() = "lx_shelf_refresh"
+    fn dispatch(command: i32, count: i32, running: u64) -> i32 = "lx_shelf_dispatch"
+    fn open(owner: u64, focus: u64, name: u64, proc: u64) = "lx_shelf_open"
+    fn dialog(kind: i32, hwnd: u64, edit: u64, ctx: u64) = "lx_dialog"
+    fn tour(ctx: u64, action: i32) = "lx_welcome_action"
+    fn welcome(@ptr mut ctx: [u64], owner: u64, name: u64, proc: u64) = "lx_welcome"
+}
+
+@export("lx_private_p_dualPath")
+pub fn p_dualPath() -> u64 {
+    let data = g_dualData()
+    if data == 0 { 0 } else { data+32 }
+}
+
+@export("lx_pane_active")
+pub fn port_pane_active(serial: i32) -> i32 {
+    let lock = port_mem(8)+32
+    provide { JobSystem } {
+        JobSystem.lock(lock)
+        let current = g_dualSerial()
+        JobSystem.unlock(lock)
+        if serial == current { 1 } else { 0 }
+    }
+}
+
+@export("lx_pane_advance")
+pub fn port_pane_advance() -> i32 {
+    let lock = port_mem(8)+32
+    provide { JobSystem } {
+        JobSystem.lock(lock)
+        let current = g_dualSerial()
+        let next = if current == 2147483647 { 1 } else { current+1 }
+        set_dualSerial(next)
+        JobSystem.unlock(lock)
+        next
+    }
+}
+
+@export("lx_pane_sort")
+pub fn port_pane_sort(data: u64) {
+    let count = rd32(data+8)
+    if count > 1 {
+        provide { PanelPort } { PanelPort.sort(rd64(data),count.to_u64(),8,cb(b"lx_pane_compare\0")) }
+    }
+}
+
+@export("lx_pane_scan_native")
+pub fn port_pane_scan(data: u64) {
+    let path = data+32
+    provide { PanelPort } {
+        let failed = PanelPort.read(data,path,wlen(path)+1,rd32(data+20),rd32(data+12),data+24)
+        wr32(data+16,failed)
+    }
+}
+
+@export("lx_pane_loading")
+pub fn port_pane_loading(value: i32) { set_dualLoading(value) }
+
+@export("lx_pane_batch")
+pub fn port_pane_batch(batch: u64, code: i32) -> i32 { p_selectionCommand(batch,code) }
+
+@export("lx_private_p_dualToggle")
+pub fn p_dualToggle() {
+    provide { PanelPort } {
+        PanelPort.toggle(wide(7168,b"VeyndirSideFolder"),cb(b"lx_win_pane\0"),wide(7296,b"\xe2\x86\x91"),wide(7424,b"\xe2\x86\xbb"),wide(3584,b"\xc3\x97"))
+    }
+}
+
+@export("lx_private_p_dualLayout")
+pub fn p_dualLayout(x: i32, y: i32, w: i32, h: i32) {
+    provide { PanelPort } { PanelPort.split(g_list(),g_dualHost(),x,y,w,h,g_dpi()) }
+}
+
+@export("lx_private_p_dualKey")
+pub fn p_dualKey(msg: u64) -> i32 {
+    if g_dualHost() == 0 { return 0 }
+    provide { PanelPort } { PanelPort.keys(msg) }
+}
+
+@export("lx_pane_state")
+pub fn port_pane_state(mut out: PaneWindow) {
+    let data = g_dualData()
+    let watch = if data == 0 { 0u64 } else { rd64(data+24) }
+    let b = g_dualButtons()
+    out = PaneWindow {
+        host: g_dualHost(), table: g_dualList(), address: g_dualAddr(),
+        up: rd64(b), refresh: rd64(b+8), close: rd64(b+16),
+        to_left: rd64(b+24), to_right: rd64(b+32), left: g_list(), owner: g_win(),
+        cwd: g_cwd(), path: p_dualPath(), watch, busy: g_busy(), loading: g_dualLoading(),
+        hidden: g_flags() & 1, dpi: g_dpi(), data, mail: port_mem(8), worker: cb(b"lx_pane_worker\0")
+    }
+}
+
+@export("lx_pane_attach")
+pub fn port_pane_attach(p: PaneWindow) {
+    set_dualHost(p.host)
+    set_dualList(p.table)
+    set_dualAddr(p.address)
+    let b = g_dualButtons()
+    wr64(b,p.up)
+    wr64(b+8,p.refresh)
+    wr64(b+16,p.close)
+    wr64(b+24,p.to_left)
+    wr64(b+32,p.to_right)
+}
+
+@export("lx_pane_layout")
+pub fn port_pane_layout() { p_layout() }
+
+@export("lx_pane_load")
+pub fn port_pane_load(path: u64) {
+    let text = if path == 0 { wide(2048,b"") } else { path }
+    provide { PanelPort } { PanelPort.load(text,wlen(text)+1) }
+}
+
+@export("lx_pane_toggle")
+pub fn port_pane_toggle() { p_dualToggle() }
+
+@export("lx_pane_install")
+pub fn port_pane_install(data: u64) { set_dualData(data) }
+
+// Shelf entries hold the original identity as well as the path. Recheck that
+// identity and the destination before allowing a cross-folder transfer.
+@export("lx_private_panel_item")
+pub fn panel_item(row: i32) -> u64 { g_shelfItems()+row.to_u64()*64 }
+
+@export("lx_shelf_stored")
+pub fn port_shelf_stored(row: i32) -> u64 { rd64(panel_item(row)) }
+
+@export("lx_shelf_items")
+pub fn port_shelf_items() -> u64 { g_shelfItems() }
+
+@export("lx_shelf_append")
+pub fn port_shelf_append(items: u64, capacity: i32) {
+    set_shelfItems(items)
+    set_shelfCapacity(capacity)
+    set_shelfCount(g_shelfCount()+1)
+}
+
+@export("lx_private_p_shelfAdd")
+pub fn p_shelfAdd() {
+    if g_busy() == 0 && g_shelfWindow() == 0 {
+        provide { PanelPort } { PanelPort.add(g_visible(),g_shelfCount(),g_shelfCapacity()) }
+    }
+}
+
+@export("lx_private_panel_changed")
+pub fn panel_changed() {
+    provide { PanelPort } { PanelPort.changed(g_buttons(),18) }
+}
+
+@export("lx_shelf_changed_ui")
+pub fn port_shelf_changed() { panel_changed() }
+
+@export("lx_shelf_owner")
+pub fn port_shelf_owner() -> u64 { g_win() }
+
+@export("lx_shelf_probe")
+pub fn port_shelf_probe(row: i32) -> i32 {
+    let item = panel_item(row)
+    let path = rd64(item)
+    let cwd = g_cwd()
+    provide { PanelPort } { PanelPort.check(path,path,wlen(path)+1,cwd,wlen(cwd),item+8) }
+}
+
+@export("lx_shelf_nested")
+pub fn port_shelf_nested(parent: i32, row: i32) -> i32 {
+    let a = rd64(panel_item(parent))
+    let b = rd64(panel_item(row))
+    provide { PanelPort } { PanelPort.relation(a,a,wlen(a),b,wlen(b),1) & 8 }
+}
+
+@export("lx_shelf_destination")
+pub fn port_shelf_destination() -> i32 {
+    let cwd = g_cwd()
+    provide { PanelPort } { PanelPort.target(cwd,wlen(cwd)+1,port_mem(8)+48,g_shelfHasDestination()) }
+}
+
+@export("lx_shelf_execute")
+pub fn port_shelf_execute(paths: u64, completed: u64, moving: i32) -> i32 {
+    let kind = if moving != 0 { 3i32 } else { 2i32 }
+    p_undoBatchDetailed(kind,paths,g_shelfCount().to_u32(),1,completed)
+}
+
+@export("lx_shelf_resize")
+pub fn port_shelf_resize(kept: i32) {
+    let count = g_shelfCount()
+    let capacity = g_shelfCapacity()
+    let entries = g_shelfItems()
+    provide { PanelPort } {
+        PanelPort.shrink(kept,mut count,mut capacity,mut entries)
+        set_shelfCount(count)
+        set_shelfCapacity(capacity)
+        set_shelfItems(entries)
+        PanelPort.refresh()
+        panel_changed()
+    }
+}
+
+@export("lx_shelf_finish")
+pub fn port_shelf_finish() -> i32 {
+    set_shelfNeedsRefresh(1)
+    g_undoMissingCount()
+}
+
+@export("lx_private_p_shelfDispatch")
+pub fn p_shelfDispatch(command: i32) -> i32 {
+    provide { PanelPort } { PanelPort.dispatch(command,g_shelfCount(),port_mem(8)+40) }
+}
+
+@export("lx_shelf_info")
+pub fn port_shelf_info(mut out: ShelfUi) {
+    out = ShelfUi {
+        hwnd: g_shelfWindow(), table: g_shelfList(), path: g_shelfPath(), cwd: g_cwd(),
+        brand: g_brand(), mini: g_mini(), count: g_shelfCount(),
+        running: rd32(port_mem(8)+40), highlight: g_highlight()
+    }
+}
+
+@export("lx_shelf_attach")
+pub fn port_shelf_attach(hwnd: u64, table: u64, path: u64) {
+    set_shelfWindow(hwnd)
+    set_shelfList(table)
+    set_shelfPath(path)
+    set_shelfHasDestination(p_undoStamp(g_cwd(),port_mem(8)+48))
+    set_busy(1)
+}
+
+@export("lx_shelf_detach")
+pub fn port_shelf_detach() -> i32 {
+    let refresh = g_shelfNeedsRefresh()
+    set_shelfList(0)
+    set_shelfWindow(0)
+    set_shelfPath(0)
+    set_shelfNeedsRefresh(0)
+    set_busy(0)
+    refresh
+}
+
+@export("lx_private_p_shelfOpen")
+pub fn p_shelfOpen() {
+    if g_busy() == 0 && g_shelfWindow() == 0 {
+        provide { PanelPort } { PanelPort.open(g_win(),g_list(),wide(7552,b"VeyndirShelf"),cb(b"lx_win_shelf\0")) }
+    }
+}
+
+@export("lx_welcome_dialog")
+pub fn port_welcome_dialog(ctx: u64) {
+    provide { PanelPort } { PanelPort.dialog(dialog_tour,rd64(ctx),rd64(ctx+8),ctx) }
+}
+
+@export("lx_welcome_icon")
+pub fn port_welcome_icon() -> u64 { p_vIcon() }
+
+@export("lx_welcome_mode")
+pub fn port_welcome_mode() -> i32 { g_appearance().to_i32() }
+
+@export("lx_welcome_mode_set")
+pub fn port_welcome_mode_set(mode: i32) { set_appearance(mode.to_u32()) }
+
+@export("lx_private_p_tourAction")
+pub fn p_tourAction(ctx: u64, command: i32) {
+    provide { PanelPort } { PanelPort.tour(ctx,command) }
+}
+
+@export("lx_private_p_welcome")
+pub fn p_welcome() {
+    // All 144 bytes survive the nested modal message pump.
+    let ctx = [0u64;18]
+    provide { PanelPort } { PanelPort.welcome(mut ctx,g_win(),wide(7680,b"VeyndirWelcome"),cb(b"lx_win_tour\0")) }
+}

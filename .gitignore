@@ -7,4 +7,5 @@ tools/
 *.log
 *.zip
 *.bmp
-locales.generated.h
+src/locales_generated.blood
+src/roots_generated.blood

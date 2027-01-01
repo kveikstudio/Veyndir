@@ -1,0 +1,101 @@
+namespace veyndir
+
+// Native integration checks run in the storage probe's private directory.
+// Never call login_mask or ask Windows for the real Startup folder.
+extern service StorageWindows {
+    fn allocate(count: u64, size: u64) -> u64 = "calloc"
+    fn release(ptr: u64) = "free"
+}
+
+fn storage_login_step(exe: [u16], path: [u16], add: i32, clear: i32) -> i32
+    needs { Directory, LinkFile, LinkCOM, std.Unsafe, Windows } {
+    let attr = Directory.attributes(path)
+    let exists = attr != 0xffffffff
+    if !exists && Directory.error() != 2 { return -1 }
+    if exists && (attr & 0x410) != 0 { return -1 }
+    // Always use a new COM object so rereads cannot see unsaved state.
+    let link = 0u64
+    let file = 0u64
+    let result = -1i32
+    if LinkCOM.create(LinkCOM.cls(),0,1,LinkCOM.iid(),mut link) >= 0 && link != 0 {
+        if LinkCOM.query(link_slot(link,0),link,LinkCOM.persist(),mut file) >= 0 && file != 0 {
+            result = write_login(link,file,exe,path,exists,add,clear)
+            let _ = LinkCOM.release(link_slot(file,2),file)
+        }
+        let _ = LinkCOM.release(link_slot(link,2),link)
+    }
+    result
+}
+
+fn storage_login_roundtrip() -> i32
+    needs { AgentNative, Ui, Directory, LinkFile, LinkCOM, std.Unsafe, Windows } {
+    let exe = [0u16;260]
+    let path = [0u16;260]
+    let n = AgentNative.module(0,mut exe,260)
+    let m = Ui.fullPath([86u16,101,121,110,100,105,114,45,80,114,111,98,101,46,108,110,107,0],260,mut path,0)
+    if n == 0 || n >= 260 || m == 0 || m >= 260 { return 201 }
+    if Directory.attributes(path) != 0xffffffff || Directory.error() != 2 { return 202 }
+    if storage_login_step(exe,path,0,0) != 0 { return 203 }
+    for i in 1..8 {
+        let bits = i.to_i32()
+        if storage_login_step(exe,path,bits,7 ^ bits) != bits { return 210+bits }
+        if storage_login_step(exe,path,0,0) != bits { return 220+bits }
+    }
+    if storage_login_step(exe,path,0,3) != 4 || storage_login_step(exe,path,0,0) != 4 { return 228 }
+    if storage_login_step(exe,path,0,4) != 0 || storage_login_step(exe,path,0,0) != 0 { return 229 }
+    if Directory.attributes(path) != 0xffffffff || Directory.error() != 2 { return 230 }
+    0
+}
+
+// Use the actual localized confirmation patterns, without showing a dialog.
+fn storage_picker_templates(memory: u64) -> i32 needs { LanguageBridge, std.Unsafe } {
+    let name = std.ffi.MutPtr.from_raw<u16>(memory+65536)
+    for i in 0..1201 { name.write_at(i,0x235a) }
+    name.write_at(1201,0)
+    let out = [0u16;1600]
+    let catalog = std.ffi.Ptr.from_raw<u16>(memory)
+    for lang in 0..8 {
+        locale_catalog(lang.to_i32(),memory)
+        for k in 0..2 {
+            let pattern = memory+catalog.read_at(763+k*2).to_u64()
+            if !pw_question(mut out,pattern,memory+65536) { return 231 }
+            let markers = 0u64
+            for j in 0..out.len() {
+                if out[j] == 0 { break }
+                if out[j] == 0x235a { markers += 1 }
+            }
+            if markers != (if k == 0 { 1200u64 } else { 1024u64 }) { return 232 }
+            if pw_question(mut out[..12],pattern,memory+65536) { return 233 }
+        }
+    }
+    0
+}
+
+@export("lx_storage_windows")
+pub fn storage_windows() -> i32 {
+    provide { AgentNative, Ui, Directory, LinkFile, LinkCOM, Windows, StorageWindows, std.Unsafe, LanguageBridge } {
+        let hr = LinkFile.init(0,2)
+        if hr < 0 && hr != -2147417850 { return 200 }
+        let result = storage_login_roundtrip()
+        if hr >= 0 { LinkFile.finish() }
+        if result != 0 { return result }
+        let memory = StorageWindows.allocate(1,65536+2416)
+        if memory == 0 { return 234 }
+        result = storage_picker_templates(memory)
+        StorageWindows.release(memory)
+        if result != 0 { return result }
+        // A held E takes the repeat and release branches without polling
+        // physical keys, posting an open request or injecting input.
+        let event = StorageWindows.allocate(1,24)
+        if event == 0 { return 235 }
+        wr32(event,69)
+        set_vDown(1)
+        let repeat = agent_remap(0,0x100,event)
+        let held = g_vDown()
+        wr32(event+8,128)
+        let released = agent_remap(0,0x101,event)
+        StorageWindows.release(event)
+        if repeat != 1 || held != 1 || released != 1 || g_vDown() != 0 { return 236 }
+        0
+    }
+}

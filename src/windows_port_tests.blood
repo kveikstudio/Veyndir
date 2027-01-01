@@ -1,0 +1,60 @@
+namespace veyndir
+
+// A matched Win+E release can arrive after the Windows key was released.
+// Repeats must not launch more windows, even when modifiers change.
+test "Win E held through modifier changes opens exactly once and then releases" {
+    let opens = 0i32
+    let held = false
+    for i in 0..6 {
+        let action = agent_chord(i == 4,held,i < 3,i == 1)
+        if action == 3 { opens += 1; held = true }
+        if action == 2 { held = false }
+        if i == 0 { assert action == 3 }
+        if i > 0 && i < 4 { assert action == 1 }
+        if i == 4 { assert action == 2 }
+        if i == 5 { assert action == 0 }
+    }
+    assert opens == 1 && !held
+}
+
+test "all seven saved login combinations decode without accepting a mutated prefix" {
+    let args = [45u16,45,114,101,115,116,111,114,101,45,49,0]
+    for i in 1..8 {
+        args[10] = 48+i.to_u16()
+        assert login_bits(args) == i.to_i32()
+        assert login_bits(args[..11]) == -1
+    }
+    for i in 0..10 {
+        let saved = args[i]
+        args[i] = 0
+        assert login_bits(args) == -1
+        args[i] = saved
+    }
+}
+
+test "Open dialog preserves both full paths containing spaces" {
+    let first = [67u16,58,92,97,32,111,110,101,46,116,120,116,0]
+    let second = [67u16,58,92,98,32,116,119,111,46,116,120,116,0]
+    let path = [0u16;30]
+    let n = picker_quote(mut path,0,first)
+    assert n == 14
+    assert picker_quote(mut path,n,second) == 29
+    assert path[0] == 34 && path[13] == 34 && path[14] == 32
+    assert path[15] == 34 && path[28] == 34 && path[29] == 0
+    for j in 0..12 {
+        assert path[1+j] == first[j]
+        assert path[16+j] == second[j]
+    }
+    assert picker_quote(mut path[..29],n,second) == 0
+}
+
+test "picker reserves room for quotes and NUL at the 1024 unit limit" {
+    let item = [97u16;1024]
+    let path = [0u16;1026]
+    item[1023] = 0
+    assert picker_quote(mut path,0,item) == 0
+    item[1022] = 0
+    assert picker_quote(mut path,0,item) == 1024
+    assert path[1023] == 34 && path[1024] == 0
+    assert picker_quote(mut path,0,[0u16]) == 0
+}

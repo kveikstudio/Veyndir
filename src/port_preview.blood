@@ -1,0 +1,149 @@
+namespace veyndir
+
+// The UI owns the host (72 bytes) and current movie pointer. The worker
+// only sees the SRW-locked queue (32 bytes) and its own result.
+@export("lx_port_g_previewWindow")
+pub fn g_previewWindow() -> u64 { rd64(port_mem(5)) }
+@export("lx_port_g_previewReady")
+pub fn g_previewReady() -> i32 { rd32(port_mem(5)+56) }
+
+@export("lx_peek_host")
+pub fn port_peek_host() -> u64 {
+    let base = port_mem(5)
+    if rd32(base+112) == 0 {
+        wr32(base+64,-1)
+        wr32(base+112,1)
+    }
+    base
+}
+
+@export("lx_peek_queue")
+pub fn port_peek_queue() -> u64 { port_mem(5)+72 }
+
+@export("lx_movie_current")
+pub fn port_movie_current(player: u64) { wr64(port_mem(5)+104,player) }
+
+@export("lx_peek_player")
+pub fn port_peek_player() -> u64 { rd64(port_mem(5)+104) }
+
+extern service PreviewPort {
+    fn read(ctx: u64, path: u64, units: u64, title: u64, count: u64, attr: u32) -> i32 = "lx_preview_read"
+    fn decode(data: u64, bytes: u64, bom: i32, out: u64, cap: u64, original: u64) -> u64 = "lx_preview_decode_text"
+    fn expand(out: u64, cap: u64, original: u64) = "lx_text_expand"
+    fn office(path: u64, units: u64) -> u64 = "lx_office_preview"
+    fn officeType(path: u64, units: u64) -> i32 = "lx_office_type"
+    fn render(path: u64, units: u64, page: u32, width: u64, height: u64, pixels: u64, pages: u64) -> i32 = "lx_pdf_render"
+    fn blend(pixels: u64, bytes: u64) = "lx_preview_blend"
+    fn write(target: u64, @ptr text: [u16], capacity: i32) -> u64 = "lstrcpynW"
+    fn worker(@ptr mut session: [u64], player: u64, path: u64, n: u64, wake: u64) -> u32 = "lx_movie_worker"
+    fn open(owner: u64, path: u64, n: u64, cls: u64, proc: u64, worker: u64) -> u64 = "lx_movie_open"
+}
+
+@export("lx_peek_read")
+pub fn port_peek_read(ctx: u64) -> i32 {
+    let title = ctx+peek_title
+    provide { PreviewPort } {
+        PreviewPort.read(ctx,ctx,wlen(ctx)+1,title,wlen(title),rdu32(ctx+peek_tail+44))
+    }
+}
+
+@export("lx_peek_text")
+pub fn port_peek_text(data: u64, bytes: u64, bom: i32, out: u64, cap: u64, original: u64) -> u64 {
+    provide { PreviewPort } { PreviewPort.decode(data,bytes,bom,out,cap,original) }
+}
+
+@export("lx_peek_expand")
+pub fn port_peek_expand(out: u64, cap: u64, original: u64) {
+    provide { PreviewPort } { PreviewPort.expand(out,cap,original) }
+}
+
+@export("lx_port_p_pdfRender")
+pub fn p_pdfRender(path: u64, page: u32, width: u64, height: u64, pixels: u64, pages: u64) -> i32 {
+    provide { PreviewPort } { PreviewPort.render(path,wlen(path)+1,page,width,height,pixels,pages) }
+}
+
+@export("lx_peek_pdf")
+pub fn port_peek_pdf(ctx: u64) {
+    let tail = ctx+peek_tail
+    let page = rdu32(tail+16)
+    if p_pdfRender(ctx,page,tail+28,tail+32,tail+8,tail+20) >= 0 {
+        let note = [0u16;192]
+        provide { std.Unsafe, PreviewPort } {
+            let _ = format_wide(mut note,ui(23),[page.to_u64()+1,rdu32(tail+20).to_u64()])
+            let _ = PreviewPort.write(ctx+peek_note,note,192)
+        }
+    }
+}
+
+@export("lx_port_p_officeType")
+pub fn p_officeType(path: u64) -> i32 {
+    provide { PreviewPort } { PreviewPort.officeType(path,wlen(path)) }
+}
+
+@export("lx_peek_office")
+pub fn p_officePreview(path: u64) -> u64 {
+    provide { PreviewPort } { PreviewPort.office(path,wlen(path)+1) }
+}
+
+@export("lx_peek_archive")
+pub fn port_peek_archive(path: u64) -> u64 { p_archiveListing(path) }
+
+@export("lx_peek_plan")
+pub fn port_peek_plan(w: i32, h: i32, mx: i32, my: i32, orientation: i32, mut out: RasterPlan) -> i32 {
+    raster_plan(w,h,mx,my,orientation,0,mut out)
+}
+
+@export("lx_peek_blend")
+pub fn port_peek_blend(dst: u64, bytes: u64) {
+    provide { PreviewPort } { PreviewPort.blend(dst,bytes) }
+}
+
+@export("lx_peek_worker")
+pub fn port_peek_worker() -> u64 { cb(b"lx_preview_worker\0") }
+
+@export("lx_peek_create")
+pub fn port_peek_create(mut scene: PreviewScene) -> u64 {
+    preview_create(g_win(),wide(7808,b"VeyndirQuickLook"),cb(b"lx_win_preview\0"),mut scene)
+}
+
+// One worker owns one 64-byte reader session. movie_worker releases the
+// worker reference on exit, even if Media Foundation could not initialize.
+@export("lx_port_video_worker")
+pub fn p_videoWorker(player: u64) -> u32 {
+    let session = [0u64;8]
+    session[0] = player
+    let path = player+88
+    provide { PreviewPort } {
+        PreviewPort.worker(mut session,player,path,wlen(path)+1,rd64(player+16))
+    }
+}
+
+@export("lx_port_p_videoRelease")
+pub fn p_videoRelease(player: u64) { movie_release(player) }
+
+@export("lx_peek_movie")
+pub fn p_videoOpen(parent: u64, path: u64) -> u64 {
+    provide { PreviewPort } {
+        PreviewPort.open(parent,path,wlen(path)+1,wide(7936,b"VeyndirLocalVideo"),cb(b"lx_video_proc\0"),cb(b"lx_port_video_worker\0"))
+    }
+}
+
+@export("lx_peek_pick")
+pub fn port_peek_pick() -> i32 { p_selected() }
+
+@export("lx_port_p_previewOpen")
+pub fn p_previewOpen() { peek_show(g_win()) }
+
+@export("lx_port_p_previewClose")
+pub fn p_previewClose() {
+    let hwnd = g_previewWindow()
+    if hwnd != 0 { provide { Windows } { let _ = Windows.destroy(hwnd) } }
+}
+
+@export("lx_port_p_previewKey")
+pub fn p_previewKey(msg: u64) -> i32 {
+    provide { Events } {
+        let ctrl = if Events.keyState(17) < 0 { 1i32 } else { 0i32 }
+        preview_input(g_previewWindow(),rd64(msg),rdu32(msg+8),rd64(msg+16),rd64(msg+24),ctrl)
+    }
+}

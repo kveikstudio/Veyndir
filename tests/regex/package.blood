@@ -4,7 +4,7 @@ Package {
  src: "src"
  entry: "veyndir.main"
  ffi: Ffi {
- symbols: ["lx_*","CharLowerBuffW","GetStringTypeW","malloc","memcpy","free"]
- windows: Link { c_sources: ["test-regex.c"], libs: ["user32"] }
+ symbols: ["lx_*","CharLowerBuffW","GetStringTypeW","malloc","memcpy","free","QueryPerformanceCounter","QueryPerformanceFrequency"]
+ windows: Link { libs: ["user32"] }
  }
 }

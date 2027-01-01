@@ -1,0 +1,190 @@
+namespace veyndir
+
+extern service PortBoot {
+    fn home(side: u64, title: u64, path: u64) = "lx_place_home"
+    fn update(side: u64, base: i32, capacity: i32, file: u64, fileLen: u64, root: u64, rootLen: u64, action: i32) = "lx_places_update"
+    fn boot() -> i32 = "lx_boot"
+    fn title(hwnd: u64, text: u64) -> i32 = "SetWindowTextW"
+}
+
+@export("lx_places_buffer")
+pub fn boot_place_buffer() -> u64 { g_places() }
+
+// KNOWNFOLDERIDs in the same order as labels 276 through 281.
+// Each pair is the little-endian Windows memory image of one GUID.
+const boot_folder_ids: [u64;12] = [
+    0x424cdb2cb4bfcc3a,0x41c6879ae97f29b0,
+    0x4565123f374de290,0x7b465e92c4396491,
+    0x46af238ffdd39ad0,0xc7690348856cb4ad,
+    0x46764e1e33e28130,0xbbc33b5c39985a83,
+    0x48d36d194bd8d571,0x430e0820224297be,
+    0x455b99b518989b1d,0xfcdde4747cab1c84
+]
+
+@export("lx_place_key")
+pub fn boot_place_key(index: i32) -> u64 {
+    if index < 0 || index >= 6 { return 0 }
+    let slot = port_mem(15) + 16*index.to_u64()
+    let at = 2*index.to_u64()
+    wr64(slot,boot_folder_ids[at])
+    wr64(slot+8,boot_folder_ids[at+1])
+    slot
+}
+
+@export("lx_places_count")
+pub fn boot_place_count() -> i32 { g_placeCount() }
+
+@export("lx_places_truncate")
+pub fn boot_place_truncate(n: i32) { set_placeCount(n) }
+
+@export("lx_places_seal")
+pub fn boot_place_seal() -> i32 {
+    let n = g_placeCount()
+    set_basePlaces(n)
+    n
+}
+
+@export("lx_private_p_updatePlaces")
+pub fn p_updatePlaces(action: i32) {
+    provide { PortBoot } {
+        PortBoot.update(g_side(),g_basePlaces(),48,g_pinFile(),260,g_cwd(),32768,action)
+    }
+}
+
+@export("lx_private_p_pins")
+pub fn p_pins() { p_updatePlaces(1) }
+@export("lx_private_p_togglePin")
+pub fn p_togglePin() { p_updatePlaces(2) }
+@export("lx_private_p_loadPlaces")
+pub fn p_loadPlaces() { p_updatePlaces(0) }
+
+@export("lx_start")
+pub fn boot_entry() -> i32 {
+    p_thumbChild()
+    provide { PortBoot } { PortBoot.boot() }
+}
+
+@export("lx_start_language")
+pub fn boot_language() { p_languageInit() }
+
+@export("lx_start_mode")
+pub fn boot_mode() -> i32 { p_vMode() }
+
+@export("lx_start_cloud")
+pub fn boot_cloud() { p_exposeCloudMetadata() }
+
+@export("lx_start_context")
+pub fn boot_context(scale: i32, mut ctx: StartContext) {
+    set_dpi(scale)
+    p_initDesign()
+    p_themeInit()
+    p_thumbSettingsInit()
+    ctx.proc = cb(b"lx_win_main\0")
+    ctx.tabs = cb(b"lx_win_tabs\0")
+    ctx.hover = cb(b"lx_win_hover\0")
+    ctx.fileClass = wide(2176,b"VeyndirFiles")
+    ctx.desktopClass = wide(2304,b"Veyndir.Desktop.06")
+    ctx.title = wide(2432,b"Veyndir")
+    ctx.icon = p_vIcon()
+    ctx.font = g_font()
+    ctx.classes = [wide(2560,b"SysTabControl32"),wide(2688,b"LISTBOX"),wide(2816,b"BUTTON"),wide(2944,b"EDIT"),wide(3072,b"SysListView32"),wide(3200,b"STATIC")]
+    ctx.desktop = g_vDesktop()
+    ctx.picker = if g_vDialog() != 0 { 1 } else { 0 }
+    ctx.dark = g_night()
+    ctx.appearance = g_appearance()
+}
+
+@export("lx_start_owner")
+pub fn boot_owner(hwnd: u64) { set_win(hwnd) }
+
+// The 26 handles are in the order filled by main_children.
+@export("lx_start_attach")
+pub fn boot_attach(h: u64) {
+    set_tabs(rd64(h))
+    set_side(rd64(h+8))
+    set_addr(rd64(h+16))
+    set_pathBar(rd64(h+24))
+    set_filter(rd64(h+32))
+    set_list(rd64(h+40))
+    set_status(rd64(h+48))
+    set_vPick(rd64(h+56))
+    memcopy(g_buttons(),h+64,144)
+}
+
+@export("lx_start_theme")
+pub fn boot_theme(hwnd: u64) {
+    let _ = p_themeChild(hwnd,0)
+}
+
+@export("lx_private_p_place")
+pub fn p_place(title: u64, path: u64) {
+    provide { PortBoot } { PortBoot.home(g_side(),title,path) }
+}
+
+@export("lx_start_place")
+pub fn boot_place(title: u64, path: u64) { p_place(title,path) }
+
+@export("lx_start_seen")
+pub fn boot_seen() -> u32 { p_prefNumber(wide(3328,b"WelcomeSeen")) }
+
+@export("lx_start_probe")
+pub fn boot_probe() -> i32 { g_bench() }
+
+@export("lx_event_probe")
+pub fn boot_event_probe() -> i32 { g_bench() }
+
+@export("lx_event_active")
+pub fn boot_event_active() -> u32 {
+    let mask = 0u32
+    if g_qp() != 0 { mask += 1 }
+    if g_previewWindow() != 0 { mask += 2 }
+    if g_dualHost() != 0 { mask += 4 }
+    mask
+}
+
+@export("lx_event_tips")
+pub fn boot_event_tips(target: u64) { p_ensureTips(target) }
+
+@export("lx_event_quick")
+pub fn boot_event_quick(msg: u64) -> i32 { p_qKey(msg) }
+
+@export("lx_event_preview")
+pub fn boot_event_preview(msg: u64) -> i32 { p_previewKey(msg) }
+
+@export("lx_event_pane")
+pub fn boot_event_pane(msg: u64) -> i32 { p_dualKey(msg) }
+
+@export("lx_event_close")
+pub fn boot_event_close() { p_post(21) }
+
+@export("lx_event_zoom")
+pub fn boot_event_zoom(mut owner: u64, mut viewHandle: u64, mut mode: i32, mut options: u32) -> i32 {
+    owner = g_win()
+    viewHandle = g_list()
+    mode = g_gallery()
+    options = g_thumbFlags()
+    g_galZoom()
+}
+
+@export("lx_event_scale")
+pub fn boot_event_scale(zoom: i32) { p_galleryZoom(zoom) }
+
+@export("lx_event_reset_text")
+pub fn boot_event_reset_text() {
+    provide { PortBoot } {
+        let _ = PortBoot.title(g_filter(),wide(2048,b""))
+        let _ = PortBoot.title(g_addr(),g_cwd())
+    }
+}
+
+@export("lx_event_wait_status")
+pub fn boot_event_wait_status() {
+    provide { PortBoot } { let _ = PortBoot.title(g_status(),ui(295)) }
+}
+
+@export("lx_event_stop")
+pub fn boot_event_stop() {
+    p_stopListing()
+    let _ = p_resetJobs()
+    p_rxFilter(wide(2048,b""))
+}

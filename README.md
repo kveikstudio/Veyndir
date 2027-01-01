@@ -15,8 +15,8 @@ A small, keyboard-friendly Windows 11 x64 file manager by Kveik Studio. Jump str
 3. Try the three-step tour. Type a few letters, press Enter, then try **Ctrl+Space** on the sample file. Pick an appearance and finish, or skip the tour. Reopen it from **… → Getting started**.
 
 ```powershell
-Get-FileHash .\Veyndir-0.20.0-windows-x64-unsigned.zip -Algorithm SHA256
-Get-Content .\Veyndir-0.20.0-windows-x64-unsigned.zip.sha256
+Get-FileHash .\Veyndir-0.21.0-windows-x64-unsigned.zip -Algorithm SHA256
+Get-Content .\Veyndir-0.21.0-windows-x64-unsigned.zip.sha256
 ```
 
 | Find a folder | Try the shelf | Choose a theme |
@@ -68,18 +68,18 @@ Open **… → Settings → Thumbnails** to enable [small photos in Details](doc
 
 ## Startup and memory
 
-[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.20.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
+[Full comparison with Windows Explorer, Blood Explorer, Opah and VeinExplorer](metrics/comparison.md) · [Raw measurements](metrics/comparison-0.21.csv) · [Reproduce the test](metrics/comparison.md#repeat-the-test)
 
-Veyndir 0.20.0 uses Blood for **87.6% of counted source lines**, up from 81.7% in 0.19.0 using the same updated counter. The unsigned executable is 940 KiB. [Implementation map and remaining C dependencies](docs/Blood.md)
+Veyndir 0.21.0 is written entirely in Blood. All of the application code, including Windows callbacks and COM interfaces, now builds without C sources. [Implementation and verification](docs/Blood.md)
 
-Each cell compares 0.19.0 → 0.20.0. Times are medians from two series of 21 warm launches per folder and build on Windows 11, followed by a 31-launch confirmation. Private memory comes from a separate five-round test.
+Each cell compares 0.20.0 → 0.21.0. Times are medians from two series of 21 warm launches per folder and build on Windows 11. Private memory comes from a separate five-round test.
 
-| Files | Responsive, first series | Responsive, repeat | Confirmation | Private MiB |
-| --- | ---: | ---: | ---: | ---: |
-| 100 | 92.2 → 98.3 ms | 106.7 → 100.4 ms | 161.1 → 154 ms | 3.56 → 3.57 |
-| 2,000 | 89.2 → 110.7 ms | 103.4 → 143.5 ms | 179 → 151.4 ms | 3.70 → 3.74 |
+| Files | Responsive, first series | Responsive, repeat | Private MiB |
+| --- | ---: | ---: | ---: |
+| 100 | 81.5 → 84.3 ms | 157.1 → 144.4 ms | 3.56 → 3.57 |
+| 2,000 | 83.7 → 84.7 ms | 132 → 166.2 ms | 3.72 → 3.75 |
 
-Private memory rose by at most 0.04 MiB in the paired test. With 2,000 files the new version responded more slowly in both initial series and faster in the confirmation. Startup performance remains inconclusive. [Large folders and filtering](metrics/comparison.md#large-folder-and-regex-filtering)
+Private memory rose by 0.01 MiB at 100 files and 0.03 MiB at 2,000 files. Startup at 100 files varied by series. At 2,000 files the new version responded more slowly in both series, by 1.0 and 34.2 ms. Background load varied substantially. [Large folders and filtering](metrics/comparison.md#large-folder-and-regex-filtering)
 
 **Thumbnails.** Press Ctrl+G for the gallery and Ctrl+wheel to zoom. The gallery loads visible items in the background. Photos in Details are optional. The pixel cache is bounded at 10.89 MiB. A separate decoder can briefly use considerably more for a video or PDF. [Measured memory, formats and limits](metrics/comparison.md#thumbnail-memory)
 
@@ -102,15 +102,14 @@ The first three options share a per-user Startup shortcut, `Veyndir - Windows.ln
 
 ## Build from source
 
-Use Windows x64, PowerShell 7.2+, Visual Studio 2022 Build Tools with MSVC x64 and a Windows SDK, and Windows tar. From the repository root run `pwsh -File scripts/build.ps1`. The script downloads and checks Blood 0.0.28, LLVM-MinGW 20261215 and bgrep 0.1.9, generates language tables, compiles, runs Blood, shortcut, login and regex tests and writes an unsigned ZIP and SHA-256 file under `dist`. Use a clean checkout for release builds. The [Windows workflow](.github/workflows/windows.yml) runs on main pushes, v-tags, pull requests and manual dispatch.
+Use Windows x64, PowerShell 7.2+, Visual Studio 2022 Build Tools with MSVC x64 and a Windows SDK, and Windows tar. From the repository root run `pwsh -File scripts/build.ps1`. The script downloads and checks Blood 0.0.28, LLVM-MinGW 20261215 and bgrep 0.1.9, generates language tables, compiles, verifies the callback exports, runs Blood and regex tests and writes an unsigned ZIP and SHA-256 file under `dist`. Use a clean checkout for release builds. The [Windows workflow](.github/workflows/windows.yml) runs on main pushes, v-tags, pull requests and manual dispatch.
 
-[Blood](https://github.com/anomalyco/blood) handles the main window, navigation, listing, search, preview workers and much of the file management logic in [src](src). The [C modules](native) retain shared Windows state, Shell and media interfaces, and parts of the UI and file operations. See [the implementation map and source counts](docs/Blood.md) for details. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
+[Blood](https://github.com/anomalyco/blood) calls Windows directly. Run `./scripts/check-blood-only.ps1 -RequirePure` after the build to link a second executable in isolation. See [the implementation map and tests](docs/Blood.md) for details. To improve wording, edit [locales](locales) and preserve IDs, format specifiers and escapes. Run `./scripts/locales.ps1` to validate.
 
 | Directory | Contents |
 | --- | --- |
-| [src](src) | Blood application logic |
-| [native](native) | Windows entry points, UI, file operations, search, media and shell integration |
-| [tests](tests) | Native test programs |
+| [src](src) | Blood application code and Windows integration |
+| [tests](tests) | Blood test programs and measurement probes |
 | [assets](assets) | Application icon and Windows manifest |
 | [scripts](scripts) | Build, localization, icon generation and benchmark scripts |
 | [docs](docs) and [metrics](metrics) | User guide, screenshots, comparisons and raw results |

@@ -1,0 +1,545 @@
+namespace veyndir
+
+// Only copied into the disposable integration build. Dialog choices are
+// scripted, while the filesystem, Shell, COM and controls are real.
+extern service StorageProbe {
+    fn alloc(n: u64, bytes: u64) -> u64 = "calloc"
+    fn release(ptr: u64) = "free"
+    fn file(path: u64, access: u32, sharing: u32, security: u64, create: u32, attr: u32, template: u64) -> u64 = "CreateFileW"
+    fn write(file: u64, data: u64, bytes: u32, mut done: u32, extra: u64) -> i32 = "WriteFile"
+    fn read(file: u64, data: u64, bytes: u32, mut done: u32, extra: u64) -> i32 = "ReadFile"
+    fn close(file: u64) -> i32 = "CloseHandle"
+    fn dir(path: u64, extra: u64) -> i32 = "CreateDirectoryW"
+    fn exists(path: u64) -> i32 = "PathFileExistsW"
+    fn full(path: u64, capacity: u32, out: u64, leaf: u64) -> u32 = "GetFullPathNameW"
+    fn current(capacity: u32, out: u64) -> u32 = "GetCurrentDirectoryW"
+    fn same(a: u64, b: u64) -> i32 = "lstrcmpW"
+    fn clone(src: u64, dst: u64, exclusive: i32) -> i32 = "CopyFileW"
+    fn relocate(src: u64, dst: u64) -> i32 = "MoveFileW"
+    fn rename(cwd: u64, n: u64, old: u64, a: u64, newName: u64, b: u64) -> i32 = "lx_rename_single"
+    fn ole(reserved: u64) -> i32 = "OleInitialize"
+    fn uninit() = "OleUninitialize"
+    fn controls(@ptr data: [u32]) -> i32 = "InitCommonControlsEx"
+    fn create(extra: u32, cls: u64, name: u64, style: u32, x: i32, y: i32, width: i32, height: i32,
+              parent: u64, id: u64, module: u64, param: u64) -> u64 = "CreateWindowExW"
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow"
+    fn send(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "SendMessageW"
+    fn clear(plan: u64) = "lx_cf_clear"
+    fn append(path: u64,n: u64,count: i32,cap: i32) -> i32 = "lx_test_append"
+    fn pins(file: u64,n: u64,paths: u64,units: u64,count: i32,capacity: i32,toggle: i32,
+            mut duplicates: i32,mut overflow: i32,mut last: i32) -> i32 = "lx_pins_apply"
+    fn tiles(data: u64,n: u64,sum: u64,x: i32,y: i32,right: i32,bottom: i32) = "lx_usage_tiles"
+    fn pid() -> u32 = "GetCurrentProcessId"
+    fn ticks() -> u64 = "GetTickCount64"
+    fn reg(root: u64,@ptr key: [u16],reserved: u32,cls: u64,options: u32,access: u32,
+           attrs: u64,mut out: u64,mut created: u32) -> i32 = "RegCreateKeyExW"
+    fn closeKey(handle: u64) -> i32 = "RegCloseKey"
+    fn deleteKey(root: u64,@ptr key: [u16]) -> i32 = "RegDeleteKeyW"
+    fn copy16(dest: u64,@ptr src: [u16],n: i32) -> u64 = "lstrcpynW"
+}
+
+@export("lx_probe_wide")
+pub fn probe_wide(bytes: [u8]) -> u64 {
+    provide { StorageProbe, ArenaWin } {
+        let p = StorageProbe.alloc(bytes.len()+1,2)
+        if p == 0 || bytes.is_empty() { return p }
+        let n = bytes.len().to_i32()
+        if ArenaWin.convert(65001,8,bytes,n,p,n) == 0 { return 0 }
+        p
+    }
+}
+
+@export("lx_probe_full")
+pub fn probe_full(path: u64) -> u64 {
+    provide { StorageProbe } {
+        let p = StorageProbe.alloc(260,2)
+        if p == 0 { return 0 }
+        let n = StorageProbe.full(path,260,p,0)
+        if n == 0 || n >= 260 { return 0 }
+        p
+    }
+}
+
+@export("lx_probe_create")
+pub fn probe_create(path: u64, data: u64, n: u32) -> bool {
+    provide { StorageProbe } {
+        let file = StorageProbe.file(path,0x40000000,0,0,1,128,0)
+        if file == invalid_find { return false }
+        let done = 0u32
+        let ok = n == 0 || (StorageProbe.write(file,data,n,mut done,0) != 0 && done == n)
+        StorageProbe.close(file) != 0 && ok
+    }
+}
+
+@export("lx_probe_exists")
+pub fn probe_exists(path: u64) -> bool { provide { StorageProbe } { StorageProbe.exists(path) != 0 } }
+
+@export("lx_probe_dir")
+pub fn probe_dir(path: u64) -> bool { provide { StorageProbe } { StorageProbe.dir(path,0) != 0 } }
+
+@export("lx_probe_prompt")
+pub fn probe_prompt(owner: u64, body: u64, caption: u64, destructive: i32, warning: i32) -> i32 {
+    if body == 0 || caption == 0 || warning != 0 { return 0 }
+    rd32(port_mem(1)+528)
+}
+
+@export("lx_probe_choice")
+pub fn probe_choice() -> i32 { rd32(port_mem(1)+532) }
+
+@export("lx_probe_identity")
+pub fn probe_identity() -> i32 {
+    let a = probe_full(probe_wide(b"guard-a.txt"))
+    let b = probe_full(probe_wide(b"guard-\xe6\x97\xa5.txt"))
+    let hold = probe_full(probe_wide(b"guard-held.txt"))
+    if !probe_create(a,0,0) { return 10 }
+    provide { StorageProbe } {
+        let item = StorageProbe.alloc(1,600)
+        let step = StorageProbe.alloc(1,96)
+        if item == 0 || step == 0 || p_undoStamp(a,item+528) == 0 { return 11 }
+        wr64(step+16,a)
+        wr64(step+24,b)
+        if StorageProbe.relocate(a,hold) == 0 || StorageProbe.clone(hold,a,1) == 0 { return 12 }
+        if tools_move(item,step) != 0 || !probe_exists(a) || probe_exists(b) { return 13 }
+        if StorageProbe.relocate(a,b) == 0 || StorageProbe.relocate(hold,a) == 0 { return 14 }
+        if tools_move(item,step) != 0 || !probe_exists(a) || !probe_exists(b) { return 15 }
+        if StorageProbe.relocate(b,hold) == 0 || tools_move(item,step) == 0 || probe_exists(a) || !probe_exists(b) { return 16 }
+        if StorageProbe.clone(hold,a,1) == 0 || undo_retry(step) != 0 || !probe_exists(a) || !probe_exists(b) { return 17 }
+        if StorageProbe.relocate(a,probe_wide(b"guard-obstacle.txt")) == 0 || undo_retry(step) != 1 || !probe_exists(a) || probe_exists(b) { return 18 }
+        let folder = probe_full(probe_wide(b"guard-dir"))
+        let child = probe_full(probe_wide(b"guard-dir\\child"))
+        let dir = StorageProbe.alloc(1,96)
+        wr32(dir+8,undo_mkdir)
+        wr64(dir+24,folder)
+        if !probe_dir(folder) || p_undoStamp(folder,dir+40) == 0 || !probe_dir(child) { return 19 }
+        if undo_retry(dir) != 0 || !probe_exists(child) { return 20 }
+        if StorageProbe.relocate(child,probe_wide(b"guard-child")) == 0 || undo_retry(dir) != 1 || probe_exists(folder) { return 21 }
+        if !probe_dir(folder) { return 22 }
+        p_rememberNew(folder)
+        if p_canUndo() == 0 { return 23 }
+        p_undoLast()
+        if p_canUndo() != 0 || probe_exists(folder) { return 24 }
+        0
+    }
+}
+
+@export("lx_probe_conflicts")
+pub fn probe_conflicts() -> i32 {
+    let target = probe_full(probe_wide(b"target-dir"))
+    if !probe_dir(target) || !probe_dir(probe_wide(b"left-source")) || !probe_dir(probe_wide(b"right-source")) { return 25 }
+    let names = [probe_wide(b"right-source\\Report.txt"),probe_wide(b"left-source\\report.txt"),
+                 probe_wide(b"left-source\\Report (2).txt"),probe_wide(b"left-source\\zz.txt")]
+    provide { StorageProbe } {
+        let paths = StorageProbe.alloc(4,8)
+        let plan = StorageProbe.alloc(1,128)
+        let flags = StorageProbe.alloc(4,1)
+        let sample = probe_wide(b"ab")
+        for i in 0u64..4 {
+            let path = probe_full(names[i])
+            if !probe_create(path,sample,i.to_u32()+1) { return 26 }
+            wr64(paths+8*i,path)
+        }
+        set_undoTarget(target)
+        if cf_build(plan,paths,4,0) == 0 || rd32(plan+72) != 1 { return 27 }
+        let entry = rd64(plan)+120
+        if rd64(rd64(plan+8)) != entry || rd64(entry+112) != rd64(paths) || rd32(entry+108) != 1 { return 28 }
+        if StorageProbe.same(rd64(entry+16),probe_wide(b"report (3).txt")) != 0 || cf_ready(entry) == 0 { return 29 }
+        let old3 = probe_wide(b"target-dir\\Report (3).txt")
+        let old = probe_wide(b"target-dir\\Report.txt")
+        if StorageProbe.clone(rd64(paths+24),old3,1) == 0 || cf_ready(entry) != 0 { return 30 }
+        StorageProbe.clear(plan)
+        if StorageProbe.clone(rd64(paths+24),old,1) == 0 || cf_build(plan,paths,4,0) == 0 { return 31 }
+        let first = rd64(plan)
+        if rd32(plan+72) != 2 || rd64(first+112) != 0 || rd32(first+108) != 4 { return 32 }
+        if StorageProbe.same(rd64(first+16),probe_wide(b"Report (4).txt")) != 0 ||
+           StorageProbe.same(rd64(first+136),probe_wide(b"report (5).txt")) != 0 { return 33 }
+        StorageProbe.clear(plan)
+        wr32(port_mem(1)+532,-1)
+        if p_undoBatchDetailed(undo_copy,paths,4,1,flags) != -1 || p_canUndo() != 0 { return 34 }
+        wr32(port_mem(1)+532,2)
+        if p_undoBatchDetailed(undo_copy,paths,4,1,flags) != 2 || p_canUndo() == 0 || rd32(flags) != 0x01010000 { return 35 }
+        p_undoLast()
+        if p_canUndo() != 0 || probe_exists(probe_wide(b"target-dir\\Report (2).txt")) { return 36 }
+        wr32(port_mem(1)+532,1)
+        let a = probe_wide(b"target-dir\\Report (4).txt")
+        let b = probe_wide(b"target-dir\\Report (5).txt")
+        if p_undoBatchDetailed(undo_copy,paths,4,1,flags) != 1 || p_canUndo() == 0 || !probe_exists(a) || !probe_exists(b) { return 37 }
+        p_undoLast()
+        if p_canUndo() != 0 || probe_exists(a) || probe_exists(b) || !probe_exists(old) || !probe_exists(old3) { return 38 }
+        wr64(paths,target)
+        if cf_build(plan,paths,1,0) != 0 { return 39 }
+        StorageProbe.clear(plan)
+        set_undoTarget(0)
+        0
+    }
+}
+
+@export("lx_probe_tags")
+pub fn probe_tags(list: u64, rows: u64, state: u64) -> i32 {
+    provide { StorageProbe, std.Unsafe } {
+        let root = [0u16;128]
+        let n = format_wide(mut root,probe_wide(b"Software\\VeyndirTest-%u-%llu"),[StorageProbe.pid().to_u64(),StorageProbe.ticks()])
+        let key = StorageProbe.alloc(128,2)
+        let _ = StorageProbe.copy16(key,root,128)
+        wr64(port_mem(1)+544,key)
+        if n == 0 || port_tag_root() != key { return 40 }
+        let handle = 0u64
+        let made = 0u32
+        if StorageProbe.reg(port_tag_user,root,0,0,1,0xf003f,0,mut handle,mut made) != 0 || made != 1 { return 41 }
+        set_list(list)
+        set_view(rows)
+        set_visible(2)
+        let code = probe_colors(list,rows,state)
+        p_tagsReset()
+        set_list(0)
+        set_view(0)
+        set_visible(0)
+        wr16(g_query(),0)
+        let _ = StorageProbe.closeKey(handle)
+        if StorageProbe.deleteKey(port_tag_user,root) != 0 { return 42 }
+        let _ = StorageProbe.send(list,0x102b,0xffffffffffffffff,state)
+        code
+    }
+}
+
+@export("lx_probe_colors")
+pub fn probe_colors(list: u64, rows: u64, state: u64) -> i32 {
+    let a = rd64(rows)
+    let b = rd64(rows+8)
+    if p_tagsWrite(3) == 0 { return 43 }
+    p_tagsReset()
+    if p_tagsColor(a) != 3 || p_tagsColor(b) != 3 || rd32(port_mem(11)+20) != 2 { return 44 }
+    wcopy(g_query(),probe_wide(b"tag:YeLLoW"),512)
+    if p_tagsMatches(b) == 0 { return 45 }
+    wcopy(g_query(),probe_wide(b"tag:*"),512)
+    if p_tagsMatches(a) == 0 { return 46 }
+    wr16(g_query(),0)
+    wr32(state+12,0)
+    provide { StorageProbe } { let _ = StorageProbe.send(list,0x102b,1,state) }
+    wr32(state+12,2)
+    if p_tagsWrite(5) == 0 { return 47 }
+    p_tagsReset()
+    if p_tagsColor(a) != 5 || p_tagsColor(b) != 3 || p_tagsWrite(0) == 0 { return 48 }
+    p_tagsReset()
+    if p_tagsColor(a) != 0 || p_tagsColor(b) != 3 || rd32(port_mem(11)+20) != 1 { return 49 }
+    if p_tagsWrite(7) == 0 { return 50 }
+    p_tagsReset()
+    if p_tagsColor(a) != 7 || p_tagsColor(b) != 3 || p_tagsWrite(-1) == 0 { return 51 }
+    p_tagsReset()
+    if p_tagsColor(a) != 0 || rd32(port_mem(11)+20) != 0 { return 52 }
+    0
+}
+
+@export("lx_probe_shelf")
+pub fn probe_shelf(list: u64, original: u64, dest: u64, copied: u64) -> i32 {
+    provide { StorageProbe, ArenaWin } {
+        let hwnd = StorageProbe.create(0,probe_wide(b"STATIC"),0,0x80000000,0,0,300,120,0,0,ArenaWin.module(0),0)
+        if hwnd == 0 { return 53 }
+        set_shelfWindow(hwnd)
+        set_shelfList(list)
+        if StorageProbe.append(original,wlen(original)+1,g_shelfCount(),g_shelfCapacity()) != 1 ||
+           StorageProbe.append(dest,wlen(dest)+1,g_shelfCount(),g_shelfCapacity()) != 1 { return 54 }
+        if port_shelf_probe(0) != 3 || test_keep([1u8,0]) != 1 || g_shelfCount() != 1 || StorageProbe.same(rd64(g_shelfItems()),dest) != 0 { return 55 }
+        wcopy(g_cwd(),dest,32768)
+        if (port_shelf_probe(0) & 12) != 12 || p_shelfDispatch(402) == 0 || g_shelfCount() != 0 || g_shelfCapacity() != 0 { return 56 }
+        if StorageProbe.append(original,wlen(original)+1,g_shelfCount(),g_shelfCapacity()) != 1 { return 57 }
+        set_shelfHasDestination(p_undoStamp(g_cwd(),port_mem(8)+48))
+        if g_shelfHasDestination() == 0 || p_shelfDispatch(403) == 0 { return 58 }
+        if g_shelfCount() != 0 || g_shelfItems() != 0 || !probe_exists(copied) || p_canUndo() == 0 { return 59 }
+        set_shelfList(0)
+        set_shelfWindow(0)
+        let _ = StorageProbe.destroy(hwnd)
+        let _ = StorageProbe.current(32768,g_cwd())
+        p_undoLast()
+        if p_canUndo() != 0 || probe_exists(copied) || !probe_exists(original) { return 60 }
+        0
+    }
+}
+
+@export("lx_probe_transfers")
+pub fn probe_transfers() -> i32 {
+    let leaf = probe_wide(b"probe-\xce\xb1.txt")
+    let other = probe_wide(b"renamed.txt")
+    let a = probe_full(leaf)
+    let b = probe_full(other)
+    let dest = probe_full(probe_wide(b"transfer"))
+    let copy = probe_full(probe_wide(b"transfer\\probe-\xce\xb1.txt"))
+    let sample = probe_wide(b"abc")
+    if !probe_dir(dest) || !probe_create(a,sample,6) { return 61 }
+    provide { StorageProbe, ArenaWin, Selection } {
+        if StorageProbe.rename(g_cwd(),wlen(g_cwd()),leaf,wlen(leaf),other,wlen(other)) == 0 ||
+            p_canUndo() == 0 || !probe_exists(b) || probe_exists(a) { return 62 }
+        p_undoLast()
+        if p_canUndo() != 0 || !probe_exists(a) || probe_exists(b) { return 63 }
+
+        // Memory-backed HDROP, never opens or changes the real clipboard.
+        let block = Selection.alloc(66,20+(wlen(a)+2)*2)
+        let drop = Selection.lock(block)
+        if drop == 0 { return 64 }
+        wr32(drop,20)
+        wr32(drop+16,1)
+        wcopy(drop+20,a,wlen(a).to_i32()+1)
+        let _ = Selection.unlock(block)
+        let batch = StorageProbe.alloc(1,64)
+        wr64(batch+32,dest)
+        if test_drop(batch,block) != 1 || rd32(batch+60) != 1 || StorageProbe.same(rd64(rd64(batch+40)),a) != 0 { return 65 }
+        let _ = Selection.release(block)
+        let done = 0u32
+        if batch_command(batch,undo_move,1,mut done) != 1 || p_canUndo() == 0 || probe_exists(a) || !probe_exists(copy) { return 66 }
+        p_undoLast()
+        if p_canUndo() != 0 || !probe_exists(a) || probe_exists(copy) { return 67 }
+        StorageProbe.release(rd64(rd64(batch+40)))
+        StorageProbe.release(rd64(batch+40))
+        StorageProbe.release(rd64(batch+48))
+
+        let list = StorageProbe.create(0,probe_wide(b"SysListView32"),0,0x80001001,0,0,320,200,0,0,ArenaWin.module(0),0)
+        if list == 0 { return 68 }
+        let items = StorageProbe.alloc(2,8)
+        wr64(items,StorageProbe.alloc(1,96))
+        wr64(items+8,StorageProbe.alloc(1,96))
+        wcopy(rd64(items)+28,leaf,32)
+        wcopy(rd64(items+8)+28,other,32)
+        let state = StorageProbe.alloc(1,88)
+        wr32(state+12,2)
+        wr32(state+16,2)
+        let _ = StorageProbe.send(list,0x102f,2,0)
+        let _ = StorageProbe.send(list,0x102b,0xffffffffffffffff,state)
+        let tags = probe_tags(list,items,state)
+        if tags != 0 { return tags }
+        let src = StorageProbe.alloc(1,64)
+        wr64(src,list)
+        wr64(src+8,items)
+        wr32(src+16,2)
+        wr64(src+24,g_cwd())
+        let buf = StorageProbe.alloc(1024,2)
+        let size = test_lines(src,2,0,0)
+        if size != wlen(a)+wlen(b)+3 || test_lines(src,2,buf,size-1) != 0 || test_lines(src,2,buf,size) != size { return 69 }
+        if rd16(buf+wlen(a)*2) != 13 || rd16(buf+wlen(a)*2+2) != 10 || StorageProbe.same(buf+wlen(a)*2+4,b) != 0 { return 70 }
+        wr16(buf+wlen(a)*2,0)
+        if StorageProbe.same(buf,a) != 0 { return 71 }
+        wr32(state+12,0)
+        let _ = StorageProbe.send(list,0x102b,1,state)
+        let pane = StorageProbe.alloc(1,64)
+        memcopy(pane,src,64)
+        wr64(pane+32,dest)
+        if p_selectionCommand(pane,1) == 0 || p_canUndo() == 0 || !probe_exists(a) || !probe_exists(copy) { return 72 }
+        p_undoLast()
+        if p_canUndo() != 0 || !probe_exists(a) || probe_exists(copy) { return 73 }
+        wr32(port_mem(1)+528,0)
+        if p_selectionCommand(src,36) != 0 || !probe_exists(a) { return 74 }
+        wr32(port_mem(1)+528,1)
+        if p_selectionCommand(src,36) == 0 || p_canUndo() == 0 || probe_exists(a) { return 75 }
+        p_undoLast()
+        if p_canUndo() != 0 || !probe_exists(a) { return 76 }
+        let restored = StorageProbe.file(a,0x80000000,1,0,3,128,0)
+        if restored == invalid_find { return 77 }
+        let data = StorageProbe.alloc(1,8)
+        if StorageProbe.read(restored,data,8,mut done,0) == 0 || done != 6 || rd64(data) != rd64(sample) { return 78 }
+        let _ = StorageProbe.close(restored)
+        let result = probe_shelf(list,a,dest,copy)
+        let _ = StorageProbe.destroy(list)
+        result
+    }
+}
+
+@export("lx_probe_places")
+pub fn probe_places() -> i32 {
+    let file = probe_full(probe_wide(b"places.ini"))
+    if file == 0 || probe_exists(file) { return 79 }
+    wcopy(g_pinFile(),file,260)
+    provide { StorageProbe } {
+        let paths = StorageProbe.alloc(10,520)
+        let duplicates = 0i32
+        let overflow = 0i32
+        let last = -1i32
+        let units = wlen(file)+1
+        for i in 0u64..10 {
+            let item = paths+i*520
+            wcopy(item,probe_wide(b"C:\\demo0"),260)
+            wr16(item+14,48+i.to_u16())
+        }
+        if StorageProbe.pins(file,units,paths,2600,10,48,0,mut duplicates,mut overflow,mut last) != 10 || last != 9 { return 80 }
+        wcopy(g_cwd(),probe_wide(b"C:\\Demo3"),260)
+        if StorageProbe.pins(file,units,g_cwd(),260,1,48,1,mut duplicates,mut overflow,mut last) != 1 { return 81 }
+        wcopy(paths,probe_wide(b"C:\\demo8"),260)
+        wcopy(paths+520,probe_wide(b"C:\\Other"),260)
+        wcopy(paths+1040,probe_wide(b"C:\\other"),260)
+        wcopy(paths+1560,probe_wide(b"C:\\extra"),260)
+        if StorageProbe.pins(file,units,paths,1040,4,48,0,mut duplicates,mut overflow,mut last) != 1 ||
+            last != 1 || duplicates != 2 || overflow != 1 { return 82 }
+        if StorageProbe.pins(file,units,g_cwd(),260,1,48,1,mut duplicates,mut overflow,mut last) != 0 || overflow != 2 { return 83 }
+        wcopy(g_cwd(),probe_wide(b"C:\\Other"),260)
+        if StorageProbe.pins(file,units,g_cwd(),260,1,48,1,mut duplicates,mut overflow,mut last) != 1 { return 84 }
+        wcopy(g_cwd(),probe_wide(b"C:\\\xe6\x97\xa5\xe6\x9c\xac\\\xc3\x9cbersicht"),260)
+        if StorageProbe.pins(file,units,g_cwd(),260,1,48,1,mut duplicates,mut overflow,mut last) != 1 { return 85 }
+        p_pins()
+        if g_placeCount() != 10 || StorageProbe.same(g_places()+1560,g_cwd()) != 0 { return 86 }
+        if StorageProbe.pins(file,units,g_cwd(),260,1,48,1,mut duplicates,mut overflow,mut last) != 1 { return 87 }
+        p_pins()
+        if g_placeCount() != 9 || StorageProbe.same(g_places()+1560,probe_wide(b"C:\\demo4")) != 0 { return 88 }
+        set_placeCount(0)
+        let _ = StorageProbe.current(32768,g_cwd())
+
+        let rows = StorageProbe.alloc(13,8)
+        let data = StorageProbe.alloc(13,32)
+        for i in 0u64..13 {
+            wr64(rows+8*i,data+32*i)
+            wr64(data+32*i,i+1)
+        }
+        wr32(data+24,1)
+        wr32(data+56,2)
+        set_rows(rows)
+        set_count(13)
+        let panel = StorageProbe.alloc(1,640)
+        usage_update(panel)
+        if rd32(panel+532) != 10 || rd32(panel+536) != 11 || rd64(panel+568) != 90 ||
+           rd64(panel+488) != 5 || rd32(panel+548) != 1 || rd32(panel) != 12 { return 89 }
+        wr32(panel+540,1)
+        wr64(data+384,1)
+        usage_update(panel)
+        if rd32(panel+540) != 0 || rd32(panel) != 11 { return 90 }
+        StorageProbe.tiles(panel,11,rd64(panel+568),0,0,1600,900)
+        let area = 0i32
+        for i in 0u64..11 {
+            let rect = panel+48*i+16
+            area += (rd32(rect+8)-rd32(rect))*(rd32(rect+12)-rd32(rect+4))
+        }
+        set_rows(0)
+        set_count(0)
+        if area != 1440000 { return 91 }
+        0
+    }
+}
+
+@export("lx_probe_quick")
+pub fn probe_quick() -> i32 {
+    provide { StorageProbe, ArenaWin, std.Unsafe } {
+        let hwnd = StorageProbe.create(0,probe_wide(b"STATIC"),0,0x80000000,0,0,320,120,0,0,ArenaWin.module(0),0)
+        let list = StorageProbe.create(0,probe_wide(b"LISTBOX"),0,0x40002010,0,0,320,120,hwnd,0,ArenaWin.module(0),0)
+        if list == 0 || hwnd == 0 { return 92 }
+        let s = port_mem(6)
+        set_qp(hwnd)
+        wr64(s+24,list)
+        let items = StorageProbe.alloc(4,8)
+        let data = StorageProbe.alloc(4,32)
+        let ranks = [20i32,10,2,1]
+        for i in 0u64..4 {
+            wr64(items+i*8,data+i*32)
+            wr32(data+i*32+16,ranks[i])
+        }
+        wr64(s+32,items)
+        wr32(s+40,2)
+        quick_update(hwnd,list,0,2,0,1)
+        if StorageProbe.send(list,0x18b,0,0) != 2 || rd64(items) != data+32 { return 93 }
+        search_choose(1)
+        wr32(s+40,4)
+        quick_update(hwnd,list,2,4,rd32(s+44),0)
+        if StorageProbe.send(list,0x188,0,0) != 1 || rd64(items+8) != data ||
+            rd64(items+16) != data+96 || rd64(items+24) != data+64 { return 94 }
+        search_clear()
+        quick_update(hwnd,list,0,0,0,0)
+        if StorageProbe.send(list,0x18b,0,0) != 0 { return 95 }
+        let _ = StorageProbe.destroy(hwnd)
+        set_qp(0)
+        wr64(s+24,0)
+        let name = StorageProbe.alloc(64,2)
+        for i in 0u64..26 {
+            let text = [0u16;64]
+            let _ = format_wide(mut text,probe_wide(b"C:\\Example%u"),[i])
+            let _ = StorageProbe.copy16(name,text,64)
+            p_qRemember(name)
+        }
+        let last = probe_wide(b"C:\\example2")
+        p_qRemember(last)
+        if rd32(s+56) != 24 || StorageProbe.same(s+1088,last) != 0 || StorageProbe.same(s+1608,probe_wide(b"C:\\Example25")) != 0 { return 96 }
+        0
+    }
+}
+
+@export("lx_storage_probe")
+pub fn storage_probe() -> i32 {
+    set_dpi(96)
+    provide { StorageProbe, MediaProbe } {
+        if StorageProbe.ole(0) < 0 || StorageProbe.controls([8u32,1]) == 0 { return 3 }
+        let n = StorageProbe.current(32768,g_cwd())
+        if n == 0 || n >= 260 { return 4 }
+        if !probe_create(probe_wide(b"checks.started"),0,0) { return 5 }
+        wr32(port_mem(1)+528,1)
+        let code = probe_modal()
+        if code == 0 { code = probe_identity() }
+        if code == 0 { code = probe_conflicts() }
+        if code == 0 { code = probe_transfers() }
+        if code == 0 { code = probe_places() }
+        if code == 0 { code = probe_quick() }
+        if code == 0 { code = storage_archive() }
+        if code == 0 { code = storage_media() }
+        if code == 0 { code = storage_sizes() }
+        if code == 0 { code = storage_tools() }
+        StorageProbe.uninit()
+        if code == 0 {
+            let summary = b"PASS modal key dispatch and WM_QUIT\nPASS handle identity, occupied names and folder guard\nPASS conflict cancellation, skip and keep both\nPASS isolated registry tags and edits\nPASS rename, memory HDROP move, path list and pane copy\nPASS cancellation, real recycle and byte-for-byte undo\nPASS shelf compaction and transfer\nPASS favorite slots, Unicode, limits and treemap\nPASS Quick Path ranking and history\nPASS Office and archive checks\nPASS text, gallery and available media fixtures\nPASS size cache, workers and directory scans\nPASS duplicates and comparison\n"
+            let bytes = StorageProbe.alloc(summary.len(),1)
+            let _ = MediaProbe.copy(bytes,summary,summary.len())
+            if !probe_create(probe_wide(b"checks.passed"),bytes,summary.len().to_u32()) { return 6 }
+        }
+        code
+    }
+}
+
+extern service ProbeModal {
+    fn peek(mut msg: WindowMessage, window: u64, low: u32, high: u32, flags: u32) -> i32 = "PeekMessageW"
+    fn post(hwnd: u64, message: u32, word: u64, data: u64) -> i32 = "PostMessageW"
+}
+
+@export("lx_probe_window")
+pub fn probe_window(hwnd: u64, message: u32, word: u64, data: u64) -> i64 {
+    provide { Events, Windows } {
+        if message == 273 && word < 65536 {
+            wr32(port_mem(1)+536,word.to_i32())
+            let _ = Events.show(hwnd,0)
+            return 0
+        }
+        Windows.defaultProc(hwnd,message,word,data)
+    }
+}
+
+@export("lx_probe_modal")
+pub fn probe_modal() -> i32 {
+    provide { StorageProbe, ArenaWin, Events, Dialog, ProbeModal } {
+        let cls = probe_wide(b"VeyndirTestModal")
+        let instance = ArenaWin.module(0)
+        let proc = cb(b"lx_probe_window\0")
+        if proc == 0 || ArenaWin.register([0u64,proc,0,instance,0,0,0,0,cls]) == 0 { return 220 }
+        let h = StorageProbe.create(128,cls,0,0x80000000,0,0,1,1,0,0,instance,0)
+        let btn = StorageProbe.create(0,probe_wide(b"BUTTON"),0,0x50000000,0,0,1,1,h,2,instance,0)
+        if h == 0 || btn == 0 { return 221 }
+        let msg = WindowMessage {}
+        for i in 0u64..2 {
+            let _ = Events.show(h,4)
+            wr32(port_mem(1)+536,0)
+            let dest = if i == 0 { h } else { btn }
+            if ProbeModal.post(dest,256,13,0) == 0 || ProbeModal.post(h,256,27,0) == 0 { return 222 }
+            dialog_loop(dialog_password,h,btn,0)
+            if rd32(port_mem(1)+536) != i.to_i32()+1 { return 223 }
+            while ProbeModal.peek(mut msg,h,256,256,1) != 0 {}
+        }
+        let _ = Events.show(h,4)
+        let ctx = StorageProbe.alloc(1,144)
+        wr64(ctx,h)
+        wr64(ctx+8,btn)
+        wr32(ctx+108,3)
+        for i in 0u64..3 { wr64(ctx+16+i*8,btn) }
+        if ProbeModal.post(btn,256,38,0) == 0 || ProbeModal.post(btn,256,27,0) == 0 { return 224 }
+        dialog_loop(dialog_tour,h,btn,ctx)
+        if rd32(ctx+104) != 2 { return 225 }
+        if ProbeModal.post(btn,256,27,0) == 0 { return 226 }
+        dialog_loop(dialog_browser,h,btn,0)
+        if ProbeModal.post(h,256,27,0) == 0 { return 227 }
+        dialog_loop(dialog_conflict,h,0,ctx+80)
+        if rd32(ctx+80) != 0 { return 228 }
+        Dialog.quit(37)
+        dialog_loop(dialog_standard,h,0,0)
+        if ProbeModal.peek(mut msg,0,18,18,1) == 0 || msg.code != 18 || msg.word != 37 { return 229 }
+        let _ = StorageProbe.destroy(h)
+        0
+    }
+}

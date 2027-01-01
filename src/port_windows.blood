@@ -1,0 +1,310 @@
+namespace veyndir
+
+// Process-local Win64 storage in port_mem(9). The agent owns a 32-byte
+// DialogBadgeState and the low-level keyboard hook for the message loop.
+// The shell-link GUIDs and the sidebar COM object also outlive all callbacks.
+extern service PortWindows {
+    fn icon(module: u64, resource: u64) -> u64 = "LoadIconW"
+    fn ask(hwnd: u64, @ptr message: [u16], title: u64, style: u32) -> i32 = "MessageBoxW"
+    fn lock(addr: u64) = "AcquireSRWLockExclusive"
+    fn unlock(addr: u64) = "ReleaseSRWLockExclusive"
+    fn event(hwnd: u64, msg: u32, w: u64, l: u64, restart: u32, options: i32) -> i64 = "lx_agent_event"
+    fn enabled(bit: i32) -> i32 = "lx_agent_enabled"
+    fn toggle(hwnd: u64, bit: i32) = "lx_agent_toggle"
+    fn bounds(hwnd: u64) = "lx_agent_bounds"
+    fn desktop(hwnd: u64) = "lx_agent_desktop"
+    fn mode() -> i32 = "lx_agent_mode"
+    fn login(add: i32, clear: i32) -> i32 = "lx_login_mask"
+    fn shortcut(on: i32, hook: u64) -> i32 = "lx_shortcut"
+    fn valid(dlg: u64, edit: u64, pid: u32) -> i32 = "lx_file_valid"
+    fn transfer(dlg: u64, edit: u64, pid: u32, owner: u64, list: u64) = "lx_transfer_paths"
+    fn watch(state: u64, owner: u64, dlg: u64) = "lx_badge_watch"
+    fn check(state: u64, owner: u64) = "lx_badge_check"
+    fn badge(state: u64, owner: u64, on: i32) = "lx_badge_toggle"
+    fn shell(hive: u64, root: u64, verb: u64) -> i32 = "lx_folder_enabled"
+    fn folder(hwnd: u64, hive: u64, root: u64, verb: u64, command: u64, child: u64, previous: u64, marker: u64) = "lx_folder_toggle"
+    fn drop(data: u64, hover: i32, allowed: u32, side: u64, status: u64, file: u64, n: u64, cwd: u64, m: u64, capacity: i32) -> u32 = "lx_pin_drop"
+    fn register(side: u64, target: u64, callback: u64) = "lx_register_pin_drop"
+}
+
+@export("lx_private_p_vIcon")
+pub fn p_vIcon() -> u64 {
+    provide { PortWindows, AgentNative } { PortWindows.icon(AgentNative.instance(0),1) }
+}
+
+@export("lx_key_proc")
+pub fn pw_key_proc() -> u64 { cb(b"lx_remap\0") }
+
+@export("lx_key_down")
+pub fn pw_key_down() -> i32 { g_vDown() }
+
+@export("lx_key_set")
+pub fn pw_key_set(down: i32) { set_vDown(down) }
+
+@export("lx_enum_callback")
+pub fn pw_enum_callback(edit: i32) -> u64 {
+    if edit != 0 { cb(b"lx_enum_file\0") } else { cb(b"lx_enum_parts\0") }
+}
+
+@export("lx_agent_icon")
+pub fn pw_agent_icon() -> u64 { p_vIcon() }
+
+@export("lx_badge_owner")
+pub fn pw_badge_owner() -> u64 { g_vAgent() }
+
+@export("lx_badge_candidate")
+pub fn pw_badge_candidate() -> u64 { rd64(port_mem(9)+8) }
+
+@export("lx_badge_name")
+pub fn pw_badge_name() -> u64 { wide(9344,b"Veyndir.DialogButton") }
+
+@export("lx_badge_callback")
+pub fn pw_badge_callback() -> u64 { cb(b"lx_badge_proc\0") }
+
+@export("lx_badge_listener")
+pub fn pw_badge_listener() -> u64 { cb(b"lx_badge_focus\0") }
+
+@export("lx_private_p_vValid")
+pub fn p_vValid() -> i32 {
+    provide { PortWindows } { PortWindows.valid(g_vDialog(),g_vInput(),g_vPid()) }
+}
+
+@export("lx_private_p_vTransfer")
+pub fn p_vTransfer() {
+    provide { PortWindows } { PortWindows.transfer(g_vDialog(),g_vInput(),g_vPid(),g_win(),g_list()) }
+}
+
+@export("lx_picker_row")
+pub fn pw_picker_row(i: i32) -> u64 {
+    if i < 0 || i >= g_visible() { return 0 }
+    rd64(g_view()+8*i.to_u64())
+}
+
+@export("lx_picker_selected")
+pub fn pw_picker_selected() -> i32 { p_selected() }
+
+// Each translated confirmation uses a single bounded UTF-16 substitution.
+// Cancel if a malformed translation omits it or would truncate the warning.
+fn pw_question(mut out: [u16], pattern: u64, path: u64) -> bool needs { std.Unsafe } {
+    if pattern == 0 || path == 0 { return false }
+    let source = std.ffi.Ptr.from_raw<u16>(pattern)
+    let name = std.ffi.Ptr.from_raw<u16>(path)
+    let i = 0u64
+    let pos = 0u64
+    let seen = false
+    while pos < out.len() {
+        let c = source.read_at(i)
+        i += 1
+        if c == 0 { out[pos] = 0; return seen }
+        if c != 37 { out[pos] = c; pos += 1; continue }
+        if seen || source.read_at(i) != 46 { return false }
+        i += 1
+        let limit = 0u64
+        while source.read_at(i) >= 48 && source.read_at(i) <= 57 {
+            limit = limit*10 + source.read_at(i).to_u64()-48
+            if limit > 1200 { return false }
+            i += 1
+        }
+        if source.read_at(i) != 115 || limit == 0 { return false }
+        i += 1
+        seen = true
+        for j in 0..limit {
+            let unit = name.read_at(j)
+            if unit == 0 { break }
+            if pos >= out.len() { return false }
+            out[pos] = unit
+            pos += 1
+        }
+    }
+    false
+}
+
+@export("lx_picker_ask")
+pub fn pw_picker_ask(path: u64, multiple: i32) -> i32 {
+    let question = [0u16;1600]
+    let pattern = if multiple != 0 { ui(765) } else { ui(763) }
+    provide { PortWindows, std.Unsafe } {
+        if !pw_question(mut question,pattern,path) { return 0 }
+        if PortWindows.ask(g_win(),question,ui(66),0x124) == 6 { 1 } else { 0 }
+    }
+}
+
+@export("lx_agent_window")
+pub fn pw_agent_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { PortWindows } { PortWindows.event(hwnd,msg,w,l,g_vRestart(),g_vOptions()) }
+}
+
+@export("lx_private_p_vEnabled")
+pub fn p_vEnabled(bit: i32) -> i32 { provide { PortWindows } { PortWindows.enabled(bit) } }
+@export("lx_private_p_vToggle")
+pub fn p_vToggle(bit: i32) { provide { PortWindows } { PortWindows.toggle(g_win(),bit) } }
+@export("lx_private_p_vDesktopBounds")
+pub fn p_vDesktopBounds() { provide { PortWindows } { PortWindows.bounds(g_win()) } }
+@export("lx_private_p_vToggleDesk")
+pub fn p_vToggleDesk() { provide { PortWindows } { PortWindows.desktop(g_win()) } }
+@export("lx_private_p_vMode")
+pub fn p_vMode() -> i32 { provide { PortWindows } { PortWindows.mode() } }
+
+@export("lx_agent_class")
+pub fn pw_agent_class() -> u64 { wide(9472,b"Veyndir.Session.06") }
+
+@export("lx_agent_desk_class")
+pub fn pw_agent_desk_class() -> u64 { wide(2304,b"Veyndir.Desktop.06") }
+
+@export("lx_agent_proc")
+pub fn pw_agent_proc() -> u64 { cb(b"lx_agent_window\0") }
+
+@export("lx_agent_login")
+pub fn pw_agent_login() -> i32 { provide { PortWindows } { PortWindows.login(0,0) } }
+
+@export("lx_agent_remember")
+pub fn pw_agent_remember(bit: i32, enabled: i32) -> i32 {
+    let add = if enabled != 0 { bit } else { 0 }
+    let clear = if enabled != 0 { 0 } else { bit }
+    provide { PortWindows } {
+        if PortWindows.login(add,clear) >= 0 { return 1 }
+        p_issue(ui(136))
+        0
+    }
+}
+
+@export("lx_agent_issue")
+pub fn pw_agent_issue(id: i32) { p_issue(ui(id)) }
+
+@export("lx_agent_init")
+pub fn pw_agent_init(hwnd: u64, message: u32) {
+    set_vAgent(hwnd)
+    set_vRestart(message)
+}
+
+@export("lx_agent_options")
+pub fn pw_agent_options() -> i32 { g_vOptions() }
+
+@export("lx_agent_update")
+pub fn pw_agent_update(options: i32) { set_vOptions(options) }
+
+@export("lx_agent_watch")
+pub fn pw_agent_watch(on: i32) {
+    provide { PortWindows } { PortWindows.badge(port_mem(9),g_vAgent(),on) }
+}
+
+@export("lx_agent_focus")
+pub fn pw_agent_focus() {
+    provide { PortWindows, DialogBadge } {
+        PortWindows.watch(port_mem(9),g_vAgent(),DialogBadge.foreground())
+    }
+}
+
+@export("lx_agent_check")
+pub fn pw_agent_check() {
+    provide { PortWindows } { PortWindows.check(port_mem(9),g_vAgent()) }
+}
+
+@export("lx_agent_set_desktop")
+pub fn pw_agent_set_desktop() { set_vDesktop(1) }
+
+@export("lx_agent_picker")
+pub fn pw_agent_picker(dialog: u64, edit: u64, pid: u32) -> i32 {
+    set_vDialog(dialog)
+    set_vInput(edit)
+    set_vPid(pid)
+    p_vValid()
+}
+
+@export("lx_agent_shortcut")
+pub fn pw_agent_shortcut(on: i32) -> i32 {
+    provide { PortWindows } { PortWindows.shortcut(on,port_mem(9)+32) }
+}
+
+// CLSID_ShellLink, IID_IShellLinkW and IID_IPersistFile share the same
+// 0000-0000-c000-000000000046 suffix. COM uses little-endian Data1.
+@export("lx_private_pw_link_guid")
+pub fn pw_link_guid(offset: u64, id: u64) -> u64 {
+    let a = port_mem(9)+offset
+    wr64(a,id)
+    wr64(a+8,0x46000000000000c0)
+    a
+}
+
+@export("lx_link_class")
+pub fn pw_link_class() -> u64 { pw_link_guid(48,0x21401) }
+
+@export("lx_link_iid")
+pub fn pw_link_iid() -> u64 { pw_link_guid(64,0x214f9) }
+
+@export("lx_link_persist")
+pub fn pw_link_persist() -> u64 { pw_link_guid(80,0x10b) }
+
+// Restrict changes to the current user's filesystem directory verb.
+@export("lx_private_p_shellOptionEnabled")
+pub fn p_shellOptionEnabled() -> i32 {
+    provide { PortWindows } {
+        PortWindows.shell(0xffffffff80000001,wide(9600,b"Software\\Classes\\Directory\\shell"),wide(9728,b"Veyndir.OpenFolder"))
+    }
+}
+
+@export("lx_private_p_shellOptionToggle")
+pub fn p_shellOptionToggle() {
+    provide { PortWindows } {
+        PortWindows.folder(g_win(),0xffffffff80000001,wide(9600,b"Software\\Classes\\Directory\\shell"),
+            wide(9728,b"Veyndir.OpenFolder"),wide(9856,b"command"),wide(9984,b"Veyndir.OpenFolder\\command"),
+            wide(10112,b"Previous"),wide(10240,b"VeyndirBackup"))
+    }
+}
+
+@export("lx_pin_place")
+pub fn pw_pin_place(i: i32) -> u64 {
+    if i < 0 || i >= g_placeCount() { return 0 }
+    g_places()+520*i.to_u64()
+}
+
+@export("lx_pin_reload")
+pub fn pw_pin_reload() { p_pins() }
+
+@export("lx_pin_dispatch")
+pub fn pw_pin_dispatch(data: u64, hover: i32, allowed: u32) -> u32 {
+    let file = g_pinFile()
+    let cwd = g_cwd()
+    provide { PortWindows } {
+        PortWindows.drop(data,hover,allowed,g_side(),g_status(),file,wlen(file)+1,cwd,wlen(cwd)+1,48-g_basePlaces())
+    }
+}
+
+// One process-lifetime IDropTarget. Protect the reference count independently
+// of hover state. Never hold the lock across COM or window dispatch.
+@export("lx_private_pw_pin_ref")
+pub fn pw_pin_ref(target: u64, delta: i32) -> u32 {
+    let lock = port_mem(9)+96
+    provide { PortWindows } {
+        PortWindows.lock(lock)
+        let refs = rd32(target+8)+delta
+        wr32(target+8,refs)
+        PortWindows.unlock(lock)
+        refs.to_u32()
+    }
+}
+
+@export("lx_pin_retain")
+pub fn pw_pin_retain(target: u64) -> u32 { pw_pin_ref(target,1) }
+
+@export("lx_pin_release")
+pub fn pw_pin_release(target: u64) -> u32 { pw_pin_ref(target,-1) }
+
+@export("lx_places_register")
+pub fn pw_places_register() {
+    let methods = port_mem(9)+104
+    let target = methods+56
+    if rd64(target) == 0 {
+        wr64(methods,cb(b"lx_pin_query\0"))
+        wr64(methods+8,cb(b"lx_pin_retain\0"))
+        wr64(methods+16,cb(b"lx_pin_release\0"))
+        wr64(methods+24,cb(b"lx_pin_enter\0"))
+        wr64(methods+32,cb(b"lx_pin_over\0"))
+        wr64(methods+40,cb(b"lx_pin_leave\0"))
+        wr64(methods+48,cb(b"lx_pin_commit\0"))
+        wr32(target+8,1)
+        wr32(target+12,0)
+        wr64(target,methods)
+    }
+    provide { PortWindows } { PortWindows.register(g_side(),target,cb(b"lx_win_pin\0")) }
+}

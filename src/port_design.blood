@@ -1,0 +1,218 @@
+namespace veyndir
+
+// Shared frame surfaces and draw state are owned by the UI thread. The
+// window procedure can synchronously re-enter painting during layout.
+extern service PortFrame {
+    fn number(name: u64, n: u64) -> u32 = "lx_theme_number"
+    fn store(name: u64, n: u64, value: u32) -> i32 = "lx_theme_store"
+    fn init(mode: u64, accent: u64) = "lx_theme_init"
+    fn palette(mode: u32, accent: u32, brushes: u64, n: u64, style: u64, dark: u64) = "lx_theme_palette"
+    fn menu(hwnd: u64, mode: u32, accent: u32, cache: u64, n: u64) = "lx_theme_menu"
+    fn child(hwnd: u64, header: u64) -> i32 = "lx_theme_child"
+    fn apply(hwnd: u64, brushes: u64, n: u64, bg: u64, child: u64, header: u64) = "lx_theme_apply"
+    fn refresh(hwnd: u64) = "lx_theme_refresh"
+    fn action(hwnd: u64, code: i32, mode: u64, accent: u64) = "lx_theme_action"
+    fn fonts(dpi: i32, style: u64, brand: u64, mini: u64, face: u64) = "lx_frame_fonts"
+    fn label(index: i32) -> u64 = "lx_design_label"
+    fn base(hwnd: u64, dc: u64) = "lx_frame_base"
+    fn resize(owner: u64, @ptr controls: [u64], n: u64, dpi: i32, compact: i32, gallery: i32, saved: u64, size: u64) = "lx_frame_resize"
+    fn sync(bar: u64, edit: u64, path: u64) = "lx_frame_sync"
+    fn click(owner: u64, bar: u64, edit: u64, path: u64, n: u64, hits: u64, count: u64, dest: u64, cap: u64) = "lx_design_path"
+    fn draw(note: u64, bar: u64, side: u64, base: i32, lang: i32, gallery: i32, search: i32, count: u32,
+            path: u64, cap: u64, hits: u64, n: u64, used: u64) = "lx_design_draw"
+    fn detail(note: u64, flags: u32, rows: u64, visible: i32, largest: u64, list: u64) -> i64 = "lx_design_detail"
+    fn tips(owner: u64, target: u64, buttons: u64, n: u64) -> i32 = "lx_design_tips"
+    fn icons(w: i32, h: i32) -> u64 = "lx_list_icons"
+}
+
+// Offset 0 holds the 88-byte PaintStyle, followed by 10 cached brushes,
+// 18 menu swatch entries, 16 custom colors and the compact column widths.
+@export("lx_private_frame_memory")
+pub fn frame_memory() -> u64 { port_mem(7) }
+@export("lx_private_frame_brushes")
+pub fn frame_brushes() -> u64 { frame_memory()+88 }
+@export("lx_private_frame_swatches")
+pub fn frame_swatches() -> u64 { frame_memory()+168 }
+@export("lx_private_frame_columns")
+pub fn frame_columns() -> u64 { frame_memory()+376 }
+@export("lx_private_frame_crumbs")
+pub fn frame_crumbs() -> u64 { frame_memory()+392 }
+
+@export("lx_theme_custom")
+pub fn port_custom_colors() -> u64 { frame_memory()+312 }
+
+@export("lx_theme_night")
+pub fn port_night() -> i32 { g_night() }
+
+@export("lx_private_p_prefNumber")
+pub fn p_prefNumber(name: u64) -> u32 {
+    provide { PortFrame } { PortFrame.number(name,wlen(name)+1) }
+}
+
+@export("lx_private_p_saveNumber")
+pub fn p_saveNumber(name: u64, value: u32) -> i32 {
+    provide { PortFrame } { PortFrame.store(name,wlen(name)+1,value) }
+}
+
+@export("lx_private_p_palette")
+pub fn p_palette() {
+    let style = frame_memory()
+    provide { PortFrame } {
+        PortFrame.palette(g_appearance(),g_themeAccent(),frame_brushes(),10,style,addr_night())
+    }
+    set_white(rd64(style))
+    set_surface(rdu32(style+52))
+    set_edge(rdu32(style+64))
+    set_highlight(rdu32(style+68))
+}
+
+@export("lx_private_p_themeInit")
+pub fn p_themeInit() {
+    provide { PortFrame } { PortFrame.init(addr_appearance(),addr_themeAccent()) }
+    p_palette()
+}
+
+@export("lx_private_p_themeMenu")
+pub fn p_themeMenu(menu: u64) {
+    provide { PortFrame } { PortFrame.menu(menu,g_appearance(),g_themeAccent(),frame_swatches(),18) }
+}
+
+@export("lx_private_p_themeChild")
+pub fn p_themeChild(hwnd: u64, unused: u64) -> i32 {
+    provide { PortFrame } { PortFrame.child(hwnd,cb(b"lx_theme_header\0")) }
+}
+
+@export("lx_private_p_themeWindow")
+pub fn p_themeWindow(hwnd: u64) {
+    provide { PortFrame } {
+        PortFrame.apply(hwnd,frame_brushes(),10,g_white(),cb(b"lx_theme_child\0"),cb(b"lx_theme_header\0"))
+    }
+}
+
+@export("lx_private_p_themeRefresh")
+pub fn p_themeRefresh() {
+    p_palette()
+    provide { PortFrame } { PortFrame.refresh(g_win()) }
+}
+
+@export("lx_private_p_themeAction")
+pub fn p_themeAction(code: i32) {
+    // A successful settings change synchronously calls lx_main_refresh.
+    provide { PortFrame } { PortFrame.action(g_win(),code,addr_appearance(),addr_themeAccent()) }
+}
+
+@export("lx_private_p_themeSave")
+pub fn p_themeSave(mode: i32) { p_themeAction(200+mode) }
+
+@export("lx_search_stop")
+pub fn port_search_stop(ctx: u64) { tools_store(ctx+56,1) }
+
+@export("lx_theme_window")
+pub fn port_theme_window(hwnd: u64) { p_themeWindow(hwnd) }
+
+@export("lx_private_p_labels")
+pub fn p_labels(index: i32) -> u64 { provide { PortFrame } { PortFrame.label(index) } }
+
+@export("lx_design_symbol")
+pub fn port_frame_symbol(index: i32) -> u64 {
+    if index == 0 { wide(3456,b"+") } else { wide(3584,b"\xc3\x97") }
+}
+
+@export("lx_private_p_initDesign")
+pub fn p_initDesign() {
+    provide { PortFrame } { PortFrame.fonts(g_dpi(),frame_memory(),addr_brand(),addr_mini(),addr_font()) }
+}
+
+@export("lx_paint_style")
+pub fn port_paint_style(dest: u64) { memcopy(dest,frame_memory(),88) }
+
+@export("lx_private_p_paintBase")
+pub fn p_paintBase(hwnd: u64, dc: u64) { provide { PortFrame } { PortFrame.base(hwnd,dc) } }
+
+@export("lx_frame_split")
+pub fn port_frame_split(x: i32, y: i32, w: i32, h: i32) { p_dualLayout(x,y,w,h) }
+
+@export("lx_frame_gallery")
+pub fn port_frame_gallery() { p_gallerySpacing() }
+
+@export("lx_private_p_layout")
+pub fn p_layout() {
+    let controls = [0u64;26]
+    controls[0] = g_tabs()
+    controls[1] = g_side()
+    controls[2] = g_addr()
+    controls[3] = g_pathBar()
+    controls[4] = g_filter()
+    controls[5] = g_list()
+    controls[6] = g_status()
+    controls[7] = g_vPick()
+    let buttons = g_buttons()
+    for i in 0u64..18 { controls[i+8] = rd64(buttons+i*8) }
+    let compact = if g_dualHost() == 0 { 0i32 } else { 1 }
+    provide { PortFrame } {
+        PortFrame.resize(g_win(),controls,26,g_dpi(),compact,g_gallery(),frame_columns(),4)
+    }
+}
+
+@export("lx_private_p_pathSync")
+pub fn p_pathSync() {
+    provide { PortFrame } { PortFrame.sync(g_pathBar(),g_addr(),g_cwd()) }
+}
+
+@export("lx_private_p_pathClick")
+pub fn p_pathClick() {
+    let hits = frame_crumbs()
+    let n = rd32(hits+36)
+    if n < 0 || n > 3 { return }
+    let path = g_cwd()
+    provide { PortFrame } {
+        PortFrame.click(g_win(),g_pathBar(),g_addr(),path,wlen(path),hits,n.to_u64()*3,g_crumbTarget(),32768)
+    }
+}
+
+@export("lx_design_undo")
+pub fn port_design_undo() -> i32 { p_canUndo() }
+
+@export("lx_private_p_draw")
+pub fn p_draw(note: u64) {
+    let hits = frame_crumbs()
+    provide { PortFrame } {
+        PortFrame.draw(note,g_pathBar(),g_side(),g_basePlaces(),g_uiLang(),g_gallery(),g_searchMode(),
+                       g_shelfCount().to_u32(),g_cwd(),32768,hits,9,hits+36)
+    }
+}
+
+@export("lx_design_thumb")
+pub fn port_design_thumb(note: u64) { p_thumbDetail(note) }
+
+@export("lx_design_tags")
+pub fn port_design_tags(note: u64) { p_tagsDetail(note) }
+
+@export("lx_private_p_detailNotify")
+pub fn p_detailNotify(note: u64) -> i64 {
+    provide { PortFrame } { PortFrame.detail(note,g_thumbFlags(),g_view(),g_visible(),g_largest(),g_list()) }
+}
+
+@export("lx_design_text")
+pub fn port_design_text(value: u64) -> u64 { value }
+
+@export("lx_private_p_ensureTips")
+pub fn p_ensureTips(target: u64) {
+    let ready = frame_memory()+432
+    if rd32(ready) == 0 {
+        provide { PortFrame } { wr32(ready,PortFrame.tips(g_win(),target,g_buttons(),18)) }
+    }
+}
+
+@export("lx_private_p_makeIcons")
+pub fn p_makeIcons(w: i32, h: i32) -> u64 {
+    provide { PortFrame } { PortFrame.icons(w,h) }
+}
+
+@export("lx_private_p_addListIcons")
+pub fn p_addListIcons(target: u64) {
+    let icons = p_makeIcons(px(30),px(32))
+    if icons != 0 {
+        provide { Drawing } { let _ = Drawing.send(target,0x1003,1,icons) }
+    }
+}

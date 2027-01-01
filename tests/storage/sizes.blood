@@ -1,0 +1,319 @@
+namespace veyndir
+
+extern service ProbeSizes {
+    fn hidden(path: u64, attrs: u32) -> i32 = "SetFileAttributesW"
+    fn open(path: u64, n: u64, @ptr mut data: [u16], units: u64) -> u64 = "lx_listing_open"
+    fn page(owner: u64, scan: u64, @ptr mut data: [u16], units: u64, step: i32, flags: i32, local: i32) -> i32 = "lx_read_page"
+    fn pane(path: u64, n: u64, target: u64, capacity: u64) -> i32 = "lx_pane_path"
+    fn popup(ex: u32, cls: u64, title: u64, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, module: u64, param: u64) -> u64 = "CreateWindowExW"
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow"
+    fn message(@ptr mut msg: [u64], owner: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageW"
+    fn pause(ms: u32) = "Sleep"
+    fn handles(process: u64, mut count: u32) -> i32 = "GetProcessHandleCount"
+    fn tree(task: u64, drives: u32, base: u64, n: u64, home: u64, units: u64) = "lx_quick_tree"
+    fn leaf(path: u64) -> u64 = "PathFindFileNameW"
+    fn copy(@ptr mut target: [u16], src: u64, n: i32) -> u64 = "lstrcpynW"
+    fn equal(@ptr a: [u16], b: u64) -> i32 = "wcscmp"
+}
+
+@export("lx_storage_watch")
+pub fn storage_watch() -> i32 {
+    provide { GrepPanel, ProbeSizes, SizeWatch } {
+        let file = GrepPanel.create(4,40)
+        if file == 0 { return 150 }
+        let skip = file+40
+        let folder = file+80
+        wr64(file,77)
+        wr64(skip,5)
+        wr32(skip+16,16)
+        wr32(skip+24,3)
+        wr64(folder,42)
+        wr32(folder+16,16)
+        wr32(folder+24,-6)
+        if size_refresh([file,skip,folder]) != 1 || rd32(folder+24) != 89 || rd64(folder) != 0 { return 150 }
+        if rd64(file) != 77 || rd32(file+24) != 0 || rd64(skip) != 5 || rd32(skip+24) != 3 { return 150 }
+
+        let watch = probe_wide(b"watch")
+        if !probe_dir(watch) || !probe_dir(probe_wide(b"watch\\AB")) { return 151 }
+        let full = probe_full(watch)
+        if full == 0 || wlen(full) >= 32768 { return 151 }
+        let path = [0u16;32768]
+        let _ = ProbeSizes.copy(mut path,full,32768)
+        GrepPanel.release(full)
+        let n = path_length(path)+1
+        let groups = [SizeGroup {};6]
+        let entries = [SizeEntry {};768]
+        if size_visit(mut groups,mut entries,path[..n],0) != 1 { return 151 }
+        let ab = [65u16,66,0]
+        let collision = [193u16,66,0]
+        let value = 0u64
+        size_store(mut entries[..128],groups[0].born,ab,123)
+        if size_lookup(entries[..128],groups[0].born,ab,1,mut value) == 0 || value != 123 { return 152 }
+        let hit = file+120
+        wr32(hit+24,241)
+        wcopy(hit+28,probe_wide(b"AB"),4)
+        if size_restore(entries[..128],groups[0].born,[hit]) != 1 || rd64(hit) != 123 || rd32(hit+24) != 240 { return 152 }
+        if size_restore(entries[..128],groups[0].born,[hit]) != 0 { return 152 }
+        GrepPanel.release(file)
+        if size_lookup(entries[..128],groups[0].born,collision,0,mut value) != 0 { return 153 }
+        size_store(mut entries[..128],groups[0].born,collision,456)
+        if size_lookup(entries[..128],groups[0].born,ab,1,mut value) != 0 { return 153 }
+        size_store(mut entries[..128],groups[0].born,ab,789)
+        if size_visit(mut groups,mut entries,path[..n],0) != 1 { return 153 }
+        if size_lookup(entries[..128],groups[0].born,ab,1,mut value) == 0 || value != 789 { return 153 }
+        if !probe_create(probe_wide(b"watch\\AB\\change"),watch,0) || SizeWatch.wait(groups[0].watch,3000) != 0 { return 154 }
+        if size_visit(mut groups,mut entries,path[..n],0) != 1 { return 154 }
+        if size_lookup(entries[..128],groups[0].born,ab,1,mut value) != 0 { return 154 }
+        if size_lookup(entries[..128],groups[0].born,ab,0,mut value) == 0 || value != 789 { return 154 }
+        size_store(mut entries[..128],groups[0].born,ab,0)
+        if size_lookup(entries[..128],groups[0].born,ab,1,mut value) == 0 || value != 0 { return 155 }
+        if size_visit(mut groups,mut entries,path[..n],1) != 1 { return 155 }
+        if size_lookup(entries[..128],groups[0].born,ab,1,mut value) != 0 { return 155 }
+        if SizeWatch.close(groups[0].watch) == 0 { return 155 }
+        groups[0].watch = 0
+        if size_idle(mut groups,mut entries,1) != -1 || groups[0].path != 0 { return 155 }
+        for i in 0..128 { if entries[i].name != 0 { return 155 } }
+        0
+    }
+}
+
+@export("lx_storage_measure")
+pub fn storage_measure() -> i32 {
+    provide { ProbeSizes, GrepPanel, SizeWatch } {
+        let root = probe_wide(b"totals")
+        if !probe_dir(root) || !probe_dir(probe_wide(b"totals\\nested")) { return 156 }
+        let hidden = probe_wide(b"totals\\nested\\other.bin")
+        let bytes = probe_wide(b"ABC")
+        if !probe_create(probe_wide(b"totals\\one.txt"),bytes,1) ||
+           !probe_create(probe_wide(b"totals\\nested\\two.TxT"),bytes,2) ||
+           !probe_create(hidden,bytes,3) || ProbeSizes.hidden(hidden,2) == 0 { return 156 }
+        let path = probe_full(root)
+        if path == 0 || wlen(path) >= 260 { return 156 }
+        for mode in 0..6 {
+            let j = GrepPanel.create(1,66632)
+            if j == 0 { return 157 }
+            wr32(j,g_generation())
+            wcopy(j+24,path,32768)
+            wr32(j+66612,wlen(path).to_i32())
+            if mode == 0 {
+                if p_measureJob(j) != 6 || rd32(j+8) != 0 { return 157 }
+                wr32(j,g_generation()-1)
+                if p_measureJob(j) != 0 { return 157 }
+            } else {
+                let hits = GrepPanel.create(4097,8)
+                if hits == 0 { return 158 }
+                wr64(j+66600,hits)
+                if mode == 1 { wcopy(j+65560,probe_wide(b"ext:txt"),512); wr32(j+66584,1) }
+                if mode == 2 { wcopy(j+65560,probe_wide(b"TWO"),512) }
+                if mode == 3 || mode == 4 { wcopy(j+65560,probe_wide(b"other"),512) }
+                if mode == 4 { wr32(j+66616,1) }
+                if mode == 5 { wcopy(j+65560,probe_wide(b">1"),512); wr64(j+66624,2) }
+                let _ = p_measureJob(j)
+                let expected = if mode == 1 { 2i32 } else if mode == 3 { 0i32 } else { 1i32 }
+                if rd32(j+8) != 0 || rd32(j+66608) != expected { return 158 }
+                if mode == 2 || mode == 5 {
+                    if SizeWatch.equalRaw(rd64(hits)+28,probe_wide(b"nested\\two.TxT")) != 0 || rd64(rd64(hits)) != 2 { return 159 }
+                }
+                if mode == 4 && SizeWatch.equalRaw(rd64(hits)+28,probe_wide(b"nested\\other.bin")) != 0 { return 159 }
+            }
+            if SizeWatch.equalRaw(j+24,path) != 0 { return 159 }
+            p_discard(j)
+        }
+        GrepPanel.release(path)
+        0
+    }
+}
+
+@export("lx_storage_workers")
+pub fn storage_workers() -> i32 {
+    provide { JobSystem, ProbeSizes, GrepPanel } {
+        let saved = g_win()
+        let owner = ProbeSizes.popup(0,probe_wide(b"STATIC"),0,0,0,0,0,0,0xfffffffffffffffd,0,0,0)
+        if owner == 0 { return 160 }
+        set_win(owner)
+        let path = probe_full(probe_wide(b"totals"))
+        if path == 0 { return 160 }
+        for round in 0..40 {
+            let serial = p_resetJobs()
+            for id in 0..2 {
+                let job = GrepPanel.create(1,66632)
+                if job == 0 { return 161 }
+                wcopy(job+24,path,32768)
+                wr32(job,serial)
+                wr32(job+4,id.to_i32())
+                if p_submitJob(job) == 0 { return 161 }
+            }
+        }
+        GrepPanel.release(path)
+        let deadline = JobSystem.ticks()+10000
+        let seen = 0i32
+        let pool = port_mem(12)
+        while JobSystem.ticks() < deadline {
+            let msg = [0u64;6]
+            while ProbeSizes.message(mut msg,owner,0x8002,0x8002,1) != 0 {
+                let job = msg[3]
+                if stale_probe(job) == 0 {
+                    let id = rd32(job+4)
+                    if rd64(job+16) != 6 || rd32(job+8) != 0 || id < 0 || id > 1 { return 162 }
+                    let bit = id+1
+                    if (seen & bit) != 0 { return 162 }
+                    seen |= bit
+                    set_active(g_active()-1)
+                }
+                p_discard(job)
+            }
+            JobSystem.lock(pool)
+            let workers = rd32(pool+32)
+            let queued = rd32(pool+36)
+            JobSystem.unlock(pool)
+            if workers < 0 || workers > 2 || queued < 0 || queued > 2 { return 163 }
+            if workers == 0 && queued == 0 && g_active() == 0 { break }
+            ProbeSizes.pause(10)
+        }
+        if seen != 3 || g_active() != 0 || JobSystem.ticks() >= deadline { return 164 }
+        if ProbeSizes.destroy(owner) == 0 { return 164 }
+        set_win(saved)
+        0
+    }
+}
+
+@export("lx_storage_leaf")
+pub fn storage_leaf(target: u64, index: i32) {
+    let at = target
+    if index >= 10 {
+        wr16(at,49)
+        at += 2
+    }
+    wr16(at,48+(index%10).to_u16())
+    wcopy(at+2,probe_wide(b".txt"),5)
+}
+
+@export("lx_storage_page")
+pub fn storage_page(path: u64, hidden: i32) -> i32 {
+    provide { ProbeSizes, PortList, GrepPanel, SizeWatch, ArenaWin } {
+        let owner = ProbeSizes.popup(0,probe_wide(b"STATIC"),0,0x80000000,0,0,320,120,0,0,ArenaWin.module(0),0)
+        if owner == 0 || g_rows() != 0 || g_view() != 0 || g_count() != 0 || g_cap() != 0 { return 165 }
+        let data = [0u16;296]
+        let scan = ProbeSizes.open(path,wlen(path),mut data,296)
+        if scan == 0 || scan == invalid_find { return 165 }
+        let pages = 0i32
+        let status = 1i32
+        while status > 0 {
+            status = ProbeSizes.page(owner,scan,mut data,296,1,hidden,1)
+            pages += 1
+            if pages >= 32 { return 166 }
+        }
+        let _ = PortList.kill(owner,6)
+        let _ = ProbeSizes.destroy(owner)
+        let _ = PortList.close(scan)
+        let count = g_count()
+        let rows = g_rows()
+        if status != 0 || pages < 13 || count != 12+hidden { return 166 }
+        let dirs = 0i32
+        let concealed = 0i32
+        for i in 0..count.to_u64() {
+            let item = rd64(rows+8*i)
+            for j in 0..i {
+                if SizeWatch.equalRaw(item+28,rd64(rows+8*j)+28) == 0 { return 167 }
+            }
+            if (rd32(item+16) & 16) != 0 { dirs += 1 }
+            if (rd32(item+16) & 2) != 0 { concealed += 1 }
+        }
+        if dirs != 1 || concealed != hidden { return 167 }
+        let pane = GrepPanel.create(1,65568)
+        if pane == 0 { return 168 }
+        if ProbeSizes.pane(probe_wide(b"relative"),9,pane+32,32768) != 411 { return 168 }
+        if ProbeSizes.pane(path,wlen(path)+1,pane+32,32768) != 0 { return 168 }
+        wr32(pane+20,g_dualSerial()+1)
+        port_pane_scan(pane)
+        if rd32(pane+16) == 0 || rd32(pane+8) != 0 || rd64(pane+24) != 0 { return 169 }
+        wr32(pane+20,g_dualSerial())
+        wr32(pane+12,hidden)
+        port_pane_scan(pane)
+        if rd32(pane+16) != 0 || rd32(pane+8) != count || (rd32(rd64(rd64(pane))+16) & 16) == 0 { return 169 }
+        let expected = GrepPanel.create(32,2)
+        if expected == 0 { return 170 }
+        for i in 1..count.to_u64() {
+            storage_leaf(expected,i.to_i32()-hidden)
+            if SizeWatch.equalRaw(rd64(rd64(pane)+8*i)+28,expected) != 0 { return 170 }
+        }
+        GrepPanel.release(expected)
+        pane_dispose(pane)
+        rows_free(rows,g_view(),count)
+        set_rows(0)
+        set_view(0)
+        set_count(0)
+        set_cap(0)
+        0
+    }
+}
+
+@export("lx_storage_directory")
+pub fn storage_directory() -> i32 {
+    provide { ProbeSizes, GrepPanel, SizeWatch } {
+        let root = probe_wide(b"peek")
+        let name = GrepPanel.create(64,2)
+        if name == 0 || !probe_dir(root) { return 171 }
+        wcopy(name,probe_wide(b"peek\\"),64)
+        wr16(name+10,0x65e5)
+        wr16(name+12,0x672c)
+        if !probe_dir(name) { return 171 }
+        for i in 0..12 {
+            storage_leaf(name+10,i.to_i32())
+            if !probe_create(name,root,0) { return 171 }
+        }
+        GrepPanel.release(name)
+        let path = probe_full(root)
+        if path == 0 || wlen(path) >= 260 || ProbeSizes.hidden(probe_wide(b"peek\\0.txt"),2) == 0 { return 172 }
+        for i in 0..2 {
+            let result = storage_page(path,i.to_i32())
+            if result != 0 { return result }
+        }
+
+        let serial = search_serial(12,false)
+        let full = [0u16;32768]
+        let _ = ProbeSizes.copy(mut full,path,32768)
+        let counts = [0i32;4]
+        let names = [0u16;5200]
+        quick_peek(serial+1,mut full,mut counts,mut names)
+        if counts[0] != 0 || counts[1] != 0 || counts[3] != 0 { return 173 }
+        quick_peek(serial,mut full,mut counts,mut names)
+        if counts[0] != 1 || counts[1] != 12 || counts[2] != 0 || counts[3] != 0 { return 173 }
+        if names[0] != 0x65e5 || names[1] != 0x672c || names[2] != 0 || names[4940] == 0 || ProbeSizes.equal(full,path) != 0 { return 173 }
+        let before = 0u32
+        let after = 0u32
+        if ProbeSizes.handles(0xffffffffffffffff,mut before) == 0 { return 174 }
+        for round in 0..50 {
+            counts = [0i32,511,0,0]
+            quick_peek(serial,mut full,mut counts,mut names)
+            if counts[2] == 0 || counts[0]+counts[1] != 512 || ProbeSizes.equal(full,path) != 0 { return 174 }
+        }
+        if ProbeSizes.handles(0xffffffffffffffff,mut after) == 0 || after > before { return 174 }
+
+        let task = GrepPanel.create(1,67104)
+        if task == 0 { return 175 }
+        wcopy(task+1048,path,32768)
+        wr32(task+4,2)
+        wr32(task,search_version())
+        let inbox = search_inbox()
+        ProbeSizes.tree(task,0,task+1048,wlen(path)+1,task+66584,1)
+        if rd32(inbox+28) != 1 || rd64(inbox+8) == 0 { return 175 }
+        let leaf = ProbeSizes.leaf(rd64(inbox+8)+20)
+        if rd16(leaf) != 0x65e5 || rd16(leaf+2) != 0x672c || rd16(leaf+4) != 0 { return 175 }
+        search_clear()
+        ProbeSizes.tree(task,0,task+1048,wlen(path)+1,task+66584,1)
+        if rd32(inbox+28) != 0 { return 176 }
+        GrepPanel.release(task)
+        GrepPanel.release(path)
+        0
+    }
+}
+
+@export("lx_storage_sizes")
+pub fn storage_sizes() -> i32 {
+    let code = storage_watch()
+    if code == 0 { code = storage_measure() }
+    if code == 0 { code = storage_workers() }
+    if code == 0 { code = storage_directory() }
+    code
+}

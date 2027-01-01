@@ -1,0 +1,277 @@
+namespace veyndir
+
+// A history slot owns one linked batch. The undo arena reserves bytes
+// 0..151 for the progress sink vtable, 152..167 for two SRW locks,
+// 168..215 for COM ids and 256..519 for the 32 slots and their count.
+// Only the UI thread manages history. COM may change references remotely.
+extern service PortUndo {
+    fn store(slots: u64, n: u64, count: u64, batch: u64, owner: u64) = "lx_undo_store"
+    fn apply(slots: u64, n: u64, count: u64, owner: u64) = "lx_undo_apply"
+    fn stamp(path: u64, n: u64, info: u64) -> i32 = "lx_stamp"
+    fn matches(path: u64, n: u64, kind: i32, info: u64) -> i32 = "lx_stamp_matches"
+    fn record(kind: i32, src: u64, dst: u64, bin: u64) -> u64 = "lx_undo_record"
+    fn transfer(@ptr mut plan: [u64], paths: u64, dest: u64, flags: u64, kind: i32,
+                count: u32, track: i32, mut missing: i32) -> i32 = "lx_undo_transfer"
+    fn clear(@ptr mut plan: [u64]) = "lx_cf_clear"
+    fn build(plan: u64, paths: u64, count: u32, moving: i32) -> i32 = "lx_cf_build"
+    fn ready(entry: u64) -> i32 = "lx_cf_ready"
+    fn paste(@ptr verb: [u8]) = "lx_shell_command"
+    fn select(batch: u64, code: i32, owner: u64, search: i32, main: i32) -> i32 = "lx_selection"
+    fn primary(@ptr mut batch: [u64], code: i32, owner: u64, search: i32, main: i32) -> i32 = "lx_selection"
+    fn put(block: u64, capacity: u64, pos: u64, text: u64, units: u64) -> i32 = "lx_undo_clip_put"
+    fn ask(owner: u64, @ptr message: [u16], title: u64, destructive: i32, warning: i32) -> i32 = "lx_undo_prompt"
+    fn discard(owner: u64, message: u64, title: u64, destructive: i32, warning: i32) -> i32 = "lx_undo_prompt"
+    fn info(owner: u64, @ptr message: [u16], title: u64, flags: u32) -> i32 = "MessageBoxW"
+}
+
+@export("lx_private_p_undoDestination")
+pub fn p_undoDestination() -> u64 {
+    let dst = g_undoTarget()
+    if dst == 0 { g_cwd() } else { dst }
+}
+
+@export("lx_private_p_canUndo")
+pub fn p_canUndo() -> i32 { if rd64(port_mem(1)+512) != 0 { 1 } else { 0 } }
+
+@export("lx_private_p_undoPush")
+pub fn p_undoPush(batch: u64) {
+    let base = port_mem(1)
+    provide { PortUndo } { PortUndo.store(base+256,32,base+512,batch,g_win()) }
+}
+
+@export("lx_private_p_undoLast")
+pub fn p_undoLast() {
+    let base = port_mem(1)
+    provide { PortUndo } { PortUndo.apply(base+256,32,base+512,g_win()) }
+}
+
+@export("lx_private_p_undoStamp")
+pub fn p_undoStamp(path: u64, info: u64) -> i32 {
+    if path == 0 { return 0 }
+    provide { PortUndo } { PortUndo.stamp(path,wlen(path)+1,info) }
+}
+
+@export("lx_private_p_undoUnchanged")
+pub fn p_undoUnchanged(step: u64) -> i32 {
+    let path = rd64(step+24)
+    if path == 0 { return 0 }
+    provide { PortUndo } { PortUndo.matches(path,wlen(path)+1,rd32(step+8),step+40) }
+}
+
+@export("lx_private_p_undoRecord")
+pub fn p_undoRecord(kind: i32, src: u64, dst: u64, bin: u64) -> u64 {
+    provide { PortUndo } { PortUndo.record(kind,src,dst,bin) }
+}
+
+@export("lx_private_p_rememberRename")
+pub fn p_rememberRename(src: u64, dst: u64) { p_undoPush(p_undoRecord(undo_rename,src,dst,0)) }
+@export("lx_private_p_rememberNew")
+pub fn p_rememberNew(path: u64) { p_undoPush(p_undoRecord(undo_mkdir,0,path,0)) }
+
+@export("lx_undo_commit")
+pub fn port_undo_commit(batch: u64) { p_undoPush(batch) }
+
+// IFileOperationProgressSink inherits the three IUnknown slots. Copy and
+// Move use identical argument layouts, as do the three timer callbacks.
+@export("lx_sink_table")
+pub fn port_undo_vtable() -> u64 {
+    let base = port_mem(1)
+    provide { JobSystem } {
+        JobSystem.lock(base+152)
+        if rd64(base) == 0 {
+            wr64(base,cb(b"lx_sink_query\0"))
+            wr64(base+8,cb(b"lx_sink_add\0"))
+            wr64(base+16,cb(b"lx_sink_release\0"))
+            wr64(base+24,cb(b"lx_sink_start\0"))
+            wr64(base+32,cb(b"lx_sink_finish\0"))
+            wr64(base+40,cb(b"lx_sink_rename\0"))
+            wr64(base+48,cb(b"lx_sink_renamed\0"))
+            wr64(base+56,cb(b"lx_sink_move\0"))
+            wr64(base+64,cb(b"lx_sink_moved\0"))
+            wr64(base+72,rd64(base+56))
+            wr64(base+80,rd64(base+64))
+            wr64(base+88,cb(b"lx_sink_delete\0"))
+            wr64(base+96,cb(b"lx_sink_deleted\0"))
+            wr64(base+104,rd64(base+40))
+            wr64(base+112,cb(b"lx_sink_created\0"))
+            wr64(base+120,cb(b"lx_sink_progress\0"))
+            wr64(base+128,rd64(base+24))
+            wr64(base+136,rd64(base+24))
+            wr64(base+144,rd64(base+24))
+        }
+        JobSystem.unlock(base+152)
+    }
+    base
+}
+
+@export("lx_private_port_undo_refs")
+pub fn port_undo_refs(sink: u64, add: bool) -> u32 {
+    let lock = port_mem(1)+160
+    provide { JobSystem } {
+        JobSystem.lock(lock)
+        let n = rdu32(sink+8)
+        let next = if add { n+1 } else { n-1 }
+        wru32(sink+8,next)
+        JobSystem.unlock(lock)
+        next
+    }
+}
+
+@export("lx_sink_add")
+pub fn port_undo_add(sink: u64) -> u32 { port_undo_refs(sink,true) }
+
+@export("lx_sink_drop")
+pub fn port_undo_drop(sink: u64) -> u32 { port_undo_refs(sink,false) }
+
+@export("lx_sink_supports")
+pub fn port_undo_supports(iid: u64) -> i32 {
+    if iid == 0 { return 0 }
+    let low = rd64(iid)
+    let high = rd64(iid+8)
+    if low == 0 && high == 0x46000000000000c0 { return 1 }
+    if low == 0x44bc949004b0f1a7 && high == 0xe25212a39642e196 { 1 } else { 0 }
+}
+
+// Store GUIDs in Windows little-endian memory order. Pointers stay valid
+// for the entire operation, including reentrant shell callbacks.
+@export("lx_private_port_undo_id")
+pub fn port_undo_id(offset: u64, low: u64, high: u64) -> u64 {
+    let ptr = port_mem(1)+offset
+    if rd64(ptr) == 0 {
+        wr64(ptr,low)
+        wr64(ptr+8,high)
+    }
+    ptr
+}
+
+@export("lx_undo_class")
+pub fn port_undo_class() -> u64 { port_undo_id(168,0x485088573ad05575,0x098edb5bb8117792) }
+
+@export("lx_undo_interface")
+pub fn port_undo_interface() -> u64 { port_undo_id(184,0x4c130a5c947aab5f,0xf8c96f83f74bd6b4) }
+
+@export("lx_undo_shell_id")
+pub fn port_undo_shell_id() -> u64 { port_undo_id(200,0x42eee71843826d1e,0xfe7bc361e2a155bc) }
+
+@export("lx_undo_owner")
+pub fn port_undo_owner() -> u64 { p_conflictOwner() }
+
+@export("lx_undo_build")
+pub fn port_undo_build(plan: u64, paths: u64, count: u32, moving: i32) -> i32 {
+    provide { PortUndo } { PortUndo.build(plan,paths,count,moving) }
+}
+
+@export("lx_undo_choose")
+pub fn port_undo_choose(plan: u64) -> i32 { p_conflictChoose(plan) }
+
+@export("lx_undo_ready")
+pub fn port_undo_ready(entry: u64) -> i32 {
+    provide { PortUndo } { PortUndo.ready(entry) }
+}
+
+@export("lx_private_p_undoBatchDetailed")
+pub fn p_undoBatchDetailed(kind: i32, source: u64, count: u32, track: i32, completed: u64) -> i32 {
+    // A 128-byte ConflictPlan belongs to this invocation, even if a modal
+    // window dispatches another command while it is open.
+    let plan = [0u64;16]
+    let missing = 0i32
+    provide { PortUndo } {
+        let status = PortUndo.transfer(mut plan,source,p_undoDestination(),completed,kind,count,track,mut missing)
+        PortUndo.clear(mut plan)
+        set_undoMissingCount(missing)
+        status
+    }
+}
+
+@export("lx_batch_target")
+pub fn port_batch_target(batch: u64, kind: i32, n: u32) -> i32 {
+    let saved = g_undoTarget()
+    set_undoTarget(rd64(batch+32))
+    let outcome = p_undoBatchDetailed(kind,rd64(batch+40),n,1,rd64(batch+48))
+    set_undoTarget(saved)
+    outcome
+}
+
+@export("lx_batch_busy")
+pub fn port_batch_busy() -> i32 { g_busy() }
+
+@export("lx_batch_lock")
+pub fn port_batch_lock(value: i32) { set_busy(value) }
+
+@export("lx_batch_shell_paste")
+pub fn port_batch_paste() {
+    let verb = [112u8,97,115,116,101,0]
+    provide { PortUndo } { PortUndo.paste(verb) }
+}
+
+@export("lx_clip_put")
+pub fn port_clip_put(block: u64, capacity: u64, pos: u64, text: u64, units: u64) -> i32 {
+    provide { PortUndo } { PortUndo.put(block,capacity,pos,text,units) }
+}
+
+@export("lx_private_p_selectionCommand")
+pub fn p_selectionCommand(batch: u64, code: i32) -> i32 {
+    provide { PortUndo } { PortUndo.select(batch,code,g_win(),g_searchMode(),0) }
+}
+
+@export("lx_private_p_mainSelection")
+pub fn p_mainSelection(code: i32) {
+    let batch = [g_list(),g_view(),g_visible().to_u64(),g_cwd(),0u64,0,0,0]
+    provide { PortUndo } { let _ = PortUndo.primary(mut batch,code,g_win(),g_searchMode(),1) }
+}
+
+@export("lx_private_port_undo_plural")
+pub fn port_undo_plural(n: u32) -> u64 {
+    if n == 1 { wide(2048,b"") } else { p_pluralSuffix() }
+}
+
+@export("lx_batch_confirm")
+pub fn port_batch_confirm(n: u32) -> i32 {
+    let question = [0u16;300]
+    let args = [n.to_u64(),port_undo_plural(n)]
+    provide { PortUndo, std.Unsafe } {
+        let _ = format_wide(mut question,ui(137),args)
+        PortUndo.ask(g_win(),question,wide(2432,b"Veyndir"),1,0)
+    }
+}
+
+@export("lx_batch_partial")
+pub fn port_batch_partial(batch: u64, n: u32, done: u32) {
+    let target = rd64(batch+32) != 0
+    let missing = g_undoMissingCount() != 0
+    let info = [0u16;320]
+    provide { PortUndo, std.Unsafe } {
+        if target {
+            let suffix = if missing { ui(422) } else { wide(2048,b"") }
+            let args = [done.to_u64(),n.to_u64(),suffix]
+            let _ = format_wide(mut info,ui(421),args)
+        } else {
+            let suffix = if missing { ui(143) } else { wide(2048,b"") }
+            let args = [done.to_u64(),n.to_u64(),(n-done).to_u64(),suffix]
+            let _ = format_wide(mut info,ui(142),args)
+        }
+        let title = if target { ui(423) } else { ui(144) }
+        let _ = PortUndo.info(g_win(),info,title,64)
+    }
+}
+
+@export("lx_undo_confirm")
+pub fn port_undo_confirm(step: u64, n: u32, folders: u32) -> i32 {
+    let kind = rd32(step+8)
+    if kind < undo_rename || kind > undo_bin { return 0 }
+    let current = rd64(step+24)
+    let path = if current != 0 { current } else { rd64(step+16) }
+    let destructive = if kind == undo_copy { 1i32 } else { 0i32 }
+    let detail = if kind != undo_copy { wide(2048,b"") } else if folders != 0 { ui(152) } else { ui(153) }
+    let args = [ui(146+kind),n.to_u64(),port_undo_plural(n),path,detail]
+    let msg = [0u16;1024]
+    provide { PortUndo, std.Unsafe } {
+        let _ = format_wide(mut msg,ui(151),args)
+        PortUndo.ask(g_win(),msg,ui(154),destructive,0)
+    }
+}
+
+@export("lx_undo_discard")
+pub fn port_undo_discard() -> i32 {
+    provide { PortUndo } { PortUndo.discard(g_win(),ui(155),wide(2432,b"Veyndir"),1,1) }
+}

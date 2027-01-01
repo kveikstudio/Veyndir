@@ -1,12 +1,16 @@
 Package {
  name: "veyndir"
- version: "0.20.0"
+ version: "0.21.0"
  src: "src"
  entry: "veyndir.main"
  windows: Windows { icon: "assets/Veyndir.ico", product: "Veyndir", description: "Veyndir - File Manager" }
  ffi: Ffi {
  symbols: [
   "lx_*",
+  "VirtualAlloc",
+  "GetClassInfoW",
+  "RtlZeroMemory",
+  "LoadIconW",
   "GetStringTypeW",
   "CharLowerBuffW",
   "wcsrchr",
@@ -28,7 +32,7 @@ Package {
   "ShellExecuteExW",
   "PathIsRootW",
   "GetLastActivePopup",
-  "qsort",
+  "qsort_s","qsort",
   "StrCmpLogicalW",
   "Shell_NotifyIconW",
   "MoveFileExW",
@@ -316,6 +320,6 @@ Package {
   "GetTickCount64",
   "MultiByteToWideChar"
  ]
- windows: Link { c_sources: ["native/native.c"], libs: ["user32","gdi32","comctl32","shell32","ole32","shlwapi","uxtheme","uuid","mfuuid","advapi32","dwmapi"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+ windows: Link { libs: ["user32","gdi32","comctl32","shell32","ole32","shlwapi","uxtheme","uuid","mfuuid","advapi32","dwmapi"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
  }
 }

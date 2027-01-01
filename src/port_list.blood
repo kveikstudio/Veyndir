@@ -1,0 +1,336 @@
+namespace veyndir
+
+// The window thread owns the cursor and the two arrays of row pointers.
+// Each page borrows them synchronously. A worker never retains an array.
+extern service PortList {
+    fn kind(row: u64) -> u64 = "lx_kind"
+    fn compare(a: u64, b: u64, column: i32, desc: i32) -> i32 = "lx_compare_rows"
+    fn summary(status: u64, list: u64, rows: u64, visible: i32, search: i32, invalid: i32,
+               loading: i32, error: i32, pending: i32, flags: i32, partial: i32, @ptr mut scratch: [u16]) = "lx_summary"
+    fn build(rows: u64, n: u64, dst: u64, capacity: u64, start: u64, used: u64, kind: i32,
+             search: i32, regex: i32, bound: u64, greater: i32, final_page: i32, column: i32,
+             desc: i32, query: u64, program: u64, mut largest: u64) -> i32 = "lx_view_build"
+    fn sort(rows: u64, n: u64, size: u64, compare: u64, @ptr context: [i32]) = "qsort_s"
+    fn equal(a: u64, b: u64) -> i32 = "lstrcmpiW"
+    fn contains(name: u64, query: u64) -> u64 = "StrStrIW"
+    fn rebuild(list: u64, filter: u64) = "lx_rebuild"
+    fn kill(win: u64, id: u64) -> i32 = "KillTimer"
+    fn close(handle: u64) -> i32 = "FindClose"
+    fn page(hwnd: u64, handle: u64, data: u64, units: u64, limit: i32, flags: i32, local: i32) -> i32 = "lx_read_page"
+    fn enabled(hwnd: u64) -> i32 = "IsWindowEnabled"
+    fn send(hwnd: u64, message: u32, wp: u64, lp: u64) -> i64 = "SendMessageW"
+    fn selectItem(name: u64, edit: i32) = "lx_select_name"
+    fn text(hwnd: u64, value: u64) -> i32 = "SetWindowTextW"
+    fn release(rows: u64, view: u64, n: i32) = "lx_rows_free"
+    fn shell(verb: u64) = "lx_shell_command"
+    fn tree() = "lx_tree_command"
+}
+
+@export("lx_row_kind")
+pub fn port_row_kind(row: u64) -> u64 {
+    provide { PortList } { PortList.kind(row) }
+}
+
+@export("lx_port_compare")
+pub fn port_compare_rows(ctx: u64,a: u64, b: u64) -> i32 {
+    provide { PortList } {
+        PortList.compare(rd64(a),rd64(b),rd32(ctx),rd32(ctx+4))
+    }
+}
+
+@export("lx_private_p_summary")
+pub fn p_summary() {
+    provide { PortList } {
+        let scratch = [0u16;160]
+        PortList.summary(g_status(),g_list(),g_view(),g_visible(),g_searchMode(),g_rxInvalid(),
+                         g_loading(),g_listingError(),g_pending(),g_flags(),g_partialSearch(),mut scratch)
+    }
+}
+
+@export("lx_view_text")
+pub fn port_view_text(row: u64, mode: i32, query: u64, program: u64) -> i32 {
+    if mode == 4 { return p_tagsMatches(row) }
+    if mode == 6 { return p_rxMatch(program,row+28) }
+    provide { PortList } {
+        if mode == 1 { return if PortList.equal(PortList.kind(row),query+8) == 0 { 1 } else { 0 } }
+        if PortList.contains(row+28,query) != 0 { 1 } else { 0 }
+    }
+}
+
+@export("lx_private_p_buildView")
+pub fn p_buildView(first: i32, final_page: i32) {
+    let count = g_count().to_u64()
+    if count == 0 {
+        set_visible(0)
+        set_largest(0)
+        return
+    }
+    let regex = if g_rxInvalid() != 0 { -1i32 } else if g_rxLocal() != 0 { 1i32 } else { 0i32 }
+    let greater = if rd16(g_query()) == 62 { 1i32 } else { 0i32 }
+    let maximum = g_largest()
+    let view = g_view()
+    provide { PortList } {
+        let n = PortList.build(g_rows(),count,view,count,first.to_u64(),g_visible().to_u64(),
+                               g_filterKind(),g_searchMode(),regex,g_threshold(),greater,
+                               final_page,g_column(),g_descending(),g_query(),g_rxLocal(),mut maximum)
+        set_largest(maximum)
+        set_visible(if n < 0 { -n } else { n })
+        if n < 0 { PortList.sort(view,(-n).to_u64(),8,cb(b"lx_port_compare\0"),[g_column(),g_descending()]) }
+    }
+}
+
+@export("lx_rebuild_begin")
+pub fn port_begin_view() {
+    p_galleryReset()
+    set_quiet(1)
+}
+
+@export("lx_rebuild_refresh")
+pub fn port_refresh_view(text: u64, units: u64, bound: u64, mode: i32) -> i32 {
+    set_visible(0)
+    if units >= 512 { return 0 }
+    memcopy(g_query(),text,(units+1)*2)
+    set_threshold(bound)
+    set_filterKind(mode)
+    p_rxFilter(if g_searchMode() != 0 { wide(2048,b"") } else { g_query() })
+    p_buildView(0,1)
+    g_visible()
+}
+
+@export("lx_private_p_rebuild")
+pub fn p_rebuild() {
+    provide { PortList } { PortList.rebuild(g_list(),g_filter()) }
+}
+
+@export("lx_list_column")
+pub fn port_list_column(col: i32, desc: i32) -> u64 {
+    set_column(col)
+    set_descending(desc)
+    g_list()
+}
+
+@export("lx_list_quiet")
+pub fn port_list_quiet(value: i32) { set_quiet(value) }
+
+@export("lx_private_p_stopListing")
+pub fn p_stopListing() {
+    let handle = g_listing()
+    provide { PortList } {
+        let _ = PortList.kill(g_win(),6)
+        if handle != 0 && handle != invalid_find { let _ = PortList.close(handle) }
+    }
+    set_listing(invalid_find)
+    set_loading(0)
+}
+
+@export("lx_listing_cloud")
+pub fn port_listing_cloud(data: u64) -> i32 { p_cloudState(data) }
+
+@export("lx_rows_borrow")
+pub fn port_rows_borrow(mut state: ListingRows) {
+    state = ListingRows {
+        rows: g_rows(), view: g_view(), count: g_count(), capacity: g_cap(), pending: g_pending()
+    }
+}
+
+@export("lx_rows_commit")
+pub fn port_rows_commit(state: ListingRows) {
+    set_rows(state.rows)
+    set_view(state.view)
+    set_count(state.count)
+    set_cap(state.capacity)
+    set_pending(state.pending)
+}
+
+@export("lx_private_p_readPage")
+pub fn p_readPage(limit: i32) {
+    let handle = g_listing()
+    if handle == invalid_find || handle == 0 { return }
+    provide { PortList } {
+        let status = PortList.page(g_win(),handle,g_entry(),296,limit,g_flags(),g_listingLocal())
+        if status > 0 { set_loading(1); return }
+        if status < 0 { set_listingError(1) }
+    }
+    p_stopListing()
+}
+
+@export("lx_list_page")
+pub fn port_list_page(mut first: i32) -> i32 {
+    if g_loading() == 0 || g_previewWindow() != 0 { return -1 }
+    provide { PortList } {
+        if g_usageWindow() == 0 && (g_busy() != 0 || PortList.enabled(g_win()) == 0) { return -1 }
+        // LVM_GETEDITCONTROL: never move rows while renaming.
+        if PortList.send(g_list(),0x1018,0,0) != 0 { return -1 }
+    }
+    first = g_count()
+    p_readPage(4096)
+    g_loading()
+}
+
+@export("lx_list_extend")
+pub fn port_list_extend(first: i32) -> i32 {
+    p_buildView(first,0)
+    g_visible()
+}
+
+@export("lx_list_sizes")
+pub fn port_list_sizes() { p_reuseSizes(g_listingForce()) }
+
+@export("lx_list_finish")
+pub fn port_list_finish(keep: i32) {
+    if keep == 0 && rd16(g_deferredName()) != 0 {
+        provide { PortList } { PortList.selectItem(g_deferredName(),g_deferredEdit()) }
+    }
+    p_schedule()
+}
+
+@export("lx_nav_failed")
+pub fn port_nav_failed() {
+    p_issue(ui(239))
+    provide { PortList } { let _ = PortList.text(g_addr(),g_cwd()) }
+}
+
+@export("lx_nav_reset")
+pub fn port_nav_reset() -> u64 {
+    p_previewClose()
+    p_galleryReset()
+    p_stopListing()
+    let _ = p_resetJobs()
+    set_nextRow(0)
+    set_pending(0)
+    set_quiet(1)
+    g_win()
+}
+
+@export("lx_nav_install")
+pub fn port_nav_install(path: u64, options: i32) {
+    set_change(0)
+    set_visible(0)
+    provide { PortList } { PortList.release(g_rows(),g_view(),g_count()) }
+    set_rows(0)
+    set_view(0)
+    set_count(0)
+    set_cap(0)
+    p_tagsReset()
+    wcopy(g_cwd(),path,32768)
+    p_qRemember(path)
+    set_flags(options & 3)
+    set_searchMode(0)
+}
+
+@export("lx_nav_page")
+pub fn port_nav_page(handle: u64, data: u64, local: i32, force: i32) {
+    set_listing(handle)
+    if handle != invalid_find { memcopy(g_entry(),data,592) }
+    set_listingLocal(local)
+    set_listingForce(force)
+    set_listingError(0)
+    p_readPage(4096)
+}
+
+@export("lx_nav_reuse")
+pub fn port_nav_reuse(force: i32) { p_reuseSizes(force) }
+
+@export("lx_nav_schedule")
+pub fn port_nav_schedule() { p_schedule() }
+
+@export("lx_nav_sidebar")
+pub fn port_nav_sidebar(watch: u64) { set_change(watch) }
+
+@export("lx_nav_edit_name")
+pub fn port_nav_edit_name() -> u64 { g_editName() }
+
+@export("lx_nav_defer")
+pub fn port_nav_defer(highlight: u64, editing: i32) {
+    set_deferredEdit(editing)
+    wcopy(g_deferredName(),if editing != 0 { g_editName() } else { highlight },260)
+}
+
+@export("lx_nav_registered")
+pub fn port_nav_registered() -> i32 { g_dropReady() }
+
+@export("lx_nav_unregistered")
+pub fn port_nav_unregistered() { set_dropReady(0) }
+
+@export("lx_private_p_shell")
+pub fn p_shell(verb: u64) { provide { PortList } { PortList.shell(verb) } }
+@export("lx_private_p_searchTree")
+pub fn p_searchTree() { provide { PortList } { PortList.tree() } }
+
+@export("lx_shell_state")
+pub fn port_shell_state(mut s: ShellState) {
+    s = ShellState {
+        owner: g_win(), list: g_list(), filter: g_filter(), button: rd64(g_buttons()+96),
+        cwd: g_cwd(), query: g_query(), rx: g_rxLocal(), limit: g_threshold(),
+        flags: g_flags(), extension: if g_filterKind() == 1 { 1 } else { 0 },
+        invalid: g_rxInvalid(), registered: g_dropReady()
+    }
+}
+
+@export("lx_shell_registered")
+pub fn port_shell_registered(ready: i32) { set_dropReady(ready) }
+
+// IShellFolder, IDropTarget, IShellView, IDataObject, IContextMenu.
+// These five COM IIDs share the suffix -0000-0000-C000-000000000046.
+@export("lx_private_shell_iid_prefix")
+pub fn shell_iid_prefix(id: i32) -> u64 {
+    if id == 0 { return 0x214e6 }
+    if id == 1 { return 0x122 }
+    if id == 2 { return 0x214e3 }
+    if id == 3 { return 0x10e }
+    if id == 4 { return 0x214e4 }
+    0
+}
+
+@export("lx_shell_guid")
+pub fn port_shell_guid(id: i32) -> u64 {
+    let prefix = shell_iid_prefix(id)
+    if prefix == 0 { return 0 }
+    let iid = port_mem(13)+id.to_u64()*16
+    wr64(iid,prefix)
+    wr64(iid+8,0x46000000000000c0)
+    iid
+}
+
+@export("lx_shell_row")
+pub fn port_shell_row(index: i32) -> u64 {
+    if index < 0 || index >= g_visible() { return 0 }
+    rd64(g_view()+index.to_u64()*8)+28
+}
+
+@export("lx_shell_archive")
+pub fn port_shell_archive(name: u64) -> i32 { p_archiveType(name) }
+
+@export("lx_shell_tags")
+pub fn port_shell_tags(menu: u64) { p_tagsShellMenu(menu) }
+
+@export("lx_shell_tag_query")
+pub fn port_shell_tag_query() -> i32 { p_tagsQuery(g_query()) }
+
+@export("lx_tree_begin")
+pub fn port_tree_begin(job: u64) {
+    p_stopListing()
+    wr32(job,p_resetJobs())
+}
+
+@export("lx_tree_reset")
+pub fn port_tree_reset() {
+    set_searchMode(1)
+    set_partialSearch(0)
+    set_pending(0)
+    set_visible(0)
+    set_dirty(0)
+}
+
+@export("lx_tree_queue")
+pub fn port_tree_queue(job: u64) -> i32 { p_submitJob(job) }
+
+test "shell command interface IDs and invalid indices" {
+    assert shell_iid_prefix(-1) == 0
+    assert shell_iid_prefix(0) == 0x214e6
+    assert shell_iid_prefix(1) == 0x122
+    assert shell_iid_prefix(2) == 0x214e3
+    assert shell_iid_prefix(3) == 0x10e
+    assert shell_iid_prefix(4) == 0x214e4
+    assert shell_iid_prefix(5) == 0
+}

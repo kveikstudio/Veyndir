@@ -1,9 +1,152 @@
 namespace veyndir
 
+// Compile and run the same UTF-16 entry points used by the file manager.
 extern service RegexChecks {
-    fn run() -> i32 = "lx_regex_checks"
+    fn matchText(program: u64, text: [u16]) -> i32 = "lx_rx_match"
+    fn clock(mut tick: u64) -> i32 = "QueryPerformanceCounter"
+    fn frequency(mut hz: u64) -> i32 = "QueryPerformanceFrequency"
+}
+
+struct RegexStats {
+    cases: i32 = 0
+    failed: i32 = 0
+}
+
+fn check_units(mut stats: RegexStats, pattern: str, text: [u16], expected: i32)
+    needs { RegexChecks, RxHeap, RxUnicode, std.sys.Stdio } {
+    let source = std.utf16.utf8_to_utf16(pattern)
+    let program = rx_new(source)
+    let actual = if program == 0 { -1 } else { RegexChecks.matchText(program,text) }
+    RxHeap.release(program)
+    stats.cases += 1
+    if actual != expected {
+        stats.failed += 1
+        std.sys.Stdio.eprintln("Regex case ${stats.cases} ($pattern) expected $expected, got $actual")
+    }
+}
+
+fn check_case(mut stats: RegexStats, pattern: str, text: str, expected: i32)
+    needs { RegexChecks, RxHeap, RxUnicode, std.sys.Stdio } {
+    let units = std.utf16.utf8_to_utf16(text)
+    check_units(mut stats,pattern,units,expected)
+}
+
+fn check_filters(mut stats: RegexStats) needs { RegexChecks, RxHeap, RxUnicode, std.sys.Stdio } {
+    let invalid = 0i32
+    let program = rx_filter(0,std.utf16.utf8_to_utf16("re:^abc$$"),mut invalid)
+    if invalid != 0 || program == 0 || RegexChecks.matchText(program,[97,98,99]) != 1 {
+        stats.failed += 1
+        std.sys.Stdio.eprintln("Valid regex filter failed")
+    }
+    program = rx_filter(program,std.utf16.utf8_to_utf16("re:("),mut invalid)
+    if invalid == 0 || program != 0 {
+        stats.failed += 1
+        std.sys.Stdio.eprintln("Invalid regex filter accepted")
+    }
+    program = rx_filter(program,std.utf16.utf8_to_utf16("ext:pdf"),mut invalid)
+    if invalid != 0 || program != 0 {
+        stats.failed += 1
+        std.sys.Stdio.eprintln("Plain filter retained regex state")
+    }
+    RxHeap.release(program)
+}
+
+fn stress_regex(mut stats: RegexStats) needs { RegexChecks, RxHeap, RxUnicode, std.sys.Stdio } {
+    let invalid = 0i32
+    let program = rx_filter(0,std.utf16.utf8_to_utf16("re:^(a+)+$$"),mut invalid)
+    if invalid != 0 || program == 0 {
+        stats.failed += 1
+        std.sys.Stdio.eprintln("Could not compile adversarial regex")
+        return
+    }
+    let bad = [97u16;254]
+    bad[253] = 33
+    let hz = 0u64
+    let start = 0u64
+    let stop = 0u64
+    let _ = RegexChecks.frequency(mut hz)
+    let _ = RegexChecks.clock(mut start)
+    for i in 0..10000 {
+        if RegexChecks.matchText(program,bad) != 0 { stats.failed += 1 }
+    }
+    let _ = RegexChecks.clock(mut stop)
+    let _ = rx_filter(program,[],mut invalid)
+    if hz != 0 && stop >= start {
+        let micros = (stop-start)*1000000/hz
+        std.sys.Stdio.eprintln("Adversarial 10k x 254 chars in $micros us")
+    }
+}
+
+fn run_checks() -> u8 needs { RegexChecks, RxHeap, RxUnicode, std.sys.Stdio } {
+    let stats = RegexStats {}
+    check_case(mut stats,"^IMG_\\d{4}\\.(jpg|png)$$","img_2026.JPG",1)
+    check_case(mut stats,"^IMG_\\d{4}\\.(jpg|png)$$","IMG_202612.PNG",0)
+    check_case(mut stats,"^IMG_\\d{4}\\.(jpg|png)$$","IMG_2026.png",1)
+    check_case(mut stats,"(cat|dog|cow)s?$$","homeCOWS",1)
+    check_case(mut stats,"(cat|dog|cow)s?$$","dogs2",0)
+    check_case(mut stats,"(ab(c|d)){1,3}x","abcabdx",1)
+    check_case(mut stats,"^(ab(c|d)){1,3}x","abcabdabdabcx",0)
+    check_case(mut stats,"^a{2,}z","az",0)
+    check_case(mut stats,"^a{2,}z","aaaz",1)
+    check_case(mut stats,"^a{0,}z","z",1)
+    check_case(mut stats,"^a{0}z","z",1)
+    check_case(mut stats,"^a{0}z","az",0)
+    check_case(mut stats,"^a{0,1}z","az",1)
+    check_case(mut stats,"^a{0,1}z","aaz",0)
+    check_case(mut stats,"^a{0,1}z","z",1)
+    check_case(mut stats,"^a+?b","aaaab",1)
+    check_case(mut stats,"^a(?:foo|x|z)?b$$","afoob",1)
+    check_case(mut stats,"^a(?:foo|x|z)?b$$","ab",1)
+    check_case(mut stats,"^[ÄÜÖß]+$$","öÄß",1)
+    check_case(mut stats,"^\\w+\\s+你好\\.txt$$","Öl 你好.TXT",1)
+    check_case(mut stats,"^\\w+\\s+你好\\.txt$$","Öl 你好.TX",0)
+    check_case(mut stats,"^\\d+$$","١٢٣",1)
+    check_case(mut stats,"^a\\b","a.txt",1)
+    check_case(mut stats,"^a\\B","a.txt",0)
+    check_case(mut stats,"^a\\B","ax",1)
+    check_case(mut stats,"^.$$","😍",1)
+    check_case(mut stats,"^[😍🎵]$$","🎵",1)
+    check_case(mut stats,"^[^0-9_]+$$","abC",1)
+    check_case(mut stats,"^[^0-9_]+$$","ab0c",0)
+    check_case(mut stats,"^[\\D_]+$$","abc_",1)
+    check_case(mut stats,"^[\\D_]+$$","abc_2",0)
+    check_case(mut stats,"^(a?)*$$","aaaaaaaaa",1)
+    check_case(mut stats,"^(a?)*$$","aaaaaaaab",0)
+    check_case(mut stats,"(a|b)*(abc|xyz)$$","aabc",1)
+    check_case(mut stats,"(^foo|bar$$)","zbar",1)
+    check_case(mut stats,"(^foo|bar$$)","zzzfoox",0)
+
+    check_case(mut stats,"(","anything",-1)
+    check_case(mut stats,")","anything",-1)
+    check_case(mut stats,"[","anything",-1)
+    check_case(mut stats,"[x-","anything",-1)
+    check_case(mut stats,"[z-a]","anything",-1)
+    check_case(mut stats,"[]","anything",-1)
+    check_case(mut stats,"a|","anything",-1)
+    check_case(mut stats,"(|b)","anything",-1)
+    check_case(mut stats,"a**","anything",-1)
+    check_case(mut stats,"^?","anything",-1)
+    check_case(mut stats,"(?=x)","anything",-1)
+    check_case(mut stats,"(aa)\\1","anything",-1)
+    check_case(mut stats,"\\","anything",-1)
+    check_case(mut stats,"\\k","anything",-1)
+    check_case(mut stats,"a{4,2}","anything",-1)
+    check_case(mut stats,"x{65536}","anything",-1)
+    check_case(mut stats,"(a{300}){6}","anything",-1)
+    check_case(mut stats,"*","anything",-1)
+    check_case(mut stats,"","anything",-1)
+
+    // Span many queue stamp rollovers before introducing a failing suffix.
+    let longname = [97u16;8192]
+    check_units(mut stats,"^(a?)*$$",longname,1)
+    longname[8191] = 33
+    check_units(mut stats,"^(a?)*$$",longname,0)
+    check_filters(mut stats)
+    stress_regex(mut stats)
+    std.sys.Stdio.eprintln("${stats.cases} regex tests, ${stats.failed} failures")
+    if stats.failed == 0 && stats.cases == 57 { 0 } else { 1 }
 }
 
 pub fn main() -> u8 {
-    provide { RegexChecks } { RegexChecks.run().to_u8() }
+    provide { RegexChecks, RxHeap, RxUnicode, std.sys.Host } { run_checks() }
 }

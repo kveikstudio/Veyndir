@@ -1,0 +1,49 @@
+namespace veyndir
+
+extern service LanguageBridge {
+    fn decode(page: u32, flags: u32, @ptr data: [u8], n: i32, dest: u64, max: i32) -> i32 = "MultiByteToWideChar"
+    fn install(dest: u64, @ptr data: [u8], bytes: u64) -> u64 = "memcpy"
+}
+
+fn locale_copy(dest: u64, data: [u8], messages: [u8]) needs { LanguageBridge } {
+    let _ = LanguageBridge.install(dest,data,data.len())
+    let _ = LanguageBridge.decode(65001,8,messages,messages.len().to_i32(),dest+data.len(),(locale_bytes/2).to_i32()-locale_count)
+}
+
+// Catalog memory lives for the whole process. Workers may borrow strings
+// while the UI updates the preference for the next launch.
+@export("lx_ui_string") pub fn ui(index: i32) -> u64 {
+    let catalog = port_mem(16)
+    if index < 0 || index >= locale_count { return catalog+locale_count.to_u64()*2 }
+    catalog+rd16(catalog+index.to_u64()*2).to_u64()
+}
+
+@export("lx_p_languageInit") pub fn p_languageInit() {
+    let codes = [wide(4480,b"de"),wide(4608,b"en"),wide(4736,b"es"),wide(4864,b"fr"),wide(4992,b"it"),wide(5120,b"pt"),wide(5248,b"zh"),wide(5376,b"ja")]
+    let choice = 0i32
+    let lang = language_init(wide(5504,b"Software\\Veyndir"),wide(5632,b"Language"),codes,mut choice)
+    set_uiChoice(choice)
+    set_uiLang(lang)
+    provide { LanguageBridge } { locale_catalog(lang,port_mem(16)) }
+}
+
+@export("lx_p_languageMenu") pub fn p_languageMenu(settings: u64) {
+    let names = [ui(601),wide(5760,b"Deutsch"),wide(5888,b"English"),wide(6016,b"Espa\xc3\xb1ol"),wide(6144,b"Fran\xc3\xa7ais"),wide(6272,b"Italiano"),
+                 wide(6400,b"Portugu\xc3\xaas"),wide(6528,b"\xe7\xae\x80\xe4\xbd\x93\xe4\xb8\xad\xe6\x96\x87"),wide(6656,b"\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e")]
+    language_menu(settings,ui(600),names,g_uiChoice())
+}
+
+@export("lx_p_languageSave") pub fn p_languageSave(owner: u64, choice: i32) {
+    let codes = [wide(4480,b"de"),wide(4608,b"en"),wide(4736,b"es"),wide(4864,b"fr"),wide(4992,b"it"),wide(5120,b"pt"),wide(5248,b"zh"),wide(5376,b"ja")]
+    let current = g_uiChoice()
+    language_save(owner,choice,mut current,codes,wide(5504,b"Software\\Veyndir"),wide(5632,b"Language"),
+                            wide(6784,b"auto"),wide(2432,b"Veyndir"),ui(602),ui(603))
+    set_uiChoice(current)
+}
+
+@export("lx_p_pluralSuffix") pub fn p_pluralSuffix() -> u64 {
+    let suffix = language_suffix(g_uiLang())
+    if suffix == 0 { return wide(6912,b"e") }
+    if suffix == 1 { return wide(2048,b"") }
+    wide(7040,b"s")
+}

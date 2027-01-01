@@ -1,0 +1,754 @@
+namespace veyndir
+
+// Process-local class registration publishes the arena before any workers start.
+// No HWND, user data or environment variable is needed to look it up. The
+// private class is never instantiated. Its menu name holds four nonzero
+// 15-bit digits, so it remains valid even when USER32 copies the string.
+extern service ArenaWin {
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn symbol(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    fn register(@ptr fields: [u64]) -> u16 = "RegisterClassW"
+    fn lookup(module: u64, @ptr key: [u16], @ptr mut fields: [u64]) -> i32 = "GetClassInfoW"
+    fn reserve(address: u64, size: u64, flags: u32, protect: u32) -> u64 = "VirtualAlloc"
+    fn mul(a: i32,b: i32,c: i32) -> i32 = "MulDiv"
+    fn len(a: u64) -> u64 = "wcslen"
+    fn copy(dest: u64,src: u64,n: i32) -> u64 = "lstrcpynW"
+    fn bytes(dest: u64,src: u64,n: u64) -> u64 = "memcpy"
+    fn convert(cp: u32,flags: u32,@ptr input: [u8],n: i32,out: u64,size: i32) -> i32 = "MultiByteToWideChar"
+    fn lock(a: u64) = "AcquireSRWLockExclusive"
+    fn unlock(a: u64) = "ReleaseSRWLockExclusive"
+}
+
+const arena_class: [u16;13] = [86,101,121,110,100,105,114,83,116,97,116,101,0]
+
+@export("lx_shared_cb")
+pub fn cb(name: [u8]) -> u64 {
+    provide { ArenaWin } { ArenaWin.symbol(ArenaWin.module(0),name) }
+}
+
+@export("lx_arena_def")
+pub fn arena_proc(h: u64,msg: u32,w: u64,l: u64) -> i64 {
+    provide { Windows } { Windows.defaultProc(h,msg,w,l) }
+}
+
+@export("lx_shared_init")
+pub fn init_state() -> bool {
+    provide { ArenaWin } {
+        let a = ArenaWin.reserve(0,22*65536,0x2000,4)
+        if a == 0 { return false }
+        if ArenaWin.reserve(a,61440+locale_bytes,4096,4) == 0 { return false }
+        if ArenaWin.reserve(a+17*65536,2*65536,4096,4) == 0 { return false }
+        if ArenaWin.reserve(a+21*65536,28672,4096,4) == 0 { return false }
+        for i in 0u64..4 { wr16(a+i*2,((a >> (i*15)) & 32767).to_u16()+1) }
+        for i in 0u64..13 { wr16(a+16+i*2,arena_class[i]) }
+        let proc = cb(b"lx_arena_def\0")
+        if proc == 0 { return false }
+        let desc = [0u64,proc,0,ArenaWin.module(0),0,0,0,a,a+16]
+        if ArenaWin.register(desc) == 0 { return false }
+        state_base() == a
+    }
+}
+
+@export("lx_shared_state")
+pub fn state_base() -> u64 {
+    provide { ArenaWin } {
+        let fields = [0u64;9]
+        if ArenaWin.lookup(ArenaWin.module(0),arena_class,mut fields) == 0 { return 0 }
+        let a = 0u64
+        for i in 0u64..4 { a |= (rd16(fields[7]+i*2).to_u64()-1) << (i*15) }
+        a
+    }
+}
+
+const module_offsets: [u64;17] = [
+    0,12288,12928,13312,16384,13376,24576,13504,14016,
+    14272,14528,14592,40960,15808,15936,16064,61440
+]
+
+test "module storage fits its reserved region" {
+    let sizes = [12288u64,552,332,8,5808,112,13568,436,104,176,8,1176,18736,80,40,96,locale_bytes]
+    for i in 0u64..17 {
+        assert module_offsets[i] % 64 == 0
+        for j in 0u64..17 {
+            if i != j && module_offsets[i] <= module_offsets[j] {
+                assert module_offsets[i]+sizes[i] <= module_offsets[j]
+            }
+        }
+    }
+}
+
+@export("lx_shared_region")
+pub fn port_mem(id: i32) -> u64 {
+    // All starts are cache-line aligned. Small records share a 4 KiB page.
+    // 1 undo, 2 archive, 3 dialog lock, 4 thumbnails, 5 preview,
+    // 6 quick search, 7 paint, 8 panes/shelf, 9 hooks, 10 tools lock,
+    // 11 tags/session, 12 sizes, 13 shell IDs, 14 probes, 15 places, 16 language.
+    state_base()+module_offsets[id.to_u64()]
+}
+
+@export("lx_shared_wide")
+pub fn wide(offset: u64, data: [u8]) -> u64 {
+    let a = state_base()
+    let slot = a+offset
+    if data.is_empty() { return slot }
+    provide { ArenaWin } {
+        ArenaWin.lock(a+48)
+        if rd16(slot) == 0 { let _ = ArenaWin.convert(65001,8,data,data.len().to_i32(),slot,63) }
+        ArenaWin.unlock(a+48)
+    }
+    slot
+}
+
+@export("lx_shared_px")
+pub fn px(n: i32) -> i32 { provide { ArenaWin } { ArenaWin.mul(n,g_dpi(),96) } }
+@export("lx_shared_len")
+pub fn wlen(a: u64) -> u64 { provide { ArenaWin } { ArenaWin.len(a) } }
+@export("lx_shared_copy")
+pub fn wcopy(dest: u64,src: u64,capacity: i32) { provide { ArenaWin } { let _ = ArenaWin.copy(dest,src,capacity) } }
+@export("lx_shared_bytes")
+pub fn memcopy(dest: u64,src: u64,n: u64) { provide { ArenaWin } { let _ = ArenaWin.bytes(dest,src,n) } }
+
+@export("lx_shared_rd16")
+pub fn rd16(a: u64) -> u16 { provide { std.Unsafe } { std.ffi.Ptr.from_raw<u16>(a).read() } }
+@export("lx_shared_wr16")
+pub fn wr16(a: u64,v: u16) { provide { std.Unsafe } { std.ffi.MutPtr.from_raw<u16>(a).write(v) } }
+
+@export("lx_shared_rd32")
+pub fn rd32(a: u64) -> i32 { provide { std.Unsafe } { std.ffi.Ptr.from_raw<i32>(a).read() } }
+@export("lx_shared_wr32")
+pub fn wr32(a: u64,v: i32) { provide { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(a).write(v) } }
+
+@export("lx_shared_rd64")
+pub fn rd64(a: u64) -> u64 { provide { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(a).read() } }
+@export("lx_shared_wr64")
+pub fn wr64(a: u64,v: u64) { provide { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(a).write(v) } }
+
+@export("lx_shared_rdu32")
+pub fn rdu32(a: u64) -> u32 { provide { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(a).read() } }
+@export("lx_shared_wru32")
+pub fn wru32(a: u64,v: u32) { provide { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(a).write(v) } }
+
+@export("lx_shared_addr_win")
+pub fn addr_win() -> u64 { state_base()+64 }
+@export("lx_shared_g_win")
+pub fn g_win() -> u64 { rd64(addr_win()) }
+@export("lx_shared_set_win")
+pub fn set_win(v: u64) { wr64(addr_win(),v) }
+
+@export("lx_shared_addr_list")
+pub fn addr_list() -> u64 { state_base()+72 }
+@export("lx_shared_g_list")
+pub fn g_list() -> u64 { rd64(addr_list()) }
+@export("lx_shared_set_list")
+pub fn set_list(v: u64) { wr64(addr_list(),v) }
+
+@export("lx_shared_addr_tabs")
+pub fn addr_tabs() -> u64 { state_base()+80 }
+@export("lx_shared_g_tabs")
+pub fn g_tabs() -> u64 { rd64(addr_tabs()) }
+@export("lx_shared_set_tabs")
+pub fn set_tabs(v: u64) { wr64(addr_tabs(),v) }
+
+@export("lx_shared_addr_addr")
+pub fn addr_addr() -> u64 { state_base()+88 }
+@export("lx_shared_g_addr")
+pub fn g_addr() -> u64 { rd64(addr_addr()) }
+@export("lx_shared_set_addr")
+pub fn set_addr(v: u64) { wr64(addr_addr(),v) }
+
+@export("lx_shared_addr_filter")
+pub fn addr_filter() -> u64 { state_base()+96 }
+@export("lx_shared_g_filter")
+pub fn g_filter() -> u64 { rd64(addr_filter()) }
+@export("lx_shared_set_filter")
+pub fn set_filter(v: u64) { wr64(addr_filter(),v) }
+
+@export("lx_shared_addr_side")
+pub fn addr_side() -> u64 { state_base()+104 }
+@export("lx_shared_g_side")
+pub fn g_side() -> u64 { rd64(addr_side()) }
+@export("lx_shared_set_side")
+pub fn set_side(v: u64) { wr64(addr_side(),v) }
+
+@export("lx_shared_addr_status")
+pub fn addr_status() -> u64 { state_base()+112 }
+@export("lx_shared_g_status")
+pub fn g_status() -> u64 { rd64(addr_status()) }
+@export("lx_shared_set_status")
+pub fn set_status(v: u64) { wr64(addr_status(),v) }
+
+@export("lx_shared_addr_font")
+pub fn addr_font() -> u64 { state_base()+120 }
+@export("lx_shared_g_font")
+pub fn g_font() -> u64 { rd64(addr_font()) }
+
+@export("lx_shared_addr_white")
+pub fn addr_white() -> u64 { state_base()+128 }
+@export("lx_shared_g_white")
+pub fn g_white() -> u64 { rd64(addr_white()) }
+@export("lx_shared_set_white")
+pub fn set_white(v: u64) { wr64(addr_white(),v) }
+
+@export("lx_shared_addr_rows")
+pub fn addr_rows() -> u64 { state_base()+136 }
+@export("lx_shared_g_rows")
+pub fn g_rows() -> u64 { rd64(addr_rows()) }
+@export("lx_shared_set_rows")
+pub fn set_rows(v: u64) { wr64(addr_rows(),v) }
+
+@export("lx_shared_addr_view")
+pub fn addr_view() -> u64 { state_base()+144 }
+@export("lx_shared_g_view")
+pub fn g_view() -> u64 { rd64(addr_view()) }
+@export("lx_shared_set_view")
+pub fn set_view(v: u64) { wr64(addr_view(),v) }
+
+@export("lx_shared_addr_threshold")
+pub fn addr_threshold() -> u64 { state_base()+152 }
+@export("lx_shared_g_threshold")
+pub fn g_threshold() -> u64 { rd64(addr_threshold()) }
+@export("lx_shared_set_threshold")
+pub fn set_threshold(v: u64) { wr64(addr_threshold(),v) }
+
+@export("lx_shared_addr_largest")
+pub fn addr_largest() -> u64 { state_base()+160 }
+@export("lx_shared_g_largest")
+pub fn g_largest() -> u64 { rd64(addr_largest()) }
+@export("lx_shared_set_largest")
+pub fn set_largest(v: u64) { wr64(addr_largest(),v) }
+
+@export("lx_shared_addr_change")
+pub fn addr_change() -> u64 { state_base()+168 }
+@export("lx_shared_g_change")
+pub fn g_change() -> u64 { rd64(addr_change()) }
+@export("lx_shared_set_change")
+pub fn set_change(v: u64) { wr64(addr_change(),v) }
+
+@export("lx_shared_addr_undoTarget")
+pub fn addr_undoTarget() -> u64 { state_base()+176 }
+@export("lx_shared_g_undoTarget")
+pub fn g_undoTarget() -> u64 { rd64(addr_undoTarget()) }
+@export("lx_shared_set_undoTarget")
+pub fn set_undoTarget(v: u64) { wr64(addr_undoTarget(),v) }
+
+@export("lx_shared_addr_pathBar")
+pub fn addr_pathBar() -> u64 { state_base()+184 }
+@export("lx_shared_g_pathBar")
+pub fn g_pathBar() -> u64 { rd64(addr_pathBar()) }
+@export("lx_shared_set_pathBar")
+pub fn set_pathBar(v: u64) { wr64(addr_pathBar(),v) }
+
+@export("lx_shared_addr_listing")
+pub fn addr_listing() -> u64 { state_base()+192 }
+@export("lx_shared_g_listing")
+pub fn g_listing() -> u64 { rd64(addr_listing()) }
+@export("lx_shared_set_listing")
+pub fn set_listing(v: u64) { wr64(addr_listing(),v) }
+
+@export("lx_shared_addr_usageWindow")
+pub fn addr_usageWindow() -> u64 { state_base()+200 }
+@export("lx_shared_g_usageWindow")
+pub fn g_usageWindow() -> u64 { rd64(addr_usageWindow()) }
+@export("lx_shared_set_usageWindow")
+pub fn set_usageWindow(v: u64) { wr64(addr_usageWindow(),v) }
+
+@export("lx_shared_addr_qp")
+pub fn addr_qp() -> u64 { state_base()+208 }
+@export("lx_shared_g_qp")
+pub fn g_qp() -> u64 { rd64(addr_qp()) }
+@export("lx_shared_set_qp")
+pub fn set_qp(v: u64) { wr64(addr_qp(),v) }
+
+@export("lx_shared_addr_rxLocal")
+pub fn addr_rxLocal() -> u64 { state_base()+216 }
+@export("lx_shared_g_rxLocal")
+pub fn g_rxLocal() -> u64 { rd64(addr_rxLocal()) }
+@export("lx_shared_set_rxLocal")
+pub fn set_rxLocal(v: u64) { wr64(addr_rxLocal(),v) }
+
+@export("lx_shared_addr_brand")
+pub fn addr_brand() -> u64 { state_base()+224 }
+@export("lx_shared_g_brand")
+pub fn g_brand() -> u64 { rd64(addr_brand()) }
+
+@export("lx_shared_addr_mini")
+pub fn addr_mini() -> u64 { state_base()+232 }
+@export("lx_shared_g_mini")
+pub fn g_mini() -> u64 { rd64(addr_mini()) }
+
+@export("lx_shared_addr_dualHost")
+pub fn addr_dualHost() -> u64 { state_base()+240 }
+@export("lx_shared_g_dualHost")
+pub fn g_dualHost() -> u64 { rd64(addr_dualHost()) }
+@export("lx_shared_set_dualHost")
+pub fn set_dualHost(v: u64) { wr64(addr_dualHost(),v) }
+
+@export("lx_shared_addr_dualList")
+pub fn addr_dualList() -> u64 { state_base()+248 }
+@export("lx_shared_g_dualList")
+pub fn g_dualList() -> u64 { rd64(addr_dualList()) }
+@export("lx_shared_set_dualList")
+pub fn set_dualList(v: u64) { wr64(addr_dualList(),v) }
+
+@export("lx_shared_addr_dualAddr")
+pub fn addr_dualAddr() -> u64 { state_base()+256 }
+@export("lx_shared_g_dualAddr")
+pub fn g_dualAddr() -> u64 { rd64(addr_dualAddr()) }
+@export("lx_shared_set_dualAddr")
+pub fn set_dualAddr(v: u64) { wr64(addr_dualAddr(),v) }
+
+@export("lx_shared_addr_dualData")
+pub fn addr_dualData() -> u64 { state_base()+264 }
+@export("lx_shared_g_dualData")
+pub fn g_dualData() -> u64 { rd64(addr_dualData()) }
+@export("lx_shared_set_dualData")
+pub fn set_dualData(v: u64) { wr64(addr_dualData(),v) }
+
+@export("lx_shared_addr_shelfItems")
+pub fn addr_shelfItems() -> u64 { state_base()+272 }
+@export("lx_shared_g_shelfItems")
+pub fn g_shelfItems() -> u64 { rd64(addr_shelfItems()) }
+@export("lx_shared_set_shelfItems")
+pub fn set_shelfItems(v: u64) { wr64(addr_shelfItems(),v) }
+
+@export("lx_shared_addr_shelfWindow")
+pub fn addr_shelfWindow() -> u64 { state_base()+280 }
+@export("lx_shared_g_shelfWindow")
+pub fn g_shelfWindow() -> u64 { rd64(addr_shelfWindow()) }
+@export("lx_shared_set_shelfWindow")
+pub fn set_shelfWindow(v: u64) { wr64(addr_shelfWindow(),v) }
+
+@export("lx_shared_addr_shelfList")
+pub fn addr_shelfList() -> u64 { state_base()+288 }
+@export("lx_shared_g_shelfList")
+pub fn g_shelfList() -> u64 { rd64(addr_shelfList()) }
+@export("lx_shared_set_shelfList")
+pub fn set_shelfList(v: u64) { wr64(addr_shelfList(),v) }
+
+@export("lx_shared_addr_shelfPath")
+pub fn addr_shelfPath() -> u64 { state_base()+296 }
+@export("lx_shared_g_shelfPath")
+pub fn g_shelfPath() -> u64 { rd64(addr_shelfPath()) }
+@export("lx_shared_set_shelfPath")
+pub fn set_shelfPath(v: u64) { wr64(addr_shelfPath(),v) }
+
+@export("lx_shared_addr_vAgent")
+pub fn addr_vAgent() -> u64 { state_base()+304 }
+@export("lx_shared_g_vAgent")
+pub fn g_vAgent() -> u64 { rd64(addr_vAgent()) }
+@export("lx_shared_set_vAgent")
+pub fn set_vAgent(v: u64) { wr64(addr_vAgent(),v) }
+
+@export("lx_shared_addr_vDialog")
+pub fn addr_vDialog() -> u64 { state_base()+312 }
+@export("lx_shared_g_vDialog")
+pub fn g_vDialog() -> u64 { rd64(addr_vDialog()) }
+@export("lx_shared_set_vDialog")
+pub fn set_vDialog(v: u64) { wr64(addr_vDialog(),v) }
+
+@export("lx_shared_addr_vInput")
+pub fn addr_vInput() -> u64 { state_base()+320 }
+@export("lx_shared_g_vInput")
+pub fn g_vInput() -> u64 { rd64(addr_vInput()) }
+@export("lx_shared_set_vInput")
+pub fn set_vInput(v: u64) { wr64(addr_vInput(),v) }
+
+@export("lx_shared_addr_vPick")
+pub fn addr_vPick() -> u64 { state_base()+328 }
+@export("lx_shared_g_vPick")
+pub fn g_vPick() -> u64 { rd64(addr_vPick()) }
+@export("lx_shared_set_vPick")
+pub fn set_vPick(v: u64) { wr64(addr_vPick(),v) }
+
+@export("lx_shared_addr_appearance")
+pub fn addr_appearance() -> u64 { state_base()+336 }
+@export("lx_shared_g_appearance")
+pub fn g_appearance() -> u32 { rdu32(addr_appearance()) }
+@export("lx_shared_set_appearance")
+pub fn set_appearance(v: u32) { wru32(addr_appearance(),v) }
+
+@export("lx_shared_addr_themeAccent")
+pub fn addr_themeAccent() -> u64 { state_base()+344 }
+@export("lx_shared_g_themeAccent")
+pub fn g_themeAccent() -> u32 { rdu32(addr_themeAccent()) }
+
+@export("lx_shared_addr_surface")
+pub fn addr_surface() -> u64 { state_base()+352 }
+@export("lx_shared_g_surface")
+pub fn g_surface() -> u32 { rdu32(addr_surface()) }
+@export("lx_shared_set_surface")
+pub fn set_surface(v: u32) { wru32(addr_surface(),v) }
+
+@export("lx_shared_addr_edge")
+pub fn addr_edge() -> u64 { state_base()+360 }
+@export("lx_shared_g_edge")
+pub fn g_edge() -> u32 { rdu32(addr_edge()) }
+@export("lx_shared_set_edge")
+pub fn set_edge(v: u32) { wru32(addr_edge(),v) }
+
+@export("lx_shared_addr_highlight")
+pub fn addr_highlight() -> u64 { state_base()+368 }
+@export("lx_shared_g_highlight")
+pub fn g_highlight() -> u32 { rdu32(addr_highlight()) }
+@export("lx_shared_set_highlight")
+pub fn set_highlight(v: u32) { wru32(addr_highlight(),v) }
+
+@export("lx_shared_addr_thumbFlags")
+pub fn addr_thumbFlags() -> u64 { state_base()+376 }
+@export("lx_shared_g_thumbFlags")
+pub fn g_thumbFlags() -> u32 { rdu32(addr_thumbFlags()) }
+@export("lx_shared_set_thumbFlags")
+pub fn set_thumbFlags(v: u32) { wru32(addr_thumbFlags(),v) }
+
+@export("lx_shared_addr_vPid")
+pub fn addr_vPid() -> u64 { state_base()+384 }
+@export("lx_shared_g_vPid")
+pub fn g_vPid() -> u32 { rdu32(addr_vPid()) }
+@export("lx_shared_set_vPid")
+pub fn set_vPid(v: u32) { wru32(addr_vPid(),v) }
+
+@export("lx_shared_addr_vRestart")
+pub fn addr_vRestart() -> u64 { state_base()+392 }
+@export("lx_shared_g_vRestart")
+pub fn g_vRestart() -> u32 { rdu32(addr_vRestart()) }
+@export("lx_shared_set_vRestart")
+pub fn set_vRestart(v: u32) { wru32(addr_vRestart(),v) }
+
+@export("lx_shared_addr_dpi")
+pub fn addr_dpi() -> u64 { state_base()+400 }
+@export("lx_shared_g_dpi")
+pub fn g_dpi() -> i32 { rd32(addr_dpi()) }
+@export("lx_shared_set_dpi")
+pub fn set_dpi(v: i32) { wr32(addr_dpi(),v) }
+
+@export("lx_shared_addr_flags")
+pub fn addr_flags() -> u64 { state_base()+408 }
+@export("lx_shared_g_flags")
+pub fn g_flags() -> i32 { rd32(addr_flags()) }
+@export("lx_shared_set_flags")
+pub fn set_flags(v: i32) { wr32(addr_flags(),v) }
+
+@export("lx_shared_addr_column")
+pub fn addr_column() -> u64 { state_base()+416 }
+@export("lx_shared_g_column")
+pub fn g_column() -> i32 { rd32(addr_column()) }
+@export("lx_shared_set_column")
+pub fn set_column(v: i32) { wr32(addr_column(),v) }
+
+@export("lx_shared_addr_descending")
+pub fn addr_descending() -> u64 { state_base()+424 }
+@export("lx_shared_g_descending")
+pub fn g_descending() -> i32 { rd32(addr_descending()) }
+@export("lx_shared_set_descending")
+pub fn set_descending(v: i32) { wr32(addr_descending(),v) }
+
+@export("lx_shared_addr_visible")
+pub fn addr_visible() -> u64 { state_base()+432 }
+@export("lx_shared_g_visible")
+pub fn g_visible() -> i32 { rd32(addr_visible()) }
+@export("lx_shared_set_visible")
+pub fn set_visible(v: i32) { wr32(addr_visible(),v) }
+
+@export("lx_shared_addr_count")
+pub fn addr_count() -> u64 { state_base()+440 }
+@export("lx_shared_g_count")
+pub fn g_count() -> i32 { rd32(addr_count()) }
+@export("lx_shared_set_count")
+pub fn set_count(v: i32) { wr32(addr_count(),v) }
+
+@export("lx_shared_addr_cap")
+pub fn addr_cap() -> u64 { state_base()+448 }
+@export("lx_shared_g_cap")
+pub fn g_cap() -> i32 { rd32(addr_cap()) }
+@export("lx_shared_set_cap")
+pub fn set_cap(v: i32) { wr32(addr_cap(),v) }
+
+@export("lx_shared_addr_pending")
+pub fn addr_pending() -> u64 { state_base()+456 }
+@export("lx_shared_g_pending")
+pub fn g_pending() -> i32 { rd32(addr_pending()) }
+@export("lx_shared_set_pending")
+pub fn set_pending(v: i32) { wr32(addr_pending(),v) }
+
+@export("lx_shared_addr_quiet")
+pub fn addr_quiet() -> u64 { state_base()+464 }
+@export("lx_shared_g_quiet")
+pub fn g_quiet() -> i32 { rd32(addr_quiet()) }
+@export("lx_shared_set_quiet")
+pub fn set_quiet(v: i32) { wr32(addr_quiet(),v) }
+
+@export("lx_shared_addr_loading")
+pub fn addr_loading() -> u64 { state_base()+472 }
+@export("lx_shared_g_loading")
+pub fn g_loading() -> i32 { rd32(addr_loading()) }
+@export("lx_shared_set_loading")
+pub fn set_loading(v: i32) { wr32(addr_loading(),v) }
+
+@export("lx_shared_addr_listingError")
+pub fn addr_listingError() -> u64 { state_base()+480 }
+@export("lx_shared_g_listingError")
+pub fn g_listingError() -> i32 { rd32(addr_listingError()) }
+@export("lx_shared_set_listingError")
+pub fn set_listingError(v: i32) { wr32(addr_listingError(),v) }
+
+@export("lx_shared_addr_placeCount")
+pub fn addr_placeCount() -> u64 { state_base()+488 }
+@export("lx_shared_g_placeCount")
+pub fn g_placeCount() -> i32 { rd32(addr_placeCount()) }
+@export("lx_shared_set_placeCount")
+pub fn set_placeCount(v: i32) { wr32(addr_placeCount(),v) }
+
+@export("lx_shared_addr_basePlaces")
+pub fn addr_basePlaces() -> u64 { state_base()+496 }
+@export("lx_shared_g_basePlaces")
+pub fn g_basePlaces() -> i32 { rd32(addr_basePlaces()) }
+@export("lx_shared_set_basePlaces")
+pub fn set_basePlaces(v: i32) { wr32(addr_basePlaces(),v) }
+
+@export("lx_shared_addr_shelfCount")
+pub fn addr_shelfCount() -> u64 { state_base()+504 }
+@export("lx_shared_g_shelfCount")
+pub fn g_shelfCount() -> i32 { rd32(addr_shelfCount()) }
+@export("lx_shared_set_shelfCount")
+pub fn set_shelfCount(v: i32) { wr32(addr_shelfCount(),v) }
+
+@export("lx_shared_addr_filterKind")
+pub fn addr_filterKind() -> u64 { state_base()+512 }
+@export("lx_shared_g_filterKind")
+pub fn g_filterKind() -> i32 { rd32(addr_filterKind()) }
+@export("lx_shared_set_filterKind")
+pub fn set_filterKind(v: i32) { wr32(addr_filterKind(),v) }
+
+@export("lx_shared_addr_bench")
+pub fn addr_bench() -> u64 { state_base()+520 }
+@export("lx_shared_g_bench")
+pub fn g_bench() -> i32 { rd32(addr_bench()) }
+@export("lx_shared_set_bench")
+pub fn set_bench(v: i32) { wr32(addr_bench(),v) }
+
+@export("lx_shared_addr_busy")
+pub fn addr_busy() -> u64 { state_base()+528 }
+@export("lx_shared_g_busy")
+pub fn g_busy() -> i32 { rd32(addr_busy()) }
+@export("lx_shared_set_busy")
+pub fn set_busy(v: i32) { wr32(addr_busy(),v) }
+
+@export("lx_shared_addr_dropReady")
+pub fn addr_dropReady() -> u64 { state_base()+536 }
+@export("lx_shared_g_dropReady")
+pub fn g_dropReady() -> i32 { rd32(addr_dropReady()) }
+@export("lx_shared_set_dropReady")
+pub fn set_dropReady(v: i32) { wr32(addr_dropReady(),v) }
+
+@export("lx_shared_addr_searchMode")
+pub fn addr_searchMode() -> u64 { state_base()+544 }
+@export("lx_shared_g_searchMode")
+pub fn g_searchMode() -> i32 { rd32(addr_searchMode()) }
+@export("lx_shared_set_searchMode")
+pub fn set_searchMode(v: i32) { wr32(addr_searchMode(),v) }
+
+@export("lx_shared_addr_partialSearch")
+pub fn addr_partialSearch() -> u64 { state_base()+552 }
+@export("lx_shared_g_partialSearch")
+pub fn g_partialSearch() -> i32 { rd32(addr_partialSearch()) }
+@export("lx_shared_set_partialSearch")
+pub fn set_partialSearch(v: i32) { wr32(addr_partialSearch(),v) }
+
+@export("lx_shared_addr_generation")
+pub fn addr_generation() -> u64 { state_base()+560 }
+@export("lx_shared_g_generation")
+pub fn g_generation() -> i32 { rd32(addr_generation()) }
+@export("lx_shared_set_generation")
+pub fn set_generation(v: i32) { wr32(addr_generation(),v) }
+
+@export("lx_shared_addr_nextRow")
+pub fn addr_nextRow() -> u64 { state_base()+568 }
+@export("lx_shared_g_nextRow")
+pub fn g_nextRow() -> i32 { rd32(addr_nextRow()) }
+@export("lx_shared_set_nextRow")
+pub fn set_nextRow(v: i32) { wr32(addr_nextRow(),v) }
+
+@export("lx_shared_addr_dirty")
+pub fn addr_dirty() -> u64 { state_base()+576 }
+@export("lx_shared_g_dirty")
+pub fn g_dirty() -> i32 { rd32(addr_dirty()) }
+@export("lx_shared_set_dirty")
+pub fn set_dirty(v: i32) { wr32(addr_dirty(),v) }
+
+@export("lx_shared_addr_listingLocal")
+pub fn addr_listingLocal() -> u64 { state_base()+584 }
+@export("lx_shared_g_listingLocal")
+pub fn g_listingLocal() -> i32 { rd32(addr_listingLocal()) }
+@export("lx_shared_set_listingLocal")
+pub fn set_listingLocal(v: i32) { wr32(addr_listingLocal(),v) }
+
+@export("lx_shared_addr_listingForce")
+pub fn addr_listingForce() -> u64 { state_base()+592 }
+@export("lx_shared_g_listingForce")
+pub fn g_listingForce() -> i32 { rd32(addr_listingForce()) }
+@export("lx_shared_set_listingForce")
+pub fn set_listingForce(v: i32) { wr32(addr_listingForce(),v) }
+
+@export("lx_shared_addr_deferredEdit")
+pub fn addr_deferredEdit() -> u64 { state_base()+600 }
+@export("lx_shared_g_deferredEdit")
+pub fn g_deferredEdit() -> i32 { rd32(addr_deferredEdit()) }
+@export("lx_shared_set_deferredEdit")
+pub fn set_deferredEdit(v: i32) { wr32(addr_deferredEdit(),v) }
+
+@export("lx_shared_addr_rxInvalid")
+pub fn addr_rxInvalid() -> u64 { state_base()+608 }
+@export("lx_shared_g_rxInvalid")
+pub fn g_rxInvalid() -> i32 { rd32(addr_rxInvalid()) }
+@export("lx_shared_set_rxInvalid")
+pub fn set_rxInvalid(v: i32) { wr32(addr_rxInvalid(),v) }
+
+@export("lx_shared_addr_night")
+pub fn addr_night() -> u64 { state_base()+616 }
+@export("lx_shared_g_night")
+pub fn g_night() -> i32 { rd32(addr_night()) }
+
+@export("lx_shared_addr_gallery")
+pub fn addr_gallery() -> u64 { state_base()+624 }
+@export("lx_shared_g_gallery")
+pub fn g_gallery() -> i32 { rd32(addr_gallery()) }
+
+@export("lx_shared_addr_galZoom")
+pub fn addr_galZoom() -> u64 { state_base()+632 }
+@export("lx_shared_g_galZoom")
+pub fn g_galZoom() -> i32 { rd32(addr_galZoom()) }
+@export("lx_shared_set_galZoom")
+pub fn set_galZoom(v: i32) { wr32(addr_galZoom(),v) }
+
+@export("lx_shared_addr_active")
+pub fn addr_active() -> u64 { state_base()+640 }
+@export("lx_shared_g_active")
+pub fn g_active() -> i32 { rd32(addr_active()) }
+@export("lx_shared_set_active")
+pub fn set_active(v: i32) { wr32(addr_active(),v) }
+
+@export("lx_shared_addr_dualLoading")
+pub fn addr_dualLoading() -> u64 { state_base()+648 }
+@export("lx_shared_g_dualLoading")
+pub fn g_dualLoading() -> i32 { rd32(addr_dualLoading()) }
+@export("lx_shared_set_dualLoading")
+pub fn set_dualLoading(v: i32) { wr32(addr_dualLoading(),v) }
+
+@export("lx_shared_addr_dualSerial")
+pub fn addr_dualSerial() -> u64 { state_base()+656 }
+@export("lx_shared_g_dualSerial")
+pub fn g_dualSerial() -> i32 { rd32(addr_dualSerial()) }
+@export("lx_shared_set_dualSerial")
+pub fn set_dualSerial(v: i32) { wr32(addr_dualSerial(),v) }
+
+@export("lx_shared_addr_shelfCapacity")
+pub fn addr_shelfCapacity() -> u64 { state_base()+664 }
+@export("lx_shared_g_shelfCapacity")
+pub fn g_shelfCapacity() -> i32 { rd32(addr_shelfCapacity()) }
+@export("lx_shared_set_shelfCapacity")
+pub fn set_shelfCapacity(v: i32) { wr32(addr_shelfCapacity(),v) }
+
+@export("lx_shared_addr_shelfHasDestination")
+pub fn addr_shelfHasDestination() -> u64 { state_base()+672 }
+@export("lx_shared_g_shelfHasDestination")
+pub fn g_shelfHasDestination() -> i32 { rd32(addr_shelfHasDestination()) }
+@export("lx_shared_set_shelfHasDestination")
+pub fn set_shelfHasDestination(v: i32) { wr32(addr_shelfHasDestination(),v) }
+
+@export("lx_shared_addr_shelfNeedsRefresh")
+pub fn addr_shelfNeedsRefresh() -> u64 { state_base()+680 }
+@export("lx_shared_g_shelfNeedsRefresh")
+pub fn g_shelfNeedsRefresh() -> i32 { rd32(addr_shelfNeedsRefresh()) }
+@export("lx_shared_set_shelfNeedsRefresh")
+pub fn set_shelfNeedsRefresh(v: i32) { wr32(addr_shelfNeedsRefresh(),v) }
+
+@export("lx_shared_addr_vDesktop")
+pub fn addr_vDesktop() -> u64 { state_base()+688 }
+@export("lx_shared_g_vDesktop")
+pub fn g_vDesktop() -> i32 { rd32(addr_vDesktop()) }
+@export("lx_shared_set_vDesktop")
+pub fn set_vDesktop(v: i32) { wr32(addr_vDesktop(),v) }
+
+@export("lx_shared_addr_vOptions")
+pub fn addr_vOptions() -> u64 { state_base()+696 }
+@export("lx_shared_g_vOptions")
+pub fn g_vOptions() -> i32 { rd32(addr_vOptions()) }
+@export("lx_shared_set_vOptions")
+pub fn set_vOptions(v: i32) { wr32(addr_vOptions(),v) }
+
+@export("lx_shared_addr_vDown")
+pub fn addr_vDown() -> u64 { state_base()+704 }
+@export("lx_shared_g_vDown")
+pub fn g_vDown() -> i32 { rd32(addr_vDown()) }
+@export("lx_shared_set_vDown")
+pub fn set_vDown(v: i32) { wr32(addr_vDown(),v) }
+
+@export("lx_shared_addr_uiLang")
+pub fn addr_uiLang() -> u64 { state_base()+712 }
+@export("lx_shared_g_uiLang")
+pub fn g_uiLang() -> i32 { rd32(addr_uiLang()) }
+@export("lx_shared_set_uiLang")
+pub fn set_uiLang(v: i32) { wr32(addr_uiLang(),v) }
+
+@export("lx_shared_addr_uiChoice")
+pub fn addr_uiChoice() -> u64 { state_base()+720 }
+@export("lx_shared_g_uiChoice")
+pub fn g_uiChoice() -> i32 { rd32(addr_uiChoice()) }
+@export("lx_shared_set_uiChoice")
+pub fn set_uiChoice(v: i32) { wr32(addr_uiChoice(),v) }
+
+@export("lx_shared_addr_undoMissingCount")
+pub fn addr_undoMissingCount() -> u64 { state_base()+728 }
+@export("lx_shared_g_undoMissingCount")
+pub fn g_undoMissingCount() -> i32 { rd32(addr_undoMissingCount()) }
+@export("lx_shared_set_undoMissingCount")
+pub fn set_undoMissingCount(v: i32) { wr32(addr_undoMissingCount(),v) }
+
+@export("lx_shared_g_buttons")
+pub fn g_buttons() -> u64 { state_base()+800 }
+
+@export("lx_shared_g_dualButtons")
+pub fn g_dualButtons() -> u64 { state_base()+944 }
+
+@export("lx_shared_g_cwd")
+pub fn g_cwd() -> u64 { state_base()+1114112 }
+
+@export("lx_shared_g_crumbTarget")
+pub fn g_crumbTarget() -> u64 { state_base()+1179648 }
+
+@export("lx_shared_g_qInbox")
+pub fn g_qInbox() -> u64 {
+    // Commit the inbox once, before publishing it to search workers.
+    let base = state_base()
+    let a = base+1245184
+    provide { ArenaWin } {
+        ArenaWin.lock(base+48)
+        if rd32(base+56) == 0 {
+            if ArenaWin.reserve(a,69632,4096,4) == 0 {
+                ArenaWin.unlock(base+48)
+                return 0
+            }
+            wr32(base+56,1)
+        }
+        ArenaWin.unlock(base+48)
+    }
+    a
+}
+
+@export("lx_shared_g_places")
+pub fn g_places() -> u64 { state_base()+1376256 }
+
+@export("lx_shared_g_query")
+pub fn g_query() -> u64 { state_base()+1401256 }
+
+@export("lx_shared_g_editName")
+pub fn g_editName() -> u64 { state_base()+1402280 }
+
+@export("lx_shared_g_pinFile")
+pub fn g_pinFile() -> u64 { state_base()+1402800 }
+
+@export("lx_shared_g_deferredName")
+pub fn g_deferredName() -> u64 { state_base()+1403320 }
+
+@export("lx_shared_g_entry")
+pub fn g_entry() -> u64 { state_base()+1403840 }

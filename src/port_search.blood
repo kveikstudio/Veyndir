@@ -1,0 +1,294 @@
+namespace veyndir
+
+// Search state belongs to this process. The UI thread owns all fields except
+// the two cancellation counters. Their lock is separate from the inbox lock,
+// since a worker may check its version while already holding the latter.
+// 0 SRWLOCK, 8 generation, 12 preview id, 16 edit, 24 list, 32 items,
+// 40 count, 44 manual, 48 preview, 56 history count, 64 term[512],
+// 1088 history[24][260]. The 8192 inbox buckets live separately.
+extern service SearchPort {
+    fn newRegex(path: u64, n: u64) -> u64 = "lx_rx_new"
+    fn matchRegex(program: u64, path: u64, n: u64) -> i32 = "lx_rx_match"
+    fn filterRegex(old: u64, query: u64, n: u64, mut invalid: i32) -> u64 = "lx_rx_filter"
+    fn history(records: u64, units: u64, count: i32, path: u64, n: u64) -> i32 = "lx_quick_remember"
+    fn discard(items: u64) = "lx_q_discard"
+    fn offer(id: i32, path: u64, n: u64, term: u64, m: u64, source: i32, fuzzy: i32) -> i32 = "lx_q_offer"
+    fn sort(items: u64, count: u64, stride: u64, compare: u64) = "qsort"
+    fn publish(hwnd: u64, list: u64, items: u64, count: u64, manual: i32, dpi: i32) = "lx_q_publish"
+    fn folders(query: u64, n: u64, ctx: u64, accept: u64) -> i32 = "lx_folder_index"
+    fn execute(task: u64, id: i32, source: i32, base: u64, n: u64, home: u64, m: u64) = "lx_q_execute"
+    fn launch(hwnd: u64, source: i32, size: u64, proc: u64, term: u64, n: u64, cwd: u64, m: u64, home: u64, k: u64) = "lx_q_launch"
+    fn seed(hwnd: u64, edit: u64, term: u64, n: u64, recent: u64, m: u64, places: u64, k: u64, base: i32, rows: u64, count: i32, cwd: u64, units: u64, search: i32) = "lx_q_seed_view"
+    fn send(hwnd: u64, data: u64, seq: i32, path: u64, n: u64, counts: u64, m: u64, labels: u64, k: u64) = "lx_q_peek_send"
+    fn reset(hwnd: u64, content: u64, count: i32, dpi: i32) = "lx_q_reset_preview"
+    fn start(list: u64, count: i32, seq: i32, size: u64, proc: u64) = "lx_q_peek_start"
+    fn receive(hwnd: u64, data: u64, seq: i32, slot: u64, dpi: i32) -> i64 = "lx_q_receive"
+    fn choose(list: u64, count: i32, row: i32, manual: u64) = "lx_q_choose_row"
+    fn close(list: u64) = "lx_q_close_view"
+    fn go(list: u64, count: i32, target: u64, tab: i32) -> i32 = "lx_q_open_row"
+    fn open(owner: u64, cls: u64, proc: u64) = "lx_q_open"
+    fn event(msg: u64) -> i32 = "lx_q_event"
+}
+
+@export("lx_private_p_rxCompile")
+pub fn p_rxCompile(pattern: u64) -> u64 {
+    provide { SearchPort } { SearchPort.newRegex(pattern,wlen(pattern)) }
+}
+@export("lx_private_p_rxMatch")
+pub fn p_rxMatch(program: u64, text: u64) -> i32 {
+    if program == 0 { return 0 }
+    provide { SearchPort } { SearchPort.matchRegex(program,text,wlen(text)) }
+}
+@export("lx_private_p_rxFilter")
+pub fn p_rxFilter(query: u64) {
+    let invalid = 0i32
+    provide { SearchPort } {
+        set_rxLocal(SearchPort.filterRegex(g_rxLocal(),query,wlen(query),mut invalid))
+    }
+    set_rxInvalid(invalid)
+}
+
+@export("lx_private_search_serial")
+pub fn search_serial(offset: u64, advance: bool) -> i32 {
+    let s = port_mem(6)
+    provide { JobSystem } {
+        JobSystem.lock(s)
+        let id = rd32(s+offset)
+        if advance {
+            id = if id == 2147483647 { 0 } else { id+1 }
+            wr32(s+offset,id)
+        }
+        JobSystem.unlock(s)
+        id
+    }
+}
+
+@export("lx_q_inbox")
+pub fn search_inbox() -> u64 { g_qInbox() }
+
+@export("lx_q_version")
+pub fn search_version() -> i32 { search_serial(8,false) }
+
+@export("lx_private_p_qRemember")
+pub fn p_qRemember(path: u64) {
+    let s = port_mem(6)
+    provide { SearchPort } {
+        wr32(s+56,SearchPort.history(s+1088,6240,rd32(s+56),path,wlen(path)+1))
+    }
+}
+
+@export("lx_q_clear")
+pub fn search_clear() {
+    let s = port_mem(6)
+    let _ = search_serial(8,true)
+    provide { SearchPort } { SearchPort.discard(rd64(s+32)) }
+    wr64(s+32,0)
+    wr32(s+40,0)
+    wr32(s+44,0)
+}
+
+@export("lx_quick_accept")
+pub fn search_accept(task: u64, path: u64) -> i32 {
+    let id = rd32(task)
+    if id != search_serial(8,false) { return 0 }
+    if path == 0 || rd16(path) == 0 { return 1 }
+    provide { SearchPort } {
+        SearchPort.offer(id,path,wlen(path)+1,task+24,rd64(task+16)+1,rd32(task+4),rd32(task+8))
+    }
+}
+
+@export("lx_quick_sort")
+pub fn search_sort(start: i32) {
+    let s = port_mem(6)
+    let count = rd32(s+40)
+    if start < 0 || start >= count-1 { return }
+    provide { SearchPort } {
+        SearchPort.sort(rd64(s+32)+start.to_u64()*8,(count-start).to_u64(),8,cb(b"lx_q_sort_compare\0"))
+    }
+}
+
+@export("lx_quick_identity")
+pub fn search_identity(row: i32) -> u64 {
+    let s = port_mem(6)
+    if row < 0 || row >= rd32(s+40) { return 0 }
+    rd64(rd64(s+32)+row.to_u64()*8)
+}
+
+@export("lx_q_caption")
+pub fn search_caption(line: u64, pending: i32, failed: i32) {
+    let s = port_mem(6)
+    if rd16(s+64) == 0 { wcopy(line,ui(461),200); return }
+    let status = if pending != 0 { ui(463) } else if failed != 0 { ui(464) } else { 0u64 }
+    let out = [0u16;200]
+    provide { std.Unsafe, QuickNative } {
+        let n = format_wide(mut out,ui(462),[rd32(s+40).to_u64(),status])
+        let _ = QuickNative.copy(line,out,(n+1)*2)
+    }
+}
+
+@export("lx_q_update")
+pub fn search_update() {
+    let s = port_mem(6)
+    provide { SearchPort } { SearchPort.publish(g_qp(),rd64(s+24),s+32,s+40,rd32(s+44),g_dpi()) }
+}
+
+@export("lx_quick_active")
+pub fn search_active(task: u64) -> i32 {
+    if rd32(task) == search_serial(8,false) { 1 } else { 0 }
+}
+
+@export("lx_private_p_indexFolders")
+pub fn p_indexFolders(query: u64, ctx: u64, accept: u64) -> i32 {
+    if query == 0 { return 0 }
+    provide { SearchPort } { SearchPort.folders(query,wlen(query),ctx,accept) }
+}
+
+@export("lx_q_index")
+pub fn search_index(task: u64) {
+    let _ = p_indexFolders(task+24,task,cb(b"lx_quick_accept\0"))
+}
+
+// The worker owns its task until lx_q_execute consumes it. The two paths
+// follow the 1048-byte query record and occupy 32768 and 260 UTF-16 units.
+@export("lx_q_worker")
+pub fn search_worker(task: u64) -> u32 {
+    let base = task+1048
+    let home = task+66584
+    provide { SearchPort } {
+        SearchPort.execute(task,rd32(task),rd32(task+4),base,wlen(base)+1,home,wlen(home)+1)
+    }
+    0
+}
+
+@export("lx_q_run")
+pub fn search_run(source: i32) {
+    let term = port_mem(6)+64
+    let cwd = g_cwd()
+    let home = g_places()
+    provide { SearchPort } {
+        SearchPort.launch(g_qp(),source,67104,cb(b"lx_q_worker\0"),term,wlen(term)+1,cwd,wlen(cwd)+1,home,wlen(home)+1)
+    }
+}
+
+@export("lx_q_query")
+pub fn search_query() {
+    let s = port_mem(6)
+    let cwd = g_cwd()
+    provide { SearchPort } {
+        SearchPort.seed(g_qp(),rd64(s+16),s+64,512,s+1088,rd32(s+56).to_u64()*260,g_places(),g_placeCount().to_u64()*260,
+                        g_basePlaces(),g_rows(),g_count(),cwd,wlen(cwd),g_searchMode())
+    }
+}
+
+@export("lx_peek_current")
+pub fn search_current(seq: i32) -> i32 {
+    if seq == search_serial(12,false) { 1 } else { 0 }
+}
+
+// The preview allocation consists of the sequence, path, four counters
+// and 20 fixed path labels. Ownership transfers to the window on success.
+@export("lx_q_read")
+pub fn search_read(data: u64) -> u32 {
+    provide { SearchPort } { SearchPort.send(g_win(),data,rd32(data),data+4,32768,data+65540,4,data+65556,5200) }
+    0
+}
+
+@export("lx_private_search_take")
+pub fn search_take() -> u64 {
+    let slot = port_mem(6)+48
+    let _ = search_serial(12,true)
+    let old = rd64(slot)
+    wr64(slot,0)
+    old
+}
+
+@export("lx_q_detach")
+pub fn search_detach() -> u64 { search_take() }
+
+@export("lx_quick_plan_peek")
+pub fn search_plan() {
+    provide { SearchPort } { SearchPort.reset(g_qp(),search_take(),rd32(port_mem(6)+40),g_dpi()) }
+}
+
+@export("lx_q_peek")
+pub fn search_peek() {
+    let s = port_mem(6)
+    provide { SearchPort } {
+        SearchPort.start(rd64(s+24),rd32(s+40),search_serial(12,false),75956,cb(b"lx_q_read\0"))
+    }
+}
+
+@export("lx_private_p_qReceive")
+pub fn p_qReceive(data: u64) -> i64 {
+    if data == 0 { return 0 }
+    provide { SearchPort } { SearchPort.receive(g_qp(),data,rd32(data),port_mem(6)+48,g_dpi()) }
+}
+
+@export("lx_q_choose")
+pub fn search_choose(row: i32) {
+    let s = port_mem(6)
+    provide { SearchPort } { SearchPort.choose(rd64(s+24),rd32(s+40),row,s+44) }
+}
+
+@export("lx_private_p_qClose")
+pub fn p_qClose() {
+    provide { SearchPort } { SearchPort.close(g_list()) }
+}
+
+@export("lx_q_go")
+pub fn search_go(tab: i32) {
+    let s = port_mem(6)
+    provide { SearchPort } {
+        let cmd = SearchPort.go(rd64(s+24),rd32(s+40),g_crumbTarget(),tab)
+        if cmd != 0 { p_qClose(); p_post(cmd) }
+    }
+}
+
+@export("lx_q_window")
+pub fn search_quick_window() -> u64 { g_qp() }
+@export("lx_q_edit")
+pub fn search_edit() -> u64 { rd64(port_mem(6)+16) }
+@export("lx_q_list")
+pub fn search_list() -> u64 { rd64(port_mem(6)+24) }
+@export("lx_q_count")
+pub fn search_count() -> i32 { rd32(port_mem(6)+40) }
+
+@export("lx_q_targets")
+pub fn search_targets(hwnd: u64, edit: u64, list: u64) {
+    let s = port_mem(6)
+    set_qp(hwnd)
+    wr64(s+16,edit)
+    wr64(s+24,list)
+}
+
+@export("lx_q_close")
+pub fn search_close() { p_qClose() }
+@export("lx_q_mini")
+pub fn search_mini() -> u64 { g_mini() }
+@export("lx_q_edge")
+pub fn search_edge() -> u32 { g_edge() }
+@export("lx_q_highlight")
+pub fn search_highlight() -> u32 { g_highlight() }
+@export("lx_q_content")
+pub fn search_content() -> u64 { rd64(port_mem(6)+48) }
+
+@export("lx_q_summary")
+pub fn search_summary(summary: u64, folders: i32, files: i32, more: i32) {
+    let suffix = if more != 0 { ui(472) } else { 0u64 }
+    let out = [0u16;160]
+    provide { std.Unsafe, QuickNative } {
+        let n = format_wide(mut out,ui(471),[folders.to_u64(),files.to_u64(),suffix])
+        let _ = QuickNative.copy(summary,out,(n+1)*2)
+    }
+}
+
+@export("lx_private_p_qOpen")
+pub fn p_qOpen() {
+    if g_qInbox() == 0 { return }
+    provide { SearchPort } { SearchPort.open(g_win(),wide(8064,b"VeyndirQuickPath"),cb(b"lx_q_proc\0")) }
+}
+
+@export("lx_private_p_qKey")
+pub fn p_qKey(msg: u64) -> i32 {
+    provide { SearchPort } { SearchPort.event(msg) }
+}

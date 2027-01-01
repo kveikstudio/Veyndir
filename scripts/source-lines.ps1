@@ -15,7 +15,8 @@ try{
         if($LASTEXITCODE){throw 'Unknown revision'}
         $dir=New-Item -ItemType Directory -Force "$root/.build"
         $snapshot=Join-Path $dir "source-$sha.zip"
-        git -C $root archive --format=zip --output=$snapshot $sha -- src native
+        $paths=@(git -C $root ls-tree --name-only $sha -- src native)
+        git -C $root archive --format=zip --output=$snapshot $sha -- $paths
         if($LASTEXITCODE){throw 'Could not archive source'}
         $archive=[IO.Compression.ZipFile]::OpenRead($snapshot)
         $files=$archive.Entries.FullName

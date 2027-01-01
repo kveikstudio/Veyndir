@@ -1,0 +1,291 @@
+namespace veyndir
+
+// The two modal search tools and the comparison panel own their jobs.
+// Worker callbacks borrow pointers into a single allocation per job.
+extern service PortTools {
+    fn lock(addr: u64) = "AcquireSRWLockExclusive"
+    fn unlock(addr: u64) = "ReleaseSRWLockExclusive"
+    fn compare(job: u64, stats: u64, diffs: u64, count: u64, a: u64, na: u64, b: u64, nb: u64) = "lx_compare"
+    fn root(path: u64, capacity: u64) -> i32 = "lx_compare_root"
+    fn window(job: u64, owner: u64, cls: u64, proc: u64, brush: u64) -> u64 = "lx_cmp_window"
+    fn open(owner: u64, cwd: u64, other: u64, worker: u64, busy: u64) = "lx_cmp_open"
+    fn duplicates(job: u64, path: u64, n: u64, left: u64, nl: u64, right: u64, nr: u64) -> u32 = "lx_dup_execute"
+    fn find(owner: u64, list: u64, cwd: u64, cls: u64, proc: u64, worker: u64, busy: u64) = "lx_dup_open"
+    fn cloud() = "lx_cloud_expose"
+    fn grep(job: u64, path: u64, n: u64, exe: u64, ne: u64, line: u64, nl: u64) = "lx_grep_search"
+    fn text(owner: u64, list: u64, cls: u64, proc: u64, worker: u64, brush: u64, cwd: u64, n: u64) = "lx_grep_open"
+    fn change(path: u64, n: u64, dest: u64, m: u64, kind: i32, expected: u64, now: u64) -> i32 = "lx_bound_change"
+    fn record(kind: i32, path: u64, dest: u64, item: u64) -> u64 = "lx_undo_record"
+    fn copy(dest: u64, @ptr src: [u16], bytes: u64) -> u64 = "memcpy"
+    fn warn(owner: u64, @ptr text: [u16], title: u64, mode: u32) -> i32 = "MessageBoxW"
+    fn rename(@ptr mut plan: [u64], owner: u64, cls: u64, proc: u64, cwd: u64, busy: u64) = "lx_rn_open"
+    fn select(name: u64, edit: i32) = "lx_select_name"
+    fn usage(owner: u64, list: u64, cls: u64, proc: u64, @ptr mut panel: [u64], cwd: u64, flags: i32, search: i32, busy: i32) = "lx_usage_open"
+}
+
+// A zero-initialized SRW lock serializes counter updates and publishes all
+// row writes before a GUI reader sees the new count. Never lock over UI calls.
+@export("lx_scan_counter")
+pub fn tools_counter(addr: u64) -> i32 {
+    let lock = port_mem(10)
+    provide { PortTools } {
+        PortTools.lock(lock)
+        let n = rd32(addr)
+        PortTools.unlock(lock)
+        n
+    }
+}
+
+@export("lx_tools_store")
+pub fn tools_store(addr: u64, value: i32) {
+    let lock = port_mem(10)
+    provide { PortTools } {
+        PortTools.lock(lock)
+        wr32(addr,value)
+        PortTools.unlock(lock)
+    }
+}
+
+@export("lx_tools_add")
+pub fn tools_add(addr: u64, delta: i32) -> i32 {
+    let lock = port_mem(10)
+    provide { PortTools } {
+        PortTools.lock(lock)
+        let n = rd32(addr)+delta
+        wr32(addr,n)
+        PortTools.unlock(lock)
+        n
+    }
+}
+
+// Comparison job. The UI and worker each release one reference.
+@export("lx_cmp_unref")
+pub fn tools_unref(job: u64) -> i32 { tools_add(job,-1) }
+
+@export("lx_cmp_ready")
+pub fn tools_ready(job: u64) { tools_store(job+8,1) }
+
+@export("lx_cmp_cancelled")
+pub fn tools_cancelled(job: u64) -> i32 { tools_counter(job+4) }
+
+@export("lx_cmp_checked")
+pub fn tools_checked(job: u64) { let _ = tools_add(job+12,1) }
+
+@export("lx_cmp_run")
+pub fn tools_run(job: u64) {
+    provide { PortTools } {
+        PortTools.compare(job,job+16,job+48,4096,job+cmp_first_offset,32768,job+cmp_second_offset,32768)
+    }
+}
+
+@export("lx_cmp_roots")
+pub fn tools_roots(job: u64) -> i32 {
+    provide { PortTools } {
+        if PortTools.root(job+cmp_first_offset,32768) == 0 { return 0 }
+        PortTools.root(job+cmp_second_offset,32768)
+    }
+}
+
+@export("lx_cmp_controls")
+pub fn tools_controls(job: u64, out: u64) { memcopy(out,job+163888,24) }
+
+@export("lx_cmp_cancel")
+pub fn tools_cancel(job: u64) { tools_store(job+4,1) }
+
+@export("lx_cmp_published")
+pub fn tools_published(job: u64) -> i32 { tools_counter(job+8) }
+
+@export("lx_cmp_progress")
+pub fn tools_progress(job: u64) -> i32 { tools_counter(job+12) }
+
+@export("lx_cmp_commit")
+pub fn tools_commit(job: u64, controls: u64) { memcopy(job+163888,controls,24) }
+
+@export("lx_cmp_dialog")
+pub fn tools_dialog(job: u64) -> u64 {
+    provide { PortTools } {
+        PortTools.window(job,g_win(),wide(8704,b"VeyndirCompare"),cb(b"lx_win_compare\0"),g_white())
+    }
+}
+
+@export("lx_tools_compare_open")
+pub fn p_compareOpen(other: u64) {
+    provide { PortTools } { PortTools.open(g_win(),g_cwd(),other,cb(b"lx_cmp_worker\0"),addr_busy()) }
+}
+
+// Duplicate scan. Store the group number before revealing its rows.
+@export("lx_dup_full")
+pub fn tools_full(job: u64) { tools_store(job+80,1) }
+
+@export("lx_dup_added")
+pub fn tools_added(job: u64) { let _ = tools_add(job+60,1) }
+
+@export("lx_dup_stopped")
+pub fn tools_stopped(job: u64) -> i32 {
+    if tools_counter(job+56) != 0 || tools_counter(job+84) != 0 || tools_counter(job+80) == 2 { 1 } else { 0 }
+}
+
+@export("lx_dup_skip")
+pub fn tools_skip(job: u64, count: i32) { let _ = tools_add(job+68,count) }
+
+@export("lx_dup_limit")
+pub fn tools_limit(job: u64) { tools_store(job+80,2) }
+
+@export("lx_dup_begin")
+pub fn tools_begin(job: u64) -> u64 {
+    tools_store(job+88,1)
+    rd64(job+dup_array_offset)
+}
+
+@export("lx_dup_error")
+pub fn tools_error(job: u64) { tools_store(job+84,1) }
+
+@export("lx_dup_hashed")
+pub fn tools_hashed(job: u64) { let _ = tools_add(job+64,1) }
+
+@export("lx_dup_publish")
+pub fn tools_publish(job: u64, count: i32, group: i32) {
+    tools_store(job+76,group)
+    tools_store(job+72,count)
+}
+
+@export("lx_dup_worker")
+pub fn tools_duplicate_worker(job: u64) -> u32 {
+    let left = job+dup_path_offset+65536
+    provide { PortTools } { PortTools.duplicates(job,job+dup_path_offset,32768,left,65536,left+65536,65536) }
+}
+
+@export("lx_dup_count")
+pub fn tools_count(job: u64) -> i32 { tools_counter(job+72) }
+
+@export("lx_tools_duplicates_open")
+pub fn p_duplicatesOpen() {
+    provide { PortTools } {
+        PortTools.find(g_win(),g_list(),g_cwd(),wide(8832,b"VeyndirDuplicates"),cb(b"lx_win_search\0"),cb(b"lx_dup_worker\0"),addr_busy())
+    }
+}
+
+// Content search. Only the worker touches its scratch path.
+@export("lx_grep_done")
+pub fn tools_grep_done(job: u64) -> i32 {
+    if tools_counter(job+56) != 0 || tools_counter(job+60) >= 500 { 1 } else { 0 }
+}
+
+@export("lx_grep_error")
+pub fn tools_grep_error(job: u64) { let _ = tools_add(job+68,1) }
+
+@export("lx_grep_skip")
+pub fn tools_grep_skip(job: u64) { let _ = tools_add(job+72,1) }
+
+@export("lx_grep_file")
+pub fn tools_grep_file(job: u64) { let _ = tools_add(job+64,1) }
+
+@export("lx_grep_publish")
+pub fn tools_grep_publish(job: u64) { let _ = tools_add(job+60,1) }
+
+@export("lx_grep_worker")
+pub fn tools_grep_worker(job: u64) -> u32 {
+    let path = job+grep_root+65536
+    let exe = job+grep_exe
+    let line = job+grep_input_offset
+    provide { PortTools } {
+        PortTools.cloud()
+        wcopy(path,job+grep_root,32768)
+        PortTools.grep(job,path,32768,exe,wlen(exe)+1,line,wlen(line))
+    }
+    0
+}
+
+@export("lx_grep_count")
+pub fn tools_grep_count(job: u64) -> i32 { tools_counter(job+60) }
+
+@export("lx_grep_busy")
+pub fn tools_grep_busy(value: i32) -> i32 {
+    let was = g_busy()
+    set_busy(value)
+    was
+}
+
+@export("lx_tools_grep_open")
+pub fn p_grepOpen() {
+    let cwd = g_cwd()
+    provide { PortTools } {
+        PortTools.text(g_win(),g_list(),wide(8960,b"VeyndirTextSearch"),cb(b"lx_win_search\0"),cb(b"lx_grep_worker\0"),g_white(),cwd,wlen(cwd)+1)
+    }
+}
+
+// Batch rename only changes a file after validating the captured stamp.
+@export("lx_rn_move")
+pub fn tools_move(item: u64, step: u64) -> i32 {
+    let path = rd64(step+16)
+    let dest = rd64(step+24)
+    provide { PortTools } {
+        if PortTools.change(path,wlen(path)+1,dest,wlen(dest),0,item+528,step+40) == 1 { 1 } else { 0 }
+    }
+}
+
+@export("lx_rn_step")
+pub fn tools_step(path: u64) -> u64 {
+    provide { PortTools } { PortTools.record(0,path,0,0) }
+}
+
+@export("lx_rn_label")
+pub fn tools_label(label: u64, id: i32, amount: i32, count: i32) {
+    let out = [0u16;128]
+    provide { std.Unsafe, PortTools } {
+        let n = format_wide(mut out,ui(id),[amount.to_u64(),count.to_u64()])
+        let _ = PortTools.copy(label,out,(n+1)*2)
+    }
+}
+
+@export("lx_rn_partial")
+pub fn tools_partial(done: i32, changed: i32, suffix: u64) {
+    let note = [0u16;256]
+    provide { std.Unsafe, PortTools } {
+        let _ = format_wide(mut note,ui(458),[done.to_u64(),changed.to_u64(),suffix])
+        let _ = PortTools.warn(g_win(),note,wide(2432,b"Veyndir"),48)
+    }
+}
+
+@export("lx_tools_rename_open")
+pub fn p_renameOpen() {
+    // Two pointers, four counters and the 32,768-unit directory buffer.
+    let plan = [0u64;8196]
+    provide { PortTools } {
+        PortTools.rename(mut plan,g_win(),wide(9088,b"VeyndirBatchRename"),cb(b"lx_rename_proc\0"),g_cwd(),addr_busy())
+    }
+}
+
+// Storage treemap. The modal loop borrows the panel until the window closes.
+@export("lx_usage_snapshot")
+pub fn tools_usage_snapshot(out: u64) {
+    wr64(out,g_rows())
+    wr64(out+8,g_cwd())
+    wr64(out+16,g_crumbTarget())
+    wr64(out+24,g_filter())
+    wr32(out+32,g_count())
+    wr32(out+36,g_pending())
+    wr32(out+40,g_loading())
+    wr32(out+44,g_flags())
+    wr32(out+48,rd16(g_query()).to_i32())
+    wru32(out+52,g_highlight())
+}
+
+@export("lx_usage_attach")
+pub fn tools_usage_attach(hwnd: u64) {
+    set_usageWindow(hwnd)
+    set_busy(if hwnd != 0 { 1 } else { 0 })
+}
+
+@export("lx_usage_select")
+pub fn tools_usage_select(name: u64) {
+    provide { PortTools } { PortTools.select(name,0) }
+}
+
+@export("lx_tools_usage_open")
+pub fn p_usageOpen() {
+    let panel = [0u64;72]
+    provide { PortTools } {
+        PortTools.usage(g_win(),g_list(),wide(9216,b"VeyndirUsage"),cb(b"lx_win_usage\0"),mut panel,g_cwd(),g_flags(),g_searchMode(),g_busy())
+    }
+}

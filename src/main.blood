@@ -165,4 +165,7 @@ fn run() -> u8 needs { Ui, Windows, FileShell, NavigationPaths, Events, ListUI, 
     0
 }
 
-pub fn main() -> u8 { provide { Ui, Windows, FileShell, NavigationPaths, Events, ListUI, MainUI, std.Unsafe, Navigation, Directory, DirectoryPage } { run() } }
+pub fn main() -> u8 {
+    keep_exports()
+    if !init_state() { return 1 }
+    provide { Ui, Windows, FileShell, NavigationPaths, Events, ListUI, MainUI, std.Unsafe, Navigation, Directory, DirectoryPage } { run() } }

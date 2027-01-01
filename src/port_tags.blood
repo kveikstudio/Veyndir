@@ -1,0 +1,227 @@
+namespace veyndir
+
+// Keep registry data, menu images and session paths alive for the lifetime
+// of the UI. Only the two InitOnce fields are shared with directory workers.
+// Layout: snapshot[32], bitmap[8], cloud once + proc, empty RECT,
+// session file[260], temporary file[260], explicit flag, initialized flag.
+const PORT_SESSION_MODE: i32 = 1
+const port_tag_user: u64 = 0xffffffff80000001
+
+extern service PortTags {
+    fn read(hive: u64, root: u64, length: u64, key: u64, chars: u64, data: u64, units: u64, dir: u64, n: u64) -> i32 = "lx_tag_read"
+    fn index(data: u64, units: u64, start: u64, order: u64, count: u64) -> i32 = "lx_tag_index"
+    fn edit(hive: u64, root: u64, length: u64, dir: u64, n: u64, data: u64, units: u64, order: u64, count: u64, color: i32, list: u64) -> i32 = "lx_tag_edit"
+    fn color(data: u64, units: u64, order: u64, count: u64, name: u64, n: u64) -> i32 = "lx_tag_color"
+    fn reset(cache: u64) = "lx_tag_reset"
+    fn snapshot(cache: u64, hive: u64, root: u64, length: u64, dir: u64, n: u64, writing: i32, color: i32) -> i32 = "lx_tag_snapshot"
+    fn resolve(row: u64, search: i32, query: u64, n: u64, filtering: i32) -> i32 = "lx_tag_resolve"
+    fn query(text: u64) -> i32 = "lx_tag_query"
+    fn paint(dc: u64, list: u64, index: i32, gallery: i32, view: u64, visible: i32, search: i32, surface: u32, dpi: i32, tile: u64) = "lx_tag_paint"
+    fn action(code: i32, search: i32, selected: i32, owner: u64, list: u64, filter: u64) = "lx_tag_action"
+    fn controls(parent: u64, first: u32, search: i32, selected: i32, visible: i32, list: u64, filtered: i32, size: i32, bitmap: u64, n: u64) = "lx_tag_controls"
+    fn expose() = "lx_cloud_expose"
+    fn cloud(attr: u32, tag: u32, once: u64, callback: u64, proc: u64) -> i32 = "lx_cloud_status"
+    fn copy(@ptr mut dst: [u16], @ptr src: [u16], cap: i32) -> u64 = "lstrcpynW"
+    fn terminal(owner: u64, dir: u64, @ptr mut path: [u16], n: u64, file: u64, verb: u64, wt: u64, ps: u64) = "lx_terminal"
+    fn folder(owner: u64, flags: i32, gallery: i32, undo: i32) = "lx_folder_actions"
+    fn extra(owner: u64, button: u64, flags: i32, dual: i32, search: i32, selected: i32) = "lx_extra_actions"
+    fn enabled(file: u64, n: u64, mode: i32) -> i32 = "lx_session_enabled"
+    fn toggle(file: u64, n: u64, mode: i32, bypass: u64) -> i32 = "lx_session_toggle"
+    fn start(file: u64, n: u64, temp: u64, cap: u64, mode: i32, bypass: u64, writing: i32) -> u64 = "lx_session_start"
+}
+
+@export("lx_private_port_tag_root")
+pub fn port_tag_root() -> u64 { wide(8192,b"Software\\Veyndir\\Tags") }
+
+@export("lx_tag_retrieve")
+pub fn port_tag_retrieve(key: u64, data: u64, units: u64) -> i32 {
+    let root = port_tag_root()
+    let dir = g_cwd()
+    provide { PortTags } {
+        PortTags.read(port_tag_user,root,wlen(root)+1,key,17,data,units,dir,wlen(dir))
+    }
+}
+
+@export("lx_tag_sort_record")
+pub fn port_tag_sort_record(data: u64, units: u64, start: u64, order: u64, count: u64) -> i32 {
+    provide { PortTags } { PortTags.index(data,units,start,order,count) }
+}
+
+@export("lx_tag_save_record")
+pub fn port_tag_save_record(s: u64, color: i32) -> i32 {
+    let root = port_tag_root()
+    let dir = g_cwd()
+    provide { PortTags } {
+        PortTags.edit(port_tag_user,root,wlen(root)+1,dir,wlen(dir),rd64(s),rdu32(s+16).to_u64(),
+                      rd64(s+8),rdu32(s+20).to_u64(),color,g_list())
+    }
+}
+
+@export("lx_tag_cached")
+pub fn port_tag_cached(row: u64) -> i32 {
+    let s = port_mem(11)
+    let name = row+28
+    provide { PortTags } {
+        PortTags.color(rd64(s),rdu32(s+16).to_u64(),rd64(s+8),rdu32(s+20).to_u64(),name,wlen(name))
+    }
+}
+
+@export("lx_private_p_tagsReset")
+pub fn p_tagsReset() { provide { PortTags } { PortTags.reset(port_mem(11)) } }
+
+@export("lx_private_p_tagSnapshot")
+pub fn p_tagSnapshot(writing: i32, color: i32) -> i32 {
+    let root = port_tag_root()
+    let dir = g_cwd()
+    provide { PortTags } {
+        PortTags.snapshot(port_mem(11),port_tag_user,root,wlen(root)+1,dir,wlen(dir),writing,color)
+    }
+}
+
+@export("lx_private_p_tagsWrite")
+pub fn p_tagsWrite(color: i32) -> i32 { p_tagSnapshot(1,color) }
+
+@export("lx_tag_apply")
+pub fn port_tag_apply(color: i32) -> i32 { p_tagsWrite(color) }
+
+@export("lx_tag_load")
+pub fn port_tag_load() -> i32 { p_tagSnapshot(0,0) }
+
+@export("lx_tag_current")
+pub fn port_tag_current() -> u64 { port_mem(11) }
+
+@export("lx_private_p_tagsColor")
+pub fn p_tagsColor(row: u64) -> i32 {
+    provide { PortTags } { PortTags.resolve(row,g_searchMode(),0,0,0) }
+}
+
+@export("lx_private_p_tagsQuery")
+pub fn p_tagsQuery(text: u64) -> i32 {
+    provide { PortTags } { PortTags.query(text) }
+}
+
+@export("lx_private_p_tagsMatches")
+pub fn p_tagsMatches(row: u64) -> i32 {
+    provide { PortTags } { PortTags.resolve(row,g_searchMode(),g_query(),512,1) }
+}
+
+@export("lx_tag_filtered")
+pub fn port_tag_filtered() -> i32 { p_tagsQuery(g_query()) }
+
+@export("lx_private_p_tagsDetail")
+pub fn p_tagsDetail(cd: u64) {
+    // NMCUSTOMDRAW.hdc and dwItemSpec on Windows x64.
+    provide { PortTags } {
+        PortTags.paint(rd64(cd+32),g_list(),rd32(cd+56),0,g_view(),g_visible(),g_searchMode(),g_surface(),g_dpi(),port_mem(11)+112)
+    }
+}
+
+@export("lx_private_p_tagsTile")
+pub fn p_tagsTile(dc: u64, index: i32, tile: u64) {
+    provide { PortTags } {
+        PortTags.paint(dc,g_list(),index,1,g_view(),g_visible(),g_searchMode(),g_surface(),g_dpi(),tile)
+    }
+}
+
+@export("lx_private_p_tagsAction")
+pub fn p_tagsAction(code: i32) {
+    provide { PortTags } { PortTags.action(code,g_searchMode(),p_selected(),g_win(),g_list(),g_filter()) }
+}
+
+@export("lx_private_p_tagsMenuAt")
+pub fn p_tagsMenuAt(parent: u64, first: u32) {
+    provide { PortTags } {
+        PortTags.controls(parent,first,g_searchMode(),p_selected(),g_visible(),g_list(),p_tagsQuery(g_query()),px(14),port_mem(11)+32,8)
+    }
+}
+
+@export("lx_private_p_tagsMenu")
+pub fn p_tagsMenu(parent: u64) { p_tagsMenuAt(parent,211) }
+@export("lx_private_p_tagsShellMenu")
+pub fn p_tagsShellMenu(parent: u64) { p_tagsMenuAt(parent,0x7110) }
+
+@export("lx_private_p_exposeCloudMetadata")
+pub fn p_exposeCloudMetadata() { provide { PortTags } { PortTags.expose() } }
+
+@export("lx_private_p_cloudState")
+pub fn p_cloudState(data: u64) -> i32 {
+    let attr = rdu32(data)
+    if !cloud_candidate(attr) { return 0 }
+    let once = port_mem(11)+96
+    provide { PortTags } { PortTags.cloud(attr,rdu32(data+36),once,cb(b"lx_cloud_resolve\0"),once+8) }
+}
+
+@export("lx_private_p_terminalHere")
+pub fn p_terminalHere(path: u64) {
+    let app = [0u16;260]
+    provide { PortTags } {
+        let file = PortTags.copy(mut app,[0u16],260)
+        PortTags.terminal(g_win(),path,mut app,260,file,wide(8320,b"open"),wide(8448,b"-d ."),wide(8576,b"-NoLogo -NoProfile"))
+    }
+}
+
+@export("lx_action_tags")
+pub fn port_action_tags(menu: u64) { p_tagsMenu(menu) }
+
+@export("lx_action_settings")
+pub fn port_action_settings(menu: u64) {
+    p_languageMenu(menu)
+    p_themeMenu(menu)
+    p_thumbMenu(menu)
+}
+
+@export("lx_action_session")
+pub fn port_action_session() -> i32 { p_sessionEnabled() }
+
+@export("lx_action_shell")
+pub fn port_action_shell() -> i32 { p_shellOptionEnabled() }
+
+@export("lx_private_p_folderMenu")
+pub fn p_folderMenu() {
+    provide { PortTags } { PortTags.folder(g_win(),g_flags(),g_gallery(),p_canUndo()) }
+}
+
+@export("lx_private_p_extraMenu")
+pub fn p_extraMenu() {
+    let dual = if p_dualPath() != 0 { 1i32 } else { 0i32 }
+    provide { PortTags } { PortTags.extra(g_win(),rd64(g_buttons()+88),g_flags(),dual,g_searchMode(),p_selected()) }
+}
+
+@export("lx_private_p_sessionEnabled")
+pub fn p_sessionEnabled() -> i32 {
+    provide { PortTags } { PortTags.enabled(port_mem(11)+128,260,PORT_SESSION_MODE) }
+}
+
+// Never write a session opened with an explicit command-line path.
+// session_start clears bypass only after accepting the implicit session.
+@export("lx_private_port_session_bypass")
+pub fn port_session_bypass() -> u64 {
+    let flag = port_mem(11)+1168
+    if rd32(flag+4) == 0 {
+        wr32(flag,1)
+        wr32(flag+4,1)
+    }
+    flag
+}
+
+@export("lx_private_p_sessionToggle")
+pub fn p_sessionToggle() {
+    provide { PortTags } {
+        let message = PortTags.toggle(port_mem(11)+128,260,PORT_SESSION_MODE,port_session_bypass())
+        if message != 0 { p_issue(ui(message)) }
+    }
+}
+
+@export("lx_session_files")
+pub fn port_session_files(target: u64, temp: u64) -> i32 {
+    let file = port_mem(11)+128
+    wcopy(target,file,260)
+    wcopy(temp,file+520,260)
+    p_sessionEnabled()
+}
+
+@export("lx_session_open")
+pub fn port_session_open(writing: i32) -> u64 {
+    let file = port_mem(11)+128
+    provide { PortTags } { PortTags.start(file,260,file+520,260,PORT_SESSION_MODE,port_session_bypass(),writing) }
+}

@@ -3,7 +3,7 @@ namespace veyndir
 // Row handles are borrowed for a single call on the window thread.
 // Never build a second list of names or move the backing rows.
 extern service ViewRows {
-    fn text(row: u64, mode: i32) -> i32 = "lx_view_text"
+    fn text(row: u64, mode: i32, query: u64, program: u64) -> i32 = "lx_view_text"
 }
 
 // Resolve special searches once for each page. Mode 6 means regex,
@@ -17,7 +17,7 @@ fn view_mode(kind: i32, search: i32, regex: i32, bound: u64, greater: i32) -> i3
     kind
 }
 
-fn view_match(row: u64, mode: i32, attr: u32, state: i32, value: u64, bound: u64) -> bool needs { ViewRows } {
+fn view_match(row: u64, mode: i32, attr: u32, state: i32, value: u64, bound: u64, query: u64, program: u64) -> bool needs { ViewRows } {
     let dir = (attr & 16) != 0
     if mode == 0 { return true }
     if mode == 2 { return dir }
@@ -26,13 +26,13 @@ fn view_match(row: u64, mode: i32, attr: u32, state: i32, value: u64, bound: u64
     if mode == 7 || mode == 8 {
         return match_size(bound, if mode == 7 { 1 } else { 0 }, value, state) != 0
     }
-    ViewRows.text(row,mode) != 0
+    ViewRows.text(row,mode,query,program) != 0
 }
 
 @export("lx_view_build")
 pub fn view_build(rows: [u64], mut dst: [u64], start: u64, used: u64,
                   kind: i32, search: i32, regex: i32, bound: u64, greater: i32,
-                  final_page: i32, column: i32, desc: i32, mut largest: u64) -> i32 {
+                  final_page: i32, column: i32, desc: i32, query: u64, program: u64, mut largest: u64) -> i32 {
     if start > rows.len() || used > start || dst.len() < rows.len() { return 0 }
     let mode = view_mode(kind,search,regex,bound,greater)
     if final_page != 0 { largest = 0 }
@@ -49,7 +49,7 @@ pub fn view_build(rows: [u64], mut dst: [u64], start: u64, used: u64,
                 attr = data.attr
                 state = (data.bits & 7).to_i32()
                 let value = data.bytes
-                if !view_match(row,mode,attr,state,value,bound) { continue }
+                if !view_match(row,mode,attr,state,value,bound,query,program) { continue }
                 if final_page != 0 && (attr & 16) != 0 && value > largest { largest = value }
             }
             if final_page != 0 && sorted && n > 0 && order_rows(dst[n-1],row,column,desc) > 0 {

@@ -1,0 +1,215 @@
+namespace veyndir
+
+// A single stable arena holds GalleryQueue, SRWLOCK, CONDITION_VARIABLE,
+// WIC IDs, two image-list handles, Media Foundation IDs and the slot arrays.
+// Pixel buffers are owned by the queue and allocated only when requested.
+extern service PortGallery {
+    fn child(@ptr mut session: [u64]) = "lx_thumb_child"
+    fn blend(pixels: u64, bytes: u64) = "lx_gallery_blend"
+    fn cover(dst: u64, n: u64, w: i32, h: i32, a: u64, na: u64, aw: i32, b: u64, nb: u64, bw: i32) = "lx_folder_cover"
+    fn decode(factory: u64, job: u64, name: u64, n: u64, kind: i32, compact: i32, flags: u32, store: u64) = "lx_gallery_decode"
+    fn pop(pending: u64, n: u64) -> i32 = "lx_gallery_pop"
+    fn run(lock: u64, wake: u64, cls: u64, iid: u64, ready: u32, jobs: u64, running: u64) = "lx_gallery_loop"
+    fn clear(queue: u64, recent: u64, n: u64, pending: u64, m: u64) = "lx_tile_clear"
+    fn ready(queue: u64, job: u64, items: u64, n: u64, list: u64, visible: i32) = "lx_tile_ready"
+    fn visible(list: u64, item: i32) -> i32 = "lx_tile_in_view"
+    fn request(queue: u64, recent: u64, nr: u64, pending: u64, np: u64, items: u64, ni: u64,
+               item: i32, name: u64, n: u64, bytes: u64, attr: u32, options: u32, mode: i32, owner: u64, cwd: u64) -> u64 = "lx_tile_request"
+    fn paint(list: u64, dc: u64, item: i32, detail: i32, stage: u32, view: u64, visible: i32, zoom: i32, icons: u64, edge: u32, highlight: u32) -> i32 = "lx_gallery_paint"
+    fn spacing(list: u64, dpi: i32, zoom: i32) = "lx_gallery_spacing"
+    fn mode(list: u64, dpi: i32, gallery: u64, zoom: u64, images: u64, icons: u64, action: i32, value: i32) = "lx_tile_mode"
+    fn defaults(stored: u32) -> u32 = "lx_thumb_defaults"
+    fn menu(settings: u64, options: u32) = "lx_thumb_menu"
+    fn setting(id: i32, options: u64, owner: u64) = "lx_thumb_setting"
+}
+
+@export("lx_private_pg_guid")
+pub fn pg_guid(dest: u64, first: u64, last: u64) {
+    wr64(dest,first)
+    wr64(dest+8,last)
+}
+
+// Called once before any video reader starts, including in the decoder child.
+// GUIDs are stored in Windows byte order. The final PROPERTYKEY also has a PID.
+@export("lx_private_p_thumbChild")
+pub fn p_thumbChild() {
+    let base = port_mem(4)
+    pg_guid(base+128,0x42eeccf1fb394f3d,0x1d68d545b8f9b3bb) // MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING
+    pg_guid(base+144,0x4687f8c948eba18e,0x8f6af9c9740a11bf) // MF_MT_MAJOR_TYPE
+    pg_guid(base+160,0x0010000073646976,0x719b3800aa000080) // MFMediaType_Video
+    pg_guid(base+176,0x471442e8f7e34c9a,0xe5352cd729cb4bb7) // MF_MT_SUBTYPE
+    pg_guid(base+192,0x0010000000000016,0x719b3800aa000080) // MFVideoFormat_RGB32
+    pg_guid(base+208,0x4012d6b21652c33d,0x7da34908037234b8) // MF_MT_FRAME_SIZE
+    pg_guid(base+224,0x45161e02644b4e48,0xc69ad4a91cc0ebb0) // MF_MT_DEFAULT_STRIDE
+    pg_guid(base+240,0x48c618fed7388766,0xc4c8674889ee77a1) // MF_MT_MINIMUM_DISPLAY_APERTURE
+    pg_guid(base+256,0x400d7e5f66758743,0x9656c89685aa0a98) // MF_MT_GEOMETRIC_APERTURE
+    pg_guid(base+272,0x477abb8e6c990d33,0x8ad8fc965d0d9885) // MF_PD_DURATION
+    pg_guid(base+288,0x44468cf2886d8eeb,0x99cfbd1dbacd028d) // IID_IPropertyStore
+    pg_guid(base+304,0x11d14c8b64440490,0x031ab1360008708b) // PKEY_Media_Duration
+    pg_guid(base+80,0x46159370cacaf262,0x0a4cda39559f3ba1) // CLSID_WICImagingFactory
+    pg_guid(base+96,0x4314c395ec5ec8a9,0x70ff35a9d754779c) // IID_IWICImagingFactory
+    wru32(base+320,3)
+    let session = [0u64;8]
+    provide { PortGallery } { PortGallery.child(mut session) }
+}
+
+@export("lx_mf_guid")
+pub fn pg_media_key(index: u32) -> u64 {
+    if index >= 12 { return 0 }
+    port_mem(4)+128+index.to_u64()*16
+}
+
+@export("lx_wic_blend")
+pub fn pg_blend(pixels: u64, bytes: u64) {
+    provide { PortGallery } { PortGallery.blend(pixels,bytes) }
+}
+
+@export("lx_thumb_slices")
+pub fn pg_slices(dst: u64, w: i32, h: i32, a: u64, aw: i32, ah: i32, b: u64, bw: i32, bh: i32) {
+    provide { PortGallery } {
+        PortGallery.cover(dst,(w*h).to_u64(),w,h,a,(aw*ah).to_u64(),aw,b,(bw*bh).to_u64(),bw)
+    }
+}
+
+@export("lx_gallery_work")
+pub fn pg_decode(factory: u64, job: u64, store: u64) {
+    let name = job+56
+    provide { PortGallery } {
+        PortGallery.decode(factory,job,name,wlen(name)+1,rd32(job+12),rd32(job+16),rdu32(job+8),store)
+    }
+}
+
+@export("lx_gallery_next")
+pub fn pg_next() -> i32 {
+    provide { PortGallery } { PortGallery.pop(port_mem(4)+480,144) }
+}
+
+@export("lx_gal_worker")
+pub fn pg_worker(unused: u64) -> u32 {
+    let base = port_mem(4)
+    provide { PortGallery } {
+        PortGallery.run(base+64,base+72,base+80,base+96,0x802a,base+1200,base+56)
+    }
+    0
+}
+
+@export("lx_private_p_galleryReset")
+pub fn p_galleryReset() {
+    let base = port_mem(4)
+    provide { PortGallery } { PortGallery.clear(base,base+336,144,base+480,144) }
+}
+
+@export("lx_private_p_galleryReady")
+pub fn p_galleryReady(job: u64) -> i64 {
+    let base = port_mem(4)
+    provide { PortGallery } { PortGallery.ready(base,job,base+624,144,g_list(),g_visible()) }
+    0
+}
+
+@export("lx_tile_visible")
+pub fn pg_visible(item: i32) -> i32 {
+    provide { PortGallery } { PortGallery.visible(g_list(),item) }
+}
+
+@export("lx_gallery_bitmap")
+pub fn pg_bitmap(item: i32) -> u64 {
+    if item < 0 || item >= g_visible() { return 0 }
+    let base = port_mem(4)
+    let row = rd64(g_view()+item.to_u64()*8)
+    let name = row+28
+    // Resolve the thread entry point on the UI thread, only on first use.
+    if rd64(base+16) == 0 {
+        let worker = cb(b"lx_gal_worker\0")
+        if worker == 0 { return 0 }
+        wr64(base+16,worker)
+    }
+    provide { PortGallery } {
+        PortGallery.request(base,base+336,144,base+480,144,base+624,144,item,name,wlen(name),
+                            rd64(row),rdu32(row+16),g_thumbFlags(),g_gallery(),g_win(),g_cwd())
+    }
+}
+
+@export("lx_gallery_tag")
+pub fn pg_tag(dc: u64, item: i32, tile: u64) {
+    p_tagsTile(dc,item,tile)
+}
+
+// NMCUSTOMDRAW on Windows x64 embeds the stage, HDC and item at 24, 32, 56.
+@export("lx_private_pg_paint")
+pub fn pg_paint(note: u64, detail: i32) -> i64 {
+    provide { PortGallery } {
+        PortGallery.paint(g_list(),rd64(note+32),rd32(note+56),detail,rdu32(note+24),
+                          g_view(),g_visible(),g_galZoom(),rd64(port_mem(4)+120),g_edge(),g_highlight()).to_i64()
+    }
+}
+
+@export("lx_private_p_thumbDetail")
+pub fn p_thumbDetail(note: u64) { let _ = pg_paint(note,1) }
+
+@export("lx_private_p_galleryNotify")
+pub fn p_galleryNotify(note: u64) -> i64 {
+    if g_gallery() == 0 { return 0 }
+    pg_paint(note,0)
+}
+
+@export("lx_tile_reset")
+pub fn pg_reset() { p_galleryReset() }
+
+@export("lx_tile_store")
+pub fn pg_store(value: i32) { let _ = p_saveNumber(wide(4224,b"ThumbnailZoom"),value.to_u32()) }
+
+@export("lx_tile_read")
+pub fn pg_read() -> i32 { p_prefNumber(wide(4224,b"ThumbnailZoom")).to_i32() }
+
+@export("lx_tile_selected")
+pub fn pg_selected() -> i32 { p_selected() }
+
+@export("lx_tile_icons")
+pub fn pg_icons() -> u64 { p_makeIcons(px(52),px(52)) }
+
+@export("lx_private_p_gallerySpacing")
+pub fn p_gallerySpacing() {
+    provide { PortGallery } { PortGallery.spacing(g_list(),g_dpi(),g_galZoom()) }
+}
+
+@export("lx_private_pg_update")
+pub fn pg_update(action: i32, value: i32) {
+    let base = port_mem(4)
+    provide { PortGallery } {
+        PortGallery.mode(g_list(),g_dpi(),addr_gallery(),addr_galZoom(),base+112,base+120,action,value)
+    }
+}
+
+@export("lx_private_p_galleryZoom")
+pub fn p_galleryZoom(percent: i32) { pg_update(0,percent) }
+@export("lx_private_p_galleryMode")
+pub fn p_galleryMode(on: i32) { pg_update(1,on) }
+
+@export("lx_thumb_changed")
+pub fn pg_thumb_changed(reset: i32) { pg_update(2,reset) }
+
+@export("lx_thumb_save")
+pub fn pg_thumb_save(value: u32) -> i32 { p_saveNumber(wide(4352,b"ThumbnailOptions"),value) }
+
+@export("lx_private_p_thumbSettingsInit")
+pub fn p_thumbSettingsInit() {
+    let base = port_mem(4)
+    wr64(base,base+64)
+    wr64(base+8,base+72)
+    wr64(base+24,base+1200) // 144 job pointers
+    wr64(base+32,base+3504) // 144 TileResult records
+    wr64(base+40,base+2352) // 144 generation tokens
+    set_galZoom(100)
+    let stored = p_prefNumber(wide(4352,b"ThumbnailOptions"))
+    provide { PortGallery } { set_thumbFlags(PortGallery.defaults(stored)) }
+}
+
+@export("lx_private_p_thumbMenu")
+pub fn p_thumbMenu(settings: u64) {
+    provide { PortGallery } { PortGallery.menu(settings,g_thumbFlags()) }
+}
+
+@export("lx_private_p_thumbSetting")
+pub fn p_thumbSetting(id: i32) {
+    provide { PortGallery } { PortGallery.setting(id,addr_thumbFlags(),g_win()) }
+}

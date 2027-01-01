@@ -1,0 +1,172 @@
+namespace veyndir
+
+// Executed only by the isolated Windows storage probe, after COM and
+// the application arena have been initialized. All inputs are local fixtures.
+extern service MediaProbe {
+    fn copy(dst: u64, @ptr data: [u8], n: u64) -> u64 = "memcpy"
+    fn wait(thread: u64, timeout: u32) -> u32 = "WaitForSingleObject"
+}
+
+@export("lx_storage_text")
+pub fn storage_text() -> i32 {
+    provide { Peek, MediaProbe, std.Unsafe } {
+        let data = Peek.blank(1,131073)
+        if data == 0 { return 120 }
+        let lengths = [9u32,9,3,0,131072,131073]
+        for i in 0u64..6 {
+            let d = Peek.blank(1,peek_tail+56)
+            if d == 0 { return 121 }
+            let title = d+peek_title
+            wcopy(title,probe_wide(b"text-0.txt"),300)
+            wr16(title+10,48+i.to_u16())
+            let path = probe_full(title)
+            if path == 0 { return 122 }
+            wcopy(d,path,32768)
+            Peek.free(path)
+            if i == 0 { let _ = MediaProbe.copy(data,[239u8,187,191,195,164,10,65,13,10],9) }
+            if i == 1 { let _ = MediaProbe.copy(data,[255u8,254,0xe5,0x65,10,0,65,0,42],9) }
+            if i == 2 { let _ = MediaProbe.copy(data,[65u8,0,66],3) }
+            if i == 4 {
+                let ptr = std.ffi.MutPtr.from_raw<u8>(data)
+                for j in 0u64..131073 { ptr.write_at(j,120) }
+            }
+            if !probe_create(d,data,lengths[i]) { return 123 }
+            let note = port_peek_read(d)
+            let output = rd64(d+peek_tail)
+            if i == 2 {
+                if note != 29 || output != 0 { return 124 }
+            } else {
+                let expected = if i == 5 { 18i32 } else { 0i32 }
+                if output == 0 || note != expected { return 125 }
+                if i < 2 {
+                    let content = [228u16,13,10,65,13,10,0]
+                    if i == 1 { content[0] = 0x65e5; content[4] = 0 }
+                    for j in 0u64..7 {
+                        if rd16(output+j*2) != content[j] { return 126 }
+                        if content[j] == 0 { break }
+                    }
+                }
+                if i == 3 && rd16(output) != 0 { return 127 }
+                if i >= 4 && wlen(output) != 131072 { return 128 }
+            }
+            peek_release(d)
+        }
+        Peek.free(data)
+    }
+    0
+}
+
+@export("lx_storage_gallery")
+pub fn storage_gallery() -> i32 {
+    provide { Peek, std.Unsafe, GalleryFactory, ThumbnailQueue, PdfAbi } {
+        let factory = 0u64
+        let arena = port_mem(4)
+        if GalleryFactory.create(arena+80,0,1,arena+96,mut factory) < 0 { return 129 }
+        let folder = probe_wide(b"pictures")
+        let path = probe_wide(b"pictures\\red.bmp")
+        if !probe_dir(folder) { return 130 }
+        // A 1 x 1 BGR bitmap with a padded four-byte scanline.
+        let bmp = Peek.blank(1,58)
+        if bmp == 0 { return 131 }
+        let b = std.ffi.MutPtr.from_raw<u8>(bmp)
+        let at = [0u64,1,2,10,14,18,22,26,28,34,54,55,56]
+        let bytes = [66u8,77,58,54,40,1,1,1,24,4,7,37,173]
+        for i in 0u64..13 { b.write_at(at[i],bytes[i]) }
+        if !probe_create(path,bmp,58) { return 132 }
+        Peek.free(bmp)
+        for i in 0u64..2 {
+            let name = probe_full(if i == 0 { folder } else { path })
+            let job = Peek.blank(1,56+65536)
+            if name == 0 || job == 0 { return 133 }
+            wcopy(job+56,name,32768)
+            Peek.free(name)
+            if i == 0 { wru32(job+8,8); wr32(job+12,3) }
+            else { wr32(job+16,1) }
+            let store = 0u64
+            ThumbnailQueue.decode(factory,job,mut store)
+            thumb_store_close(mut store)
+            let pixels = rd64(job+48)
+            if pixels == 0 { return 134 }
+            if i == 0 {
+                if rd32(job+40) != 157 || rd32(job+44) != 117 { return 135 }
+                if rdu32(pixels+4*(40*157+60)) != 0xffad2507 { return 136 }
+            } else if rd32(job+40) != 1 || rd32(job+44) != 1 { return 137 }
+            Peek.free(pixels)
+            Peek.free(job)
+        }
+        pdf_release(factory)
+    }
+    let recent = [0u8;2]
+    let items = [0i32;2]
+    let kind = -1i32
+    let leaf = [114u16,101,100,46,98,109,112]
+    if tile_lookup(mut recent,items,4,leaf,58,0,0,mut kind) != -1 || kind != 0 { return 138 }
+    if tile_lookup(mut recent,items,4,leaf,58,0x1000,0,mut kind) != 0 { return 139 }
+    if tile_lookup(mut recent,items,4,[112u16,105,99,116,117,114,101,115],0,16,8,mut kind) != -1 || kind != 3 { return 140 }
+    0
+}
+
+fn media_stage(state: Movie, stage: i32) -> bool {
+    if stage == 0 { return state.data != 0 && state.width > 0 && state.height > 0 && state.duration > 0 && state.playing == 0 }
+    if stage == 1 { return state.playing == 0 && state.position >= state.duration/2-330000 }
+    if stage == 2 { return state.ended != 0 && state.playing == 0 }
+    if stage == 3 { return state.playing != 0 && state.ended == 0 && state.position < state.duration/2 }
+    state.playing == 0
+}
+
+@export("lx_storage_video")
+pub fn storage_video() -> i32 {
+    let path = probe_wide(b"sample.mp4")
+    if !probe_exists(path) { return 0 }
+    provide { std.Unsafe, Peek, MediaProbe, Pdf, Windows, MovieUI, JobSystem } {
+        let v = Peek.blank(1,65624)
+        let full = probe_full(path)
+        if v == 0 || full == 0 { return 141 }
+        wcopy(v+88,full,32768)
+        Peek.free(full)
+        wr32(v+8,2)
+        std.ffi.MutPtr.from_raw<i64>(v+72).write(-1)
+        let wake = MovieUI.event(0,0,0,0)
+        let hwnd = Windows.child(0,[83u16,84,65,84,73,67,0],0,0x80000000,0,0,320,120,0,0,Windows.module(0),0)
+        let proc = cb(b"lx_port_video_worker\0")
+        if wake == 0 || hwnd == 0 || proc == 0 { return 142 }
+        wr64(v,hwnd)
+        wr64(v+16,wake)
+        let thread = JobSystem.create(0,0,proc,v,0,0)
+        if thread == 0 { return 143 }
+        let result = 0i32
+        for stage in 0i32..5 {
+            if stage > 0 { test_movie(v,0,if stage == 1 { 500 } else { -1 }) }
+            let ready = false
+            for i in 0..500 {
+                Pdf.sleep(20)
+                MovieUI.shared(v+24)
+                let state = std.ffi.Ptr.from_raw<Movie>(v+32).read()
+                MovieUI.release(v+24)
+                if state.error != 0 { break }
+                ready = media_stage(state,stage)
+                if ready { break }
+            }
+            if !ready { result = 144+stage; break }
+        }
+        JobSystem.lock(v+24)
+        wr32(v+32,1)
+        let _ = MovieUI.signal(wake)
+        JobSystem.unlock(v+24)
+        if MediaProbe.wait(thread,5000) != 0 || rd32(v+8) != 1 { return 149 }
+        let _ = JobSystem.close(thread)
+        let _ = Windows.destroy(hwnd)
+        p_videoRelease(v)
+        result
+    }
+}
+
+@export("lx_storage_media")
+pub fn storage_media() -> i32 {
+    p_thumbChild()
+    let text = storage_text()
+    if text != 0 { return text }
+    let gallery = storage_gallery()
+    if gallery != 0 { return gallery }
+    storage_video()
+}
