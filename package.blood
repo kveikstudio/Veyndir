@@ -7,6 +7,10 @@ Package {
  ffi: Ffi {
  symbols: [
   "lx_*",
+  "CancelSynchronousIo",
+  "SHParseDisplayName",
+  "SHOpenFolderAndSelectItems",
+  "CoTaskMemFree",
   "RegisterClassW",
   "LoadCursorW",
   "MonitorFromWindow",

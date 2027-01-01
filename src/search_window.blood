@@ -54,3 +54,137 @@ pub fn search_controls(hwnd: u64, folder: u64, mut out: SearchControls) -> i32 {
         1
     }
 }
+
+
+// The first fields of both search jobs belong exclusively to the UI
+// thread. Worker counters and cancellation flags stay outside this prefix.
+@derive(Copy)
+@repr(C)
+struct SearchState {
+    hwnd: u64
+    edit: u64
+    button: u64
+    info: u64
+    table: u64
+    thread: u64
+    closing: i32
+    padding: i32
+}
+
+extern service SearchWindow {
+    fn start(ctx: u64) -> i32 = "lx_grep_start"
+    fn textTick(ctx: u64, done: i32) = "lx_grep_tick"
+    fn duplicateTick(ctx: u64, done: i32) -> i32 = "lx_dup_tick"
+    fn stop(ctx: u64) = "lx_search_stop"
+    fn cancel(thread: u64) -> i32 = "CancelSynchronousIo"
+    fn wait(thread: u64, delay: u32) -> u32 = "WaitForSingleObject"
+    fn textPath(ctx: u64, row: i32) -> u64 = "lx_grep_path"
+    fn duplicatePath(ctx: u64, row: i32) -> u64 = "lx_dup_path"
+    fn display(ctx: u64, index: i32, col: i32, dest: u64, length: i32) = "lx_dup_display"
+    fn parse(name: u64, bind: u64, mut item: u64, flags: u32, attr: u64) -> i32 = "SHParseDisplayName"
+    fn reveal(item: u64, count: u32, selection: u64, flags: u32) -> i32 = "SHOpenFolderAndSelectItems"
+    fn release(item: u64) = "CoTaskMemFree"
+}
+
+fn search_tick(ctx: u64, s: SearchState) needs { std.Unsafe, SearchWindow, JobSystem, Windows, Popup, Dialog } {
+    let done = SearchWindow.wait(s.thread,0) == 0
+    let flag = if done { 1i32 } else { 0i32 }
+    let focus = s.table
+    if s.edit == 0 {
+        if SearchWindow.duplicateTick(ctx,flag) == 0 { focus = s.button }
+    } else {
+        SearchWindow.textTick(ctx,flag)
+    }
+    if !done { return }
+    let _ = Windows.stop(s.hwnd,1)
+    let _ = JobSystem.close(s.thread)
+    std.ffi.MutPtr.from_raw<u64>(ctx+40).write(0)
+    if s.closing != 0 {
+        let _ = Windows.destroy(s.hwnd)
+        return
+    }
+    let _ = Windows.title(s.button,Windows.string(if s.edit == 0 { 210i32 } else { 166i32 }))
+    let _ = Popup.enable(if s.edit == 0 { s.button } else { s.edit },1)
+    let _ = Dialog.select(focus)
+}
+
+fn search_request(ctx: u64, s: SearchState, close: bool) needs { std.Unsafe, SearchWindow, Windows, Popup, Dialog } {
+    if s.thread != 0 {
+        if close { std.ffi.MutPtr.from_raw<i32>(ctx+48).write(1) }
+        SearchWindow.stop(ctx)
+        if s.edit == 0 {
+            let _ = SearchWindow.cancel(s.thread)
+            let _ = Popup.enable(s.button,0)
+        }
+    } else if close || s.edit == 0 {
+        let _ = Windows.destroy(s.hwnd)
+    } else {
+        let started = SearchWindow.start(ctx)
+        if started < 0 {
+            let _ = Windows.stop(s.hwnd,1)
+            let _ = Windows.title(s.info,Windows.string(167))
+        } else if started > 0 {
+            let _ = Windows.title(s.button,Windows.string(168))
+            let _ = Popup.enable(s.edit,0)
+            let _ = Dialog.select(s.button)
+        }
+    }
+}
+
+fn search_notify(ctx: u64, s: SearchState, l: u64) -> bool needs { std.Unsafe, SearchWindow, Drawing } {
+    let header = std.ffi.Ptr.from_raw<NotifyHeader>(l).read()
+    if header.source != s.table || s.table == 0 { return false }
+    if s.edit == 0 && header.code == 0xffffff4f {
+        let item = std.ffi.Ptr.from_raw<ListText>(l+24).read()
+        if (item.mask & 1) != 0 && item.row >= 0 && item.column >= 0 && item.column <= 2 &&
+            item.text != 0 && item.capacity > 0 && item.row.to_i64() < Drawing.send(s.table,0x1004,0,0) {
+            SearchWindow.display(ctx,item.row,item.column,item.text,item.capacity)
+        }
+        return true
+    }
+    // NM_DBLCLK carries an item index. NM_RETURN uses the selection.
+    if header.code != 0xfffffffdu32 && header.code != 0xfffffffcu32 { return false }
+    let index = if s.edit == 0 && header.code == 0xfffffffd {
+        std.ffi.Ptr.from_raw<i32>(l+24).read()
+    } else { Drawing.send(s.table,0x100c,0xffffffffffffffff,2).to_i32() }
+    if index < 0 || index.to_i64() >= Drawing.send(s.table,0x1004,0,0) { return true }
+    let path = if s.edit == 0 { SearchWindow.duplicatePath(ctx,index) } else { SearchWindow.textPath(ctx,index) }
+    let item = 0u64
+    if path != 0 && SearchWindow.parse(path,0,mut item,0,0) >= 0 && item != 0 {
+        let _ = SearchWindow.reveal(item,0,0,0)
+        SearchWindow.release(item)
+    }
+    true
+}
+
+@export("lx_win_search")
+pub fn search_window(hwnd: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, Windows, Drawing, SearchWindow, JobSystem, Popup, Dialog } {
+        if msg == 0x138 || msg == 0x133 { return window_static(w) }
+        if msg == 20 {
+            let rect = WinRect {}
+            let style = PaintStyle {}
+            Drawing.style(mut style)
+            let _ = Drawing.client(hwnd,mut rect)
+            let _ = Drawing.fill(w,rect,style.background)
+            return 1
+        }
+        if msg == 0x113 || msg == 16 || (msg == 0x111 && (w & 65535) == 1) || (msg == 0x4e && l != 0) {
+            let ctx = Windows.get(hwnd,-21)
+            if ctx != 0 {
+                let s = std.ffi.Ptr.from_raw<SearchState>(ctx).read()
+                if msg == 0x113 {
+                    if s.thread != 0 { search_tick(ctx,s) }
+                    return 0
+                }
+                if msg == 0x4e {
+                    if search_notify(ctx,s,l) { return 0 }
+                } else {
+                    search_request(ctx,s,msg == 16)
+                    return 0
+                }
+            }
+        }
+        Windows.defaultProc(hwnd,msg,w,l)
+    }
+}

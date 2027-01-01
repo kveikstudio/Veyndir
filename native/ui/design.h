@@ -1,3 +1,8 @@
+extern LRESULT CALLBACK lx_win_search(HWND,UINT,WPARAM,LPARAM);
+#define CHECK_SEARCH_STATE(T) _Static_assert(offsetof(T,h)==0 && offsetof(T,edit)==8 && \
+    offsetof(T,button)==16 && offsetof(T,info)==24 && offsetof(T,table)==32 && \
+    offsetof(T,thread)==40 && offsetof(T,closing)==48 && offsetof(T,stop)==56,"Blood search state ABI")
+void lx_search_stop(void *ctx){InterlockedExchange((volatile LONG *)((BYTE *)ctx+56),1);}
 typedef struct { HWND edit,button,info,table; } SearchControls;
 extern int lx_search_controls(HWND,const WCHAR *,SearchControls *);
 _Static_assert(sizeof(WNDCLASSW)==72 && offsetof(WNDCLASSW,lpfnWndProc)==8 &&

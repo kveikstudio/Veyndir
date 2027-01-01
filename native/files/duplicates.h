@@ -13,15 +13,16 @@ typedef struct {
 } DupFile;
 typedef struct { WCHAR *path; U size; int group; } DupRow;
 typedef struct {
-    HWND h,table,info,button;
-    BOOL closing;
+    HWND h,edit,button,info,table;
     HANDLE thread;
+    int closing,padding;
     volatile LONG stop,files,hashed,skipped,shown,groups,limited,error,phase;
     DupFile *all;
     WCHAR path[N];
     BYTE left[DUP_CHUNK],right[DUP_CHUNK];
     DupRow rows[DUP_MAX_RESULTS];
 } DupScan;
+CHECK_SEARCH_STATE(DupScan);
 
 static BOOL dupAllowed(DWORD a)
 {
@@ -118,9 +119,8 @@ static DWORD WINAPI dupWorker(void *arg)
     return 0;
 }
 
-static void dupTick(DupScan *d)
+int lx_dup_tick(DupScan *d,int done)
 {
-    BOOL done=WaitForSingleObject(d->thread,0)==WAIT_OBJECT_0;
     LONG count=InterlockedCompareExchange(&d->shown,0,0);
     if(ListView_GetItemCount(d->table)!=count)
         ListView_SetItemCountEx(d->table,count,LVSICF_NOSCROLL|LVSICF_NOINVALIDATEALL);
@@ -129,60 +129,22 @@ static void dupTick(DupScan *d)
                             : d->stop?UI(638):d->phase?UI(633):UI(632);
     fmt(info,UI(634),state,d->files,d->hashed,d->groups,count,d->skipped);
     SetWindowTextW(d->info,info);
-    if(done){
-        KillTimer(d->h,1);
-        CloseHandle(d->thread);d->thread=NULL;
-        if(d->closing){DestroyWindow(d->h);return;}
-        SetWindowTextW(d->button,UI(210));
-        EnableWindow(d->button,TRUE);
-        SetFocus(count?d->table:d->button);
-    }
+    return count;
 }
-static LRESULT CALLBACK dupProc(HWND h,UINT msg,WPARAM w,LPARAM l)
+const WCHAR *lx_dup_path(DupScan *d,int index)
 {
-    DupScan *d=(DupScan*)GetWindowLongPtrW(h,GWLP_USERDATA);
-    if(!d)return DefWindowProcW(h,msg,w,l);
-    if(msg==WM_CTLCOLORSTATIC){
-        SetTextColor((HDC)w,ink);SetBkColor((HDC)w,surface);return (LRESULT)white;
-    }
-    if(msg==WM_ERASEBKGND){RECT r;GetClientRect(h,&r);FillRect((HDC)w,&r,white);return 1;}
-    if(msg==WM_TIMER && d->thread){dupTick(d);return 0;}
-    if(msg==WM_CLOSE || (msg==WM_COMMAND && LOWORD(w)==IDOK)){
-        if(!d->thread)DestroyWindow(h);
-        else{
-            if(msg==WM_CLOSE)d->closing=TRUE;
-            InterlockedExchange(&d->stop,1);
-            CancelSynchronousIo(d->thread);
-            EnableWindow(d->button,FALSE);
-        }
-        return 0;
-    }
-    if(msg==WM_NOTIFY && ((NMHDR*)l)->hwndFrom==d->table){
-        NMHDR *note=(NMHDR*)l;
-        if(note->code==LVN_GETDISPINFOW){
-            LVITEMW *item=&((NMLVDISPINFOW*)l)->item;
-            if((item->mask&LVIF_TEXT) && item->iItem>=0 && item->iItem<ListView_GetItemCount(d->table)){
-                DupRow *row=&d->rows[item->iItem];
-                WCHAR value[48];
-                if(item->iSubItem==0)fmt(value,L"%d",row->group);
-                if(item->iSubItem==1)pretty(row->size,value);
-                StringCchCopyW(item->pszText,item->cchTextMax,item->iSubItem==2?row->path:value);
-            }
-            return 0;
-        }
-        if(note->code==NM_DBLCLK || note->code==NM_RETURN){
-            int i=note->code==NM_DBLCLK ? ((NMITEMACTIVATE*)l)->iItem:ListView_GetNextItem(d->table,-1,LVNI_SELECTED);
-            if(i>=0 && i<ListView_GetItemCount(d->table)){
-                const WCHAR *path=d->rows[i].path;
-                PIDLIST_ABSOLUTE pid=NULL;
-                if(dupAllowed(GetFileAttributesW(path)) && SUCCEEDED(SHParseDisplayName(path,NULL,&pid,0,NULL))){
-                    SHOpenFolderAndSelectItems(pid,0,NULL,0);CoTaskMemFree(pid);
-                }
-            }
-            return 0;
-        }
-    }
-    return DefWindowProcW(h,msg,w,l);
+    if((UINT)index>=(UINT)d->shown)return NULL;
+    const WCHAR *path=d->rows[index].path;
+    return dupAllowed(GetFileAttributesW(path))?path:NULL;
+}
+void lx_dup_display(DupScan *d,int index,int column,WCHAR *dest,int capacity)
+{
+    if((UINT)index>=(UINT)d->shown)return;
+    DupRow *row=&d->rows[index];
+    WCHAR value[48];
+    if(column==0)fmt(value,L"%d",row->group);
+    else if(column==1)pretty(row->size,value);
+    StringCchCopyW(dest,capacity,column==2?row->path:value);
 }
 static void duplicatesOpen(void)
 {
@@ -191,7 +153,7 @@ static void duplicatesOpen(void)
     DupScan *d=calloc(1,sizeof *d);
     if(!d){issue(UI(635));return;}
     cp(d->path,cwd);
-    HWND h=d->h=lx_window_popup(win,L"VeyndirDuplicates",dupProc,630,996,576,NULL,0,
+    HWND h=d->h=lx_window_popup(win,L"VeyndirDuplicates",lx_win_search,630,996,576,NULL,0,
         WS_EX_DLGMODALFRAME,WS_POPUP|WS_CAPTION|WS_SYSMENU,0,NULL);
     if(!h){free(d);issue(UI(635));return;}
     SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)d);

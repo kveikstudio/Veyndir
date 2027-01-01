@@ -773,6 +773,58 @@ static int compareTest(void)
 }
 
 
+static DWORD WINAPI waitForSearchStop(void *arg)
+{
+    volatile LONG *stop=arg;
+    for(int i=0;i<500 && !*stop;i++) Sleep(10);
+    return *stop?0:1;
+}
+
+static int duplicateDialogTest(DupScan *d,HANDLE worker)
+{
+    INITCOMMONCONTROLSEX init={sizeof init,ICC_LISTVIEW_CLASSES};
+    MUST(InitCommonControlsEx(&init));
+    int oldDpi=dpi;
+    dpi=96;
+    HWND h=d->h=lx_window_popup(NULL,L"VeyndirDuplicates",lx_win_search,630,996,576,NULL,0,
+        WS_EX_DLGMODALFRAME,WS_POPUP|WS_CAPTION|WS_SYSMENU,0,NULL);
+    SearchControls ui={0};
+    MUST(h && lx_search_controls(h,d->path,&ui));
+    d->table=ui.table;d->info=ui.info;d->button=ui.button;d->thread=worker;
+    SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)d);
+    SendMessageW(h,WM_TIMER,1,0);
+    MUST(!d->thread && ListView_GetItemCount(d->table)==2);
+    MUST(Header_GetItemCount(ListView_GetHeader(d->table))==3);
+    for(int col=0;col<3;col++){
+        WCHAR buf[N]={0};
+        NMLVDISPINFOW info={0};
+        info.hdr.hwndFrom=d->table;
+        info.hdr.code=LVN_GETDISPINFOW;
+        info.item.mask=LVIF_TEXT;
+        info.item.iSubItem=col;
+        info.item.pszText=buf;
+        info.item.cchTextMax=N;
+        SendMessageW(h,WM_NOTIFY,0,(LPARAM)&info);
+        MUST(*buf);
+        if(!col) MUST(!wcscmp(buf,L"1"));
+        if(col==2) MUST(!wcscmp(buf,d->rows[0].path));
+    }
+    for(int close=0;close<2;close++){
+        d->stop=0;
+        d->thread=CreateThread(NULL,0,waitForSearchStop,(void*)&d->stop,0,NULL);
+        MUST(d->thread);
+        SendMessageW(h,close?WM_CLOSE:WM_COMMAND,IDOK,0);
+        MUST(d->stop && d->closing==close && IsWindow(h) && !IsWindowEnabled(d->button));
+        MUST(WaitForSingleObject(d->thread,5000)==WAIT_OBJECT_0);
+        SendMessageW(h,WM_TIMER,1,0);
+        MUST(!d->thread && !!IsWindow(h)==!close);
+        if(!close) MUST(IsWindowEnabled(d->button));
+    }
+    dpi=oldDpi;
+    puts("PASS duplicate virtual columns, stop without closing, delayed close after worker exit");
+    return 0;
+}
+
 static int treeTest(void)
 {
     MUST(CreateDirectoryW(L"left",NULL) && CreateDirectoryW(L"right",NULL));
@@ -802,7 +854,7 @@ static int treeTest(void)
     d->stop=0;
     HANDLE worker=CreateThread(NULL,0,dupWorker,d,0,NULL);
     MUST(worker && WaitForSingleObject(worker,15000)==WAIT_OBJECT_0);
-    CloseHandle(worker);
+    MUST(!duplicateDialogTest(d,worker));
     MUST(!d->error && !d->limited && d->files==3 && d->skipped==1);
     MUST(d->hashed==3 && d->groups==1 && d->shown==2 && !wcscmp(d->path,left));
     for(int i=0;i<2;i++){
